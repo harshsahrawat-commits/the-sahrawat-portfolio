@@ -18,6 +18,50 @@ final class ModelMixTests: XCTestCase {
         try Data(ReadingSchema.schema.encodedString().utf8).write(to: URL(fileURLWithPath: out))
     }
 
+    /// The API refuses answer formats that are too large; keep this one at or under the size it accepted.
+    func testTheAnswerFormatStaysSmallEnoughForTheAPI() {
+        func fields(_ v: JSONValue) -> Int {
+            if let o = v.object { return (o["properties"]?.object?.count ?? 0) + o.values.map(fields).reduce(0, +) }
+            if let a = v.array { return a.map(fields).reduce(0, +) }
+            return 0
+        }
+        XCTAssertLessThanOrEqual(fields(ReadingSchema.schema), ReadingSchema.maxFields)
+    }
+
+    /// Deposits, policies, loans and PPF come back in one list and become the app's own records again.
+    func testOtherItemsBecomeTheAppsOwnRecords() {
+        let answer: JSONValue = [
+            "other_items": [
+                ["kind": "fd", "institution": "Canara Bank", "number_ref": "[ACCT_1]", "type": "cumulative", "name": nil, "amount": "300000",
+                 "rate": "7.1", "start_date": "2026-01-15", "end_date": "2026-12-07", "payment": nil, "frequency": nil, "next_due": nil, "value": nil],
+                ["kind": "insurance", "institution": "LIC", "number_ref": "[ACCT_2]", "type": "life", "name": "Jeevan Anand", "amount": "500000",
+                 "rate": nil, "start_date": "2012-03-28", "end_date": "2037-03-28", "payment": "24120", "frequency": "yearly",
+                 "next_due": "2026-12-02", "value": "205400"],
+                ["kind": "loan", "institution": "Canara Bank", "number_ref": "[ACCT_3]", "type": "home", "name": nil, "amount": "830609",
+                 "rate": "8.4", "start_date": "2019-07-12", "end_date": "2029-03-05", "payment": "31500", "frequency": nil, "next_due": nil, "value": "2500000"],
+                ["kind": "ppf", "institution": "State Bank of India", "number_ref": "[ACCT_4]", "type": nil, "name": nil, "amount": "854310",
+                 "rate": nil, "start_date": "2016-03-15", "end_date": "2031-03-31", "payment": "90000", "frequency": nil, "next_due": nil, "value": nil],
+            ],
+            "holdings": [["name": "Made Up Flexi Cap Fund - Direct Plan - Growth", "units": 10], ["name": "Made Up Large Cap Fund - Regular Plan", "units": 5]],
+        ]
+        let x = ReadingSchema.expandOtherItems(answer)
+        XCTAssertNil(x["other_items"])
+        XCTAssertEqual(x["fixed_deposits"]?.array?.first?["principal"]?.double, 300_000)
+        XCTAssertEqual(x["fixed_deposits"]?.array?.first?["maturity_date"]?.string, "2026-12-07")
+        XCTAssertEqual(x["fixed_deposits"]?.array?.first?["payout"]?.string, "cumulative")
+        XCTAssertEqual(x["insurance_policies"]?.array?.first?["premium"]?.double, 24_120)
+        XCTAssertEqual(x["insurance_policies"]?.array?.first?["fund_value"]?.double, 205_400)
+        XCTAssertEqual(x["loans"]?.array?.first?["outstanding"]?.double, 830_609)
+        XCTAssertEqual(x["loans"]?.array?.first?["principal"]?.double, 2_500_000)
+        XCTAssertEqual(x["loans"]?.array?.first?["emi"]?.double, 31_500)
+        XCTAssertEqual(x["ppf_accounts"]?.array?.first?["balance"]?.double, 854_310)
+        XCTAssertEqual(x["ppf_accounts"]?.array?.first?["deposited_this_year"]?.double, 90_000)
+        XCTAssertEqual(x["holdings"]?.array?.map { $0["plan"]?.string }, ["direct", "regular"])
+        // An answer already in the app's own shape passes through unchanged.
+        let own: JSONValue = ["fixed_deposits": [["bank": "SBI", "principal": 1000]]]
+        XCTAssertEqual(ReadingSchema.expandOtherItems(own)["fixed_deposits"], own["fixed_deposits"])
+    }
+
     func testTheMixIsInOnePlace() {
         XCTAssertEqual(ModelMix.statementFirst.id, "claude-sonnet-5-5")
         XCTAssertEqual(ModelMix.statementFirst.effort, "medium")

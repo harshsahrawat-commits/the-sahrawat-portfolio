@@ -208,7 +208,7 @@ public final class DocumentReader: @unchecked Sendable {
                 answeredBy = answeredBy ?? part.answeredBy
             }
         }
-        return ChunkedRead(value: Self.merge(results), usage: usage, answeredBy: answeredBy)
+        return ChunkedRead(value: ReadingSchema.expandOtherItems(Self.merge(results)), usage: usage, answeredBy: answeredBy)
     }
 
     /// The schema uses empty strings for "not shown"; the importer works with nulls.
@@ -251,7 +251,7 @@ public final class DocumentReader: @unchecked Sendable {
     static func merge(_ parts: [JSONValue]) -> JSONValue {
         guard parts.count > 1 else { return parts.first ?? [:] }
         var out: [String: JSONValue] = [:]
-        let lists = ["holdings", "transactions", "investment_transactions", "fixed_deposits", "insurance_policies", "loans", "ppf_accounts", "unsure"]
+        let lists = ["holdings", "transactions", "investment_transactions", "other_items", "fixed_deposits", "insurance_policies", "loans", "ppf_accounts", "unsure"]
         for p in parts {
             guard let o = p.object else { continue }
             for (k, v) in o {

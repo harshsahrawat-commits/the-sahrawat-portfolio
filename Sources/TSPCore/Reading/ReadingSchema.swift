@@ -18,13 +18,18 @@ public enum ReadingSchema {
     public static let docTypes = ["cas", "bank_statement", "broker_holdings", "contract_note", "fund_confirmation", "us_stocks",
                                   "fd", "insurance", "loan", "ppf", "other"]
 
+    /// Claude's API compiles the answer format into a grammar and refuses one that is too large. On 2026-11-12 it refused
+    /// the first format (94 fields) and a 68-field one, and accepted this 62-field one on Haiku 5.5, Sonnet 5.5 and Fable 5.2.
+    /// Keep it at or under 62 fields (ReadingSchemaTests checks). FDs, policies, loans and PPF share one list, other_items,
+    /// which the app turns back into its own records (expandOtherItems).
+    public static let maxFields = 62
+
     public static var schema: JSONValue {
         let date = optDate()
         let account = obj([
             "ref": str(),
             "kind": en(["bank", "demat", "folio", "broker_us", "ppf", "loan", "card", "wallet", "other"]),
             "institution": optText(),
-            "name": optText(),
             "holder": optText(),
             "opening_balance": optNum(),
             "closing_balance": optNum(),
@@ -36,15 +41,11 @@ public enum ReadingSchema {
             "name": str(),
             "isin": optText(),
             "symbol": optText(),
-            "plan": optEnum(["direct", "regular"]),
-            "metal": optEnum(["gold", "silver"]),
             "units": num(),
             "price": optNum(),
             "value": optNum(),
             "invested": optNum(),
-            "avg_cost": optNum(),
             "currency": en(["INR", "USD"]),
-            "as_of": date,
         ])
         let txn = obj([
             "account_ref": str(),
@@ -64,29 +65,23 @@ public enum ReadingSchema {
             "symbol": optText(),
             "kind": en(["stock_in", "stock_us", "mutual_fund", "etf", "bond", "gold_bond", "other"]),
             "units": optNum(),
-            "price": optNum(),
             "amount": optNum(),
             "ref": optText(),
         ])
-        let fd = obj([
-            "bank": str(), "number_ref": optText(), "principal": num(), "rate": optNum(),
-            "start_date": date, "maturity_date": date, "maturity_amount": optNum(),
-            "payout": optEnum(["cumulative", "monthly", "quarterly", "yearly"]),
-        ])
-        let policy = obj([
-            "insurer": str(), "kind": en(["life", "term", "health", "vehicle", "home", "other"]), "name": optText(),
-            "number_ref": optText(), "sum_assured": optNum(), "premium": optNum(),
-            "frequency": optEnum(["yearly", "half_yearly", "quarterly", "monthly", "single"]),
-            "next_due": date, "start_date": date, "end_date": date, "fund_value": optNum(),
-        ])
-        let loan = obj([
-            "lender": str(), "kind": en(["home", "car", "personal", "education", "gold", "card", "other"]), "number_ref": optText(),
-            "principal": optNum(), "outstanding": num(), "as_of": date, "rate": optNum(), "emi": optNum(),
-            "start_date": date, "end_date": date,
-        ])
-        let ppf = obj([
-            "institution": str(), "number_ref": optText(), "balance": num(), "as_of": date,
-            "opened_on": date, "maturity_date": date, "deposited_this_year": optNum(),
+        let other = obj([
+            "kind": en(["fd", "insurance", "loan", "ppf"]),
+            "institution": str(),
+            "number_ref": optText(),
+            "type": ["type": "string", "description": "Insurance: life, term, health, vehicle, home or other. Loan: home, car, personal, education, gold, card or other. FD: cumulative, monthly, quarterly or yearly payout. Empty for PPF."],
+            "name": optText(),
+            "amount": ["type": "string", "description": "FD: principal. Insurance: sum assured. Loan: outstanding. PPF: balance. A plain number."],
+            "rate": optNum(),
+            "start_date": date,
+            "end_date": ["type": "string", "description": "FD: maturity date. Insurance: end date. Loan: last EMI date. PPF: maturity date. YYYY-MM-DD, or empty."],
+            "payment": ["type": "string", "description": "Insurance: premium. Loan: EMI. PPF: deposited this financial year. A plain number, or empty."],
+            "frequency": ["type": "string", "description": "Insurance premium frequency: yearly, half_yearly, quarterly, monthly or single. Otherwise empty."],
+            "next_due": ["type": "string", "description": "Insurance: next premium due date. YYYY-MM-DD, or empty."],
+            "value": ["type": "string", "description": "FD: maturity amount. Insurance: fund or surrender value. Loan: amount first borrowed. A plain number, or empty."],
         ])
         let unsure = obj(["what": str(), "why": str()])
         return obj([
@@ -101,12 +96,50 @@ public enum ReadingSchema {
             "holdings": arr(holding),
             "transactions": arr(txn),
             "investment_transactions": arr(itxn),
-            "fixed_deposits": arr(fd),
-            "insurance_policies": arr(policy),
-            "loans": arr(loan),
-            "ppf_accounts": arr(ppf),
+            "other_items": arr(other),
             "unsure": arr(unsure),
         ])
+    }
+
+    /// Turns the shared other_items list back into the app's own lists (fixed_deposits, insurance_policies, loans,
+    /// ppf_accounts), and fills in what the app works out itself: a fund's plan and metal from its name.
+    public static func expandOtherItems(_ answer: JSONValue) -> JSONValue {
+        guard var o = answer.object else { return answer }
+        var lists: [String: [JSONValue]] = [:]
+        for item in o["other_items"]?.array ?? [] {
+            func f(_ k: String) -> JSONValue { item[k] ?? .null }
+            switch item["kind"]?.string {
+            case "fd":
+                lists["fixed_deposits", default: []].append(["bank": f("institution"), "number_ref": f("number_ref"), "principal": f("amount"),
+                    "rate": f("rate"), "start_date": f("start_date"), "maturity_date": f("end_date"), "maturity_amount": f("value"), "payout": f("type")])
+            case "insurance":
+                lists["insurance_policies", default: []].append(["insurer": f("institution"), "kind": f("type"), "name": f("name"),
+                    "number_ref": f("number_ref"), "sum_assured": f("amount"), "premium": f("payment"), "frequency": f("frequency"),
+                    "next_due": f("next_due"), "start_date": f("start_date"), "end_date": f("end_date"), "fund_value": f("value")])
+            case "loan":
+                lists["loans", default: []].append(["lender": f("institution"), "kind": f("type"), "number_ref": f("number_ref"),
+                    "principal": f("value"), "outstanding": f("amount"), "rate": f("rate"), "emi": f("payment"),
+                    "start_date": f("start_date"), "end_date": f("end_date")])
+            case "ppf":
+                lists["ppf_accounts", default: []].append(["institution": f("institution"), "number_ref": f("number_ref"), "balance": f("amount"),
+                    "opened_on": f("start_date"), "maturity_date": f("end_date"), "deposited_this_year": f("payment")])
+            default:
+                continue
+            }
+        }
+        for (k, v) in lists { o[k] = .array((o[k]?.array ?? []) + v) }
+        o.removeValue(forKey: "other_items")
+        if let holdings = o["holdings"]?.array {
+            o["holdings"] = .array(holdings.map { h in
+                guard var x = h.object else { return h }
+                let name = (x["name"]?.string ?? "").lowercased()
+                if x["plan"] == nil || x["plan"]!.isNull {
+                    if name.contains("direct") { x["plan"] = "direct" } else if name.contains("regular") { x["plan"] = "regular" }
+                }
+                return .object(x)
+            })
+        }
+        return .object(o)
     }
 
     public static let system = """
@@ -125,12 +158,13 @@ public enum ReadingSchema {
     - accounts: one entry per account, demat, folio or policy in the statement. ref is the placeholder or masked number shown
       for it. Every transaction and holding names its account with account_ref, using the same ref.
     - holdings: the units held on the statement date. kind stock_in for Indian shares, stock_us for US shares, mutual_fund for
-      fund units, etf for exchange traded funds, gold_bond for sovereign gold bonds. metal is "gold" or "silver" for gold or
-      silver funds, ETFs and gold bonds, otherwise null. plan is "direct" or "regular" for mutual funds when the scheme name says so.
-      value is the market value printed on the statement; price is the NAV or closing price printed.
+      fund units, etf for exchange traded funds, gold_bond for sovereign gold bonds. value is the market value printed on the
+      statement; price is the NAV or closing price printed; invested is the amount invested or cost, if printed.
     - For a CAS, list every holding in every demat account and every mutual fund folio, and put the total portfolio value in
       statement_total if printed.
     - investment_transactions: purchases, SIP instalments, redemptions, switches and trades shown in the statement or email.
+    - other_items: one entry per fixed deposit, insurance policy, loan or PPF account. Each field's description says what goes
+      in it for each kind.
     - Leave a list empty if the statement has none of that kind. Leave a field as an empty string if it is not printed.
       Do not invent anything that is not printed.
     - unsure: list anything you could not read clearly or that looks inconsistent, in plain words, e.g. what="closing balance",

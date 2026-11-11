@@ -121,11 +121,11 @@ public enum ModelCheck {
             let r = try await reader.read(system: ReadingSchema.system,
                                           user: ReadingSchema.userMessage(text: c.text, guess: c.guess, source: c.email ? "an email" : "an uploaded file"),
                                           schema: schema, with: m)
-            let answer = DocumentReader.emptyToNull(r.value)
+            let answer = ReadingSchema.expandOtherItems(DocumentReader.emptyToNull(r.value))
             run.answer = answer
             run.usage = r.usage
             run.problems = ReadingCheck.problems(answer)
-            run.score = score(answer, DocumentReader.emptyToNull(c.expected))
+            run.score = score(answer, ReadingSchema.expandOtherItems(DocumentReader.emptyToNull(c.expected)))
         } catch {
             run.error = error.localizedDescription
         }
