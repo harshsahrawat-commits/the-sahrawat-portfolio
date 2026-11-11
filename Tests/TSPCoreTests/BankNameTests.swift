@@ -49,4 +49,25 @@ final class BankNameTests: XCTestCase {
         XCTAssertEqual(accounts, ["Bank of Baroda", "Bank of India", "Punjab & Sind Bank", "Punjab National Bank", "Saraswat Bank", "Saraswat Co-operative Bank"])
         await engine.stop()
     }
+
+    /// Two deposits at one bank with the same amount and start date but different numbers stay two deposits.
+    func testTwoDepositsWithDifferentNumbersStayApart() async throws {
+        let root = URL(fileURLWithPath: "/tmp/tspq-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let model = FakeModel([:])
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: model)
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "family")
+        for (i, number) in ["FD-0001", "FD-0002", "FD-0001"].enumerated() {
+            model.answer = ["doc_type": "fd", "institution": "Test Bank", "holder": "Rohan Testkumar",
+                            "fixed_deposits": [["bank": "Test Bank", "number_ref": .string(number), "principal": 100_000, "rate": 7,
+                                                "start_date": "2026-01-15", "maturity_date": "2027-01-15"]]]
+            let file = root.appendingPathComponent("fd-\(i).txt")
+            try Data("Fixed deposit advice \(i), made up".utf8).write(to: file)
+            _ = await engine.upload([file])
+        }
+        let fds = try await engine.store.fixedDeposits(person: nil)
+        XCTAssertEqual(fds.compactMap(\.number).sorted(), ["FD-0001", "FD-0002"], "the third advice repeats the first")
+        await engine.stop()
+    }
 }

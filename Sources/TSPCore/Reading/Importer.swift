@@ -236,7 +236,12 @@ public struct Importer {
                 "maturity_amount": .from(f["maturity_amount"]?.double), "payout": .from(f["payout"]?.string), "source_doc_id": .from(documentId),
             ]
             let existing = try await tx.scalarInt("""
-            select id from fixed_deposits where lower(bank) = lower($1) and (($2::text is not null and number = $2) or (principal = $3 and start_date is not distinct from $4::date)) limit 1
+            select id from fixed_deposits where lower(bank) = lower($1)
+              and (($2::text is not null and number = $2)
+                   -- Same amount and start date is the same deposit only when one side has no number: two deposits with
+                   -- different numbers are two deposits.
+                   or (principal = $3 and start_date is not distinct from $4::date and (number is null or $2::text is null)))
+            limit 1
             """, [.text(bank), .opt(number), .double(principal), .opt(values["start_date"]?.string)])
             if let existing { try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull }) } else { try await tx.insert("fixed_deposits", values) }
             summary.others += 1
