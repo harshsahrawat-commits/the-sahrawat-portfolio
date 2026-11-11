@@ -37,6 +37,7 @@ enum ModelCheckCommand {
             }
             try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
             try result.report.write(to: out, atomically: true, encoding: .utf8)
+            try ModelCheck.answersJSON(result.runs).write(to: out.deletingPathExtension().appendingPathExtension("json"), atomically: true, encoding: .utf8)
             print(result.report)
             print("Report saved to \(out.path)")
         }

@@ -76,6 +76,9 @@ public struct ReadResult: Sendable {
 /// The app's own checks on an answer, before anything is saved. Any problem sends the file for a second read
 /// by the stronger model. The importer runs the same checks again when saving, and flags what is still wrong.
 public enum ReadingCheck {
+    /// Only the number checks (totals, running balance, units × price, CAS total), without the reader's own doubts.
+    public static func numberProblems(_ x: JSONValue) -> [String] { problems(x).filter { !$0.hasPrefix("unsure:") } }
+
     public static func problems(_ x: JSONValue) -> [String] {
         var out: [String] = []
         let txns = x["transactions"]?.array ?? []

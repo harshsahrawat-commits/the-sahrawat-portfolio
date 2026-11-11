@@ -182,12 +182,22 @@ public enum ModelCheck {
             check(same(g?["units"], h["units"], 0.001), "\(h["name"]?.string ?? "holding"): units")
             if h["value"]?.double != nil { check(same(g?["value"], h["value"], 0.5), "\(h["name"]?.string ?? "holding"): value") }
         }
-        if gotHoldings.count > (want["holdings"]?.array?.count ?? 0) { check(false, "\(gotHoldings.count - (want["holdings"]?.array?.count ?? 0)) extra holdings") }
+        // A purchase confirmation may also list the balance it leaves; that isn't a mistake.
+        let boughtKeys = Set((want["investment_transactions"]?.array ?? []).map(key))
+        let extras = gotHoldings.filter { g in !(want["holdings"]?.array ?? []).contains { key($0) == key(g) } && !boughtKeys.contains(key(g)) }
+        if !extras.isEmpty { check(false, "\(extras.count) extra holdings") }
 
         let gotInv = got["investment_transactions"]?.array ?? []
         for t in want["investment_transactions"]?.array ?? [] {
-            let ok = gotInv.contains { day($0["date"]) == day(t["date"]) && $0["type"]?.string == t["type"]?.string
-                && same($0["units"], t["units"], 0.001) && (t["amount"]?.double == nil || same($0["amount"], t["amount"])) }
+            // The amount may be written with or without charges (net or gross): within half a percent counts.
+            let ok = gotInv.contains { g in
+                let amountOK: Bool = {
+                    guard let w = t["amount"]?.double else { return true }
+                    guard let a = g["amount"]?.double else { return false }
+                    return abs(a - w) <= max(0.01, abs(w) * 0.005)
+                }()
+                return day(g["date"]) == day(t["date"]) && g["type"]?.string == t["type"]?.string && same(g["units"], t["units"], 0.001) && amountOK
+            }
             check(ok, "\(t["name"]?.string ?? "purchase") on \(t["date"]?.string ?? "")")
         }
 
@@ -281,8 +291,9 @@ public enum ModelCheck {
 
     /// The mix: the first model's read, replaced by the second model's when the app's checks found a problem
     /// (unless the second read has more problems). Its cost includes both reads.
-    public static func mix(_ runs: [Run], email: Bool) -> Summary {
-        var s = Summary(name: email ? "Mix: Haiku 5.5, Sonnet 5.5 when unsure" : "Mix: Sonnet 5.5, Fable 5.2 when unsure")
+    public static func mix(_ runs: [Run], email: Bool, numbersOnly: Bool = false) -> Summary {
+        var s = Summary(name: (email ? "Mix: Haiku 5.5, then Sonnet 5.5" : "Mix: Sonnet 5.5, then Fable 5.2")
+                        + (numbersOnly ? " when numbers don't add up" : " when unsure or numbers don't add up"))
         let first = ModelMix.first(forEmail: email), second = ModelMix.recheck(forEmail: email)
         for name in Set(runs.filter { $0.email == email }.map(\.caseName)).sorted() {
             guard let a = runs.first(where: { $0.caseName == name && $0.model == first }) else { continue }
@@ -290,10 +301,11 @@ public enum ModelCheck {
             var pick = a
             s.cost += a.cost
             s.seconds += a.seconds
-            if a.error != nil || !a.problems.isEmpty, let b {
+            let trigger = numbersOnly ? a.problems.filter { !$0.hasPrefix("unsure:") } : a.problems
+            if a.error != nil || !trigger.isEmpty, let b {
                 s.cost += b.cost
                 s.seconds += b.seconds
-                s.rereads.append("\(name) (\(a.error ?? a.problems.first ?? ""))")
+                s.rereads.append("\(name) (\(a.error ?? trigger.first ?? ""))")
                 if a.error != nil || (b.error == nil && b.problems.count <= a.problems.count) { pick = b }
             }
             s.files += 1
@@ -313,6 +325,15 @@ public enum ModelCheck {
         return s
     }
 
+    /// Every answer with its score, for looking into a result. Made-up data only.
+    public static func answersJSON(_ runs: [Run]) -> String {
+        JSONValue.array(runs.map { r in
+            ["file": .string(r.caseName), "model": .string(r.model.name), "answer": r.answer ?? .null,
+             "problems": .array(r.problems.map { .string($0) }), "misses": .array((r.score?.misses ?? []).map { .string($0) }),
+             "error": .from(r.error), "cost": .number(r.cost), "seconds": .number(r.seconds)]
+        }).encodedString()
+    }
+
     /// A short report in plain words, with the details underneath.
     public static func report(_ runs: [Run], date: Date = Date()) -> String {
         func pct(_ v: Double) -> String { String(format: "%.1f%%", v * 100) }
@@ -329,11 +350,14 @@ public enum ModelCheck {
             out += email ? "## Emails (\(files))\n\n" : "## Statements (\(files))\n\n"
             out += "| Reader | Right answers | Fully right files | Cost per file | Time per file |\n|---|---|---|---|---|\n"
             let m = mix(runs, email: email)
+            let lean = mix(runs, email: email, numbersOnly: true)
             out += row(m)
+            out += row(lean)
             for model in email ? [ModelMix.emailFirst, ModelMix.emailRecheck] : [ModelMix.haiku, ModelMix.statementFirst, ModelMix.statementRecheck] {
                 out += row(single(runs, model: model, email: email))
             }
-            out += "\nThe mix read again \(m.rereads.count) of \(m.files)" + (m.rereads.isEmpty ? ".\n" : ": " + m.rereads.joined(separator: "; ") + ".\n")
+            out += "\nRe-read when unsure or numbers don't add up: \(m.rereads.count) of \(m.files)" + (m.rereads.isEmpty ? ".\n" : ": " + m.rereads.joined(separator: "; ") + ".\n")
+            out += "Re-read only when numbers don't add up: \(lean.rereads.count) of \(lean.files)" + (lean.rereads.isEmpty ? ".\n" : ": " + lean.rereads.joined(separator: "; ") + ".\n")
             out += "\n"
         }
         out += "## Where answers were wrong\n\n"

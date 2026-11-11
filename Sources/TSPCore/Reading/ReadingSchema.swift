@@ -163,12 +163,15 @@ public enum ReadingSchema {
     - For a CAS, list every holding in every demat account and every mutual fund folio, and put the total portfolio value in
       statement_total if printed.
     - investment_transactions: purchases, SIP instalments, redemptions, switches and trades shown in the statement or email.
+      amount is the total paid or received, including charges, when printed.
+    - A bank's transaction alert (money debited or credited) is doc_type bank_statement, with that one transaction.
     - other_items: one entry per fixed deposit, insurance policy, loan or PPF account. Each field's description says what goes
       in it for each kind.
     - Leave a list empty if the statement has none of that kind. Leave a field as an empty string if it is not printed.
       Do not invent anything that is not printed.
-    - unsure: list anything you could not read clearly or that looks inconsistent, in plain words, e.g. what="closing balance",
-      why="two different values are printed".
+    - unsure: list only values you returned that may be wrong because the text is unclear, cut off or contradictory, in plain
+      words, e.g. what="closing balance", why="two different values are printed". Don't list things that are simply not
+      printed.
     """
 
     /// The user message: what the app already guessed, then the cleaned text.

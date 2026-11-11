@@ -147,7 +147,8 @@ final class ModelMixTests: XCTestCase {
         XCTAssertEqual(statements.rereads.count, 1, "only the smudged scan: \(statements.rereads)")
         XCTAssertEqual(ModelCheck.mix(runs, email: true).rereads.count, 0)
         let report = ModelCheck.report(runs)
-        XCTAssertTrue(report.contains("Mix: Sonnet 5.5, Fable 5.2 when unsure"))
+        XCTAssertTrue(report.contains("Mix: Sonnet 5.5, then Fable 5.2 when unsure or numbers don't add up"))
+        XCTAssertEqual(ModelCheck.mix(runs, email: false, numbersOnly: true).rereads.count, 0, "the scan's doubt alone doesn't send it to Fable")
         XCTAssertTrue(report.contains("Nowhere: every read was fully right."))
     }
 
