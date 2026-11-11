@@ -136,3 +136,17 @@ final class PrivacyLayoutTests: XCTestCase {
         XCTAssertEqual(r.restore(r.text), text)
     }
 }
+
+extension PrivacyLayoutTests {
+    /// Six-digit numbers that aren't PIN codes (adviser codes, fund lines) don't pull nearby lines into an address.
+    func testOtherSixDigitNumbersAreNotAddresses() {
+        let text = """
+        Consolidated Account Statement
+        HDFC Mid Cap Fund - Direct Plan - Growth
+        ARN-123456 EUIN E654321
+        Statement of Account
+        """
+        let r = Redactor(family: family).redact(text)
+        XCTAssertEqual(r.text, text, "nothing here is an address:\n\(r.text)")
+    }
+}

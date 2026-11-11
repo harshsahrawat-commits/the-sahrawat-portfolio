@@ -48,9 +48,10 @@ public final class Redactor {
     private var map: [String: String] = [:]      // token -> original
     private var reverse: [String: String] = [:]  // kind + original -> token
     private var counters: [String: Int] = [:]
+    private let family: [FamilyMember]
 
-    /// `family` is kept for callers; names are no longer hidden.
-    public init(family: [FamilyMember] = []) {}
+    /// Names are not hidden; the family's names are used only to leave the holder's name line visible above an address.
+    public init(family: [FamilyMember] = []) { self.family = family }
 
     /// UPI ids are payment addresses and often contain a phone number, so for now every UPI id is hidden.
     /// Set to false to hide only ids built on a phone or account number (8+ digits), if Harsh prefers that.
@@ -148,7 +149,7 @@ public final class Redactor {
         "APARTMENTS", "APTS", "APT", "SOCIETY", "RESIDENCY", "ENCLAVE", "COMPLEX", "VILLA", "VILLAS", "ROAD", "RD", "STREET",
         "LANE", "MARG", "CROSS", "LAYOUT", "NAGAR", "COLONY", "SECTOR", "PHASE", "EXTENSION", "EXTN", "VIHAR", "PURAM",
         "GALI", "MOHALLA", "CHOWK", "NEAR", "OPPOSITE", "BEHIND", "VILLAGE", "VILL", "TEHSIL", "TALUK", "TALUKA",
-        "DIST", "DISTRICT", "PINCODE", "CANTT", "CANTONMENT",
+        "DIST", "DISTT", "DISTRICT", "PINCODE", "CANTT", "CANTONMENT", "VPO", "AVENUE", "TEH",
     ]
     static let stateWords: Set<String> = [
         "INDIA", "DELHI", "HARYANA", "PUNJAB", "MAHARASHTRA", "KARNATAKA", "KERALA", "GOA", "GUJARAT", "RAJASTHAN", "TAMIL", "NADU",
@@ -179,6 +180,8 @@ public final class Redactor {
     /// transaction rows that reads as an address. Each line keeps its place; only its address text is swapped.
     private func replaceAddresses(_ s: String) -> String {
         var lines = s.components(separatedBy: "\n")
+        let original = lines
+        let pinBlocks = addressBlocksAroundPINs(original)
         func swapContent(_ k: Int, from start: String.Index? = nil) {
             let line = lines[k]
             let begin = start ?? line.startIndex
@@ -216,6 +219,66 @@ public final class Redactor {
             if Self.looksLikeAddress(line) { swapContent(i) }
             i += 1
         }
+        for k in pinBlocks { swapContent(k) }
         return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Addresses found by their PIN code
+
+    static let pinLabelled = try! NSRegularExpression(pattern: #"(?i)\bpin(?:\s*code)?\b\s*[:\-]?\s*[1-9]\d{2}\s?\d{3}\b"#)
+    static let moneyWords: Set<String> = ["RS", "INR", "BALANCE", "AMOUNT", "TOTAL", "UNITS", "NAV", "VALUE", "CREDIT", "DEBIT", "CHQ",
+                                          "CHEQUE", "REF", "FOLIO", "ACCOUNT", "AC", "CUSTOMER", "CIF", "ID", "TXN", "NO", "NUMBER", "PAGE",
+                                          "ARN", "EUIN", "ISIN", "SCHEME", "FUND", "PLAN", "UCC", "BSE", "NSE", "SIP", "MICR", "IFSC"]
+    static let headingWords: Set<String> = ["STATEMENT", "CONSOLIDATED", "ACCOUNT", "PERIOD", "SUMMARY", "PAGE", "CAS", "BANK", "LIMITED",
+                                            "LTD", "ISSUED", "DATE", "DEAR", "PORTFOLIO", "HOLDINGS", "TRANSACTIONS"]
+
+    static func words(_ line: String) -> Set<String> { Set(line.uppercased().split(whereSeparator: { !$0.isLetter }).map(String.init)) }
+
+    /// A line holding a PIN code (with or without a "PIN" label) that isn't a transaction row or a money line.
+    static func isPINLine(_ line: String) -> Bool {
+        guard !isRow(line), words(line).isDisjoint(with: moneyWords.subtracting(["NO"])) else { return false }
+        let r = NSRange(location: 0, length: (line as NSString).length)
+        if pinLabelled.firstMatch(in: line, range: r) != nil { return true }
+        return !line.contains(":") && pinPattern.firstMatch(in: line, range: r) != nil
+    }
+
+    /// The holder's own name on a line by itself (it stays visible; names go as they are).
+    func isFamilyNameLine(_ line: String) -> Bool {
+        let w = Self.words(line)
+        guard !line.contains(where: \.isNumber), !line.contains(","), w.isDisjoint(with: Self.addressWords) else { return false }
+        return family.contains { m in
+            let parts = m.name.uppercased().split(whereSeparator: { !$0.isLetter }).map(String.init).filter { $0.count >= 3 }
+            guard let first = parts.first else { return false }
+            return w.contains(first) && (parts.count == 1 || parts.dropFirst().contains(where: w.contains))
+        }
+    }
+
+    /// Statements usually print the address with no label: a few lines ending in "CITY PIN", sometimes followed by
+    /// the state. For each PIN line, the PIN line, the lines just above it (up to four, stopping at a blank line, a
+    /// row, a "label:" line or a heading, and leaving the holder's own name line visible) and up to two state or
+    /// country lines just below are swapped for placeholders.
+    private func addressBlocksAroundPINs(_ lines: [String]) -> [Int] {
+        func stops(_ l: String) -> Bool {
+            let t = l.trimmingCharacters(in: .whitespaces)
+            return t.isEmpty || Self.isRow(t) || t.contains(":") || t.hasPrefix("[") || !Self.words(t).isDisjoint(with: Self.headingWords)
+        }
+        var out: [Int] = []
+        for p in lines.indices where Self.isPINLine(lines[p]) {
+            var above: [Int] = []
+            var k = p - 1
+            while k >= 0 && above.count < 4 && !stops(lines[k]) { above.insert(k, at: 0); k -= 1 }
+            while let top = above.first, isFamilyNameLine(lines[top]) { above.removeFirst() }
+            var below: [Int] = []
+            var j = p + 1
+            while j < lines.count && below.count < 2 {
+                let t = lines[j].trimmingCharacters(in: .whitespaces)
+                guard !stops(t), t.allSatisfy({ $0.isLetter || $0 == " " || $0 == "," || $0 == "-" || $0 == "." }),
+                      !Self.words(t).isDisjoint(with: Self.stateWords) else { break }
+                below.append(j)
+                j += 1
+            }
+            out += above + [p] + below
+        }
+        return out
     }
 }
