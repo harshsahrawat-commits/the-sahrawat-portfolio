@@ -227,6 +227,39 @@ final class SampleHouseholdTests: XCTestCase {
         await XCTAssertThrowsErrorAsync(try await engine.mail.addYahoo(person: 1, address: "someone@yahoo.com", appPassword: "made-up"))
     }
 
+    /// If the sample folder can't be deleted, the app still ends on the real data, with a plain note, not stuck.
+    func testLeavingTheSampleAlwaysEndsOnTheRealData() async throws {
+        let realRoot = URL(fileURLWithPath: "/tmp/tspr-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: realRoot) }
+        // The marker is gone (as if it couldn't be written), so the folder isn't recognised as the sample's.
+        try FileManager.default.removeItem(at: paths.root.appendingPathComponent(SampleHousehold.markerName))
+        let outcome = try await SampleSwitch.leave(engine, real: { Engine(paths: AppPaths(root: realRoot), secrets: MemorySecretStore()) }, samplePaths: paths)
+        defer { Task { await outcome.engine.stop() } }
+        XCTAssertFalse(outcome.sample)
+        XCTAssertTrue(outcome.note?.contains("left in place") ?? false, outcome.note ?? "no note")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.root.path), "the folder is left alone")
+        let people = try await outcome.engine.store.people()
+        XCTAssertTrue(people.isEmpty, "the real (empty) data is open")
+        await outcome.engine.stop()
+        engine = SampleHousehold.engine(paths: paths)   // for tearDown
+        try await engine.start()
+    }
+
+    /// A folder with the sample's name that the sample didn't make is never opened as the sample.
+    func testEnteringRefusesAFolderTheSampleDidntMake() async throws {
+        let other = AppPaths(root: URL(fileURLWithPath: "/tmp/tsps-own-\(UUID().uuidString.prefix(6)) Sample", isDirectory: true))
+        try FileManager.default.createDirectory(at: other.root, withIntermediateDirectories: true)
+        try Data("someone's own file".utf8).write(to: other.root.appendingPathComponent("notes.txt"))
+        let realRoot = URL(fileURLWithPath: "/tmp/tspr-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: other.root); try? FileManager.default.removeItem(at: realRoot) }
+        let outcome = try await SampleSwitch.enter(sample: { SampleHousehold.engine(paths: other) },
+                                                   real: { Engine(paths: AppPaths(root: realRoot), secrets: MemorySecretStore()) }, samplePaths: other)
+        XCTAssertFalse(outcome.sample)
+        XCTAssertTrue(outcome.note?.contains("wasn't made by the sample") ?? false, outcome.note ?? "no note")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: other.root.path), ["notes.txt"], "nothing was added to it")
+        await outcome.engine.stop()
+    }
+
     func testRemovingRefusesAnyOtherFolder() throws {
         XCTAssertTrue(FileManager.default.fileExists(atPath: paths.root.appendingPathComponent(SampleHousehold.markerName).path))
         // A folder that merely ends in " Sample" but wasn't made by the sample is left alone.

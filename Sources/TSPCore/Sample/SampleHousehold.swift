@@ -216,3 +216,54 @@ final class SampleMailSource: MailSource, @unchecked Sendable {
     func raw(id: String) async throws -> Data { try Data(contentsOf: folder.appendingPathComponent(id)) }
     func close() async {}
 }
+
+/// Switching between the real data and the sample family. Whatever goes wrong with the sample, the app ends up on the
+/// real data with a plain note, never stuck on an error screen.
+public enum SampleSwitch {
+    public struct Outcome {
+        public let engine: Engine
+        public let sample: Bool
+        public let note: String?
+    }
+
+    /// The sample folder can be used if it doesn't exist yet, is empty, or was made by the sample.
+    public static func canUse(_ paths: AppPaths) -> Bool {
+        let fm = FileManager.default
+        guard let contents = try? fm.contentsOfDirectory(atPath: paths.root.path) else { return true }
+        return contents.isEmpty || contents.contains(SampleHousehold.markerName)
+    }
+
+    /// Opens the sample family (making it if needed). If it can't, the real data opens and the note says why.
+    public static func enter(sample makeSample: () -> Engine, real makeReal: () -> Engine, samplePaths: AppPaths) async throws -> Outcome {
+        guard canUse(samplePaths) else {
+            return try await backToReal(makeReal, note: "A folder named \(samplePaths.root.lastPathComponent) already exists and wasn't made by the sample family, so it was left alone. Your own data is open.")
+        }
+        let sample = makeSample()
+        do {
+            try await sample.start()
+            if (try await sample.db.scalarInt("select count(*) from people") ?? 0) == 0 { try await SampleHousehold.load(into: sample) }
+            return Outcome(engine: sample, sample: true, note: nil)
+        } catch {
+            await sample.stop()
+            try? SampleHousehold.remove(samplePaths)   // only a folder the sample made
+            return try await backToReal(makeReal, note: "The sample family couldn't be made (\(error.localizedDescription)). Your own data is open.")
+        }
+    }
+
+    /// Leaves the sample family: deletes its folder if the sample made it, otherwise leaves it in place and says so.
+    /// Either way the real data opens.
+    public static func leave(_ current: Engine, real makeReal: () -> Engine, samplePaths: AppPaths) async throws -> Outcome {
+        await current.stop()
+        var note: String?
+        do { try SampleHousehold.remove(samplePaths) } catch {
+            note = "The sample folder couldn't be deleted, so it was left in place at \(samplePaths.root.path). Your own data is open."
+        }
+        return try await backToReal(makeReal, note: note)
+    }
+
+    static func backToReal(_ makeReal: () -> Engine, note: String?) async throws -> Outcome {
+        let real = makeReal()
+        try await real.start()
+        return Outcome(engine: real, sample: false, note: note)
+    }
+}
