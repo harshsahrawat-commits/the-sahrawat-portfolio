@@ -77,7 +77,8 @@ public enum ModelCheck {
             // Email text the app reads as an email (the same text MailService builds). Covering notes are left out.
             guard mail.attachments.isEmpty, let n = SampleReader.marker(in: mail.text), let expected = book.answers[n] else { continue }
             let content = "From: \(mail.from)\nSubject: \(mail.subject)\nDate: \(mail.date.map { Dates.iso($0) } ?? "")\n\n\(mail.text)"
-            out.append(Case(name: "Email: \(mail.subject)", email: true, text: Redactor(family: family).redact(content).text,
+            let name = "Email \(String(format: "%02d", n)): \(mail.subject)"
+            out.append(Case(name: name, email: true, text: Redactor(family: family).redact(content).text,
                             guess: Classifier.guess(text: content, fileName: "email.txt"), expected: expected))
         }
         return out
@@ -87,7 +88,8 @@ public enum ModelCheck {
 
     /// Reads every case with each model that matters for it: statements with Haiku, Sonnet and Fable; emails with
     /// Haiku and Sonnet. Four reads at a time.
-    public static func run(_ cases: [Case], reader: ReadingModel, progress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) async -> [Run] {
+    public static func run(_ cases: [Case], reader: ReadingModel, schema: JSONValue = ReadingSchema.schema,
+                           progress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) async -> [Run] {
         let jobs: [(Case, ModelChoice)] = cases.flatMap { c in
             (c.email ? [ModelMix.emailFirst, ModelMix.emailRecheck] : [ModelMix.haiku, ModelMix.statementFirst, ModelMix.statementRecheck])
                 .map { (c, $0) }
@@ -100,7 +102,7 @@ public enum ModelCheck {
                 guard next < jobs.count else { return }
                 let (c, m) = jobs[next]
                 next += 1
-                group.addTask { await read(c, with: m, reader: reader) }
+                group.addTask { await read(c, with: m, reader: reader, schema: schema) }
             }
             for _ in 0..<min(4, jobs.count) { add() }
             while let r = await group.next() {
@@ -112,13 +114,13 @@ public enum ModelCheck {
         return runs
     }
 
-    static func read(_ c: Case, with m: ModelChoice, reader: ReadingModel) async -> Run {
+    static func read(_ c: Case, with m: ModelChoice, reader: ReadingModel, schema: JSONValue = ReadingSchema.schema) async -> Run {
         var run = Run(caseName: c.name, email: c.email, model: m)
         let started = Date()
         do {
             let r = try await reader.read(system: ReadingSchema.system,
                                           user: ReadingSchema.userMessage(text: c.text, guess: c.guess, source: c.email ? "an email" : "an uploaded file"),
-                                          schema: ReadingSchema.schema, with: m)
+                                          schema: schema, with: m)
             let answer = DocumentReader.emptyToNull(r.value)
             run.answer = answer
             run.usage = r.usage
@@ -232,10 +234,26 @@ public enum ModelCheck {
     }
 
     /// Opens and cleans the made-up files, reads them with each model, and returns the reads and the report.
-    public static func runAll(full: Bool = false, reader: ReadingModel,
+    public static func runAll(full: Bool = false, reader: ReadingModel, schema: JSONValue = ReadingSchema.schema,
                               progress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> (runs: [Run], report: String) {
-        let runs = await run(try cases(quick: !full), reader: reader, progress: progress)
+        let runs = await run(try cases(quick: !full), reader: reader, schema: schema, progress: progress)
         return (runs, report(runs))
+    }
+
+    /// Whether Claude's API accepts an answer format (it compiles each format into a grammar and refuses ones that
+    /// are too large). Sends one tiny made-up request to Haiku 5.5; a refused format is not charged.
+    public static func formatCheck(_ schema: JSONValue, reader: ReadingModel, model: ModelChoice = ModelMix.haiku) async -> String {
+        var probe = model
+        probe.effort = "low"
+        do {
+            _ = try await reader.read(system: "Return an answer with every list empty and every text empty.", user: "A made-up test with nothing in it.",
+                                      schema: schema, with: probe)
+            return "accepted"
+        } catch ClaudeError.tooLong {
+            return "accepted (answer cut short, which is fine for this check)"
+        } catch {
+            return "refused: \(error.localizedDescription)"
+        }
     }
 
     /// The real Claude reader for one test run: the key is read from the keychain once, before any reads start,

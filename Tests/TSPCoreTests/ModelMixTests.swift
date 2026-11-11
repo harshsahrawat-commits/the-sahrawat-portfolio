@@ -12,6 +12,12 @@ final class ModelMixTests: XCTestCase {
         return SampleReader(answersFile: file)
     }
 
+    /// Development aid: TSP_FORMAT_OUT=path writes the answer format, for `TSP --format-check`.
+    func testWriteTheAnswerFormatWhenAsked() throws {
+        guard let out = ProcessInfo.processInfo.environment["TSP_FORMAT_OUT"] else { return }
+        try Data(ReadingSchema.schema.encodedString().utf8).write(to: URL(fileURLWithPath: out))
+    }
+
     func testTheMixIsInOnePlace() {
         XCTAssertEqual(ModelMix.statementFirst.id, "claude-sonnet-5-5")
         XCTAssertEqual(ModelMix.statementFirst.effort, "medium")
