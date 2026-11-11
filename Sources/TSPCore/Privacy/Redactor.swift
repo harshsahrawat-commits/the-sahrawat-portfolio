@@ -107,7 +107,11 @@ public final class Redactor {
             let original = ns.substring(with: m.range)
             let end = m.range.location + m.range.length
             let after = ns.substring(with: NSRange(location: end, length: min(16, ns.length - end)))
-            if Self.looksLikeBrokenEmail(original, after: after, line: Self.line(around: m.range, in: ns)) {
+            let line = Self.line(around: m.range, in: ns)
+            // Shared only when it clearly is a UPI id: a known payment handle, or on a UPI payment line. Anything else
+            // shaped like name@something may be an email, so it is hidden (Harsh, 2026-11-12: "share a UPI ID only when
+            // it clearly is one").
+            if Self.looksLikeBrokenEmail(original, after: after, line: line) || !Self.clearlyUPI(original, line: line) {
                 out += ns.substring(with: NSRange(location: last, length: m.range.location - last)) + token("EMAIL", for: original)
                 last = m.range.location + m.range.length
                 continue
@@ -121,6 +125,28 @@ public final class Redactor {
             last = m.range.location + m.range.length
         }
         return out + ns.substring(from: last)
+    }
+
+    /// UPI handles (the part after @) of the payment apps and banks, from the lists of UPI apps and NPCI's PSP banks
+    /// as of 2026-11-12. An id with a handle that isn't here is still shared when it sits on a UPI payment line.
+    static let upiHandles: Set<String> = [
+        // PhonePe, Google Pay, Paytm, Amazon Pay, BHIM, WhatsApp, MobiKwik, Cred, Navi, Jupiter, Fi, Groww, Super.money and others
+        "ybl", "ibl", "axl", "oksbi", "okaxis", "okhdfcbank", "okicici", "okbizaxis", "okbizicici", "okbizhdfcbank", "okbizsbi",
+        "paytm", "ptys", "ptaxis", "pthdfc", "ptsbi", "ptyes", "apl", "yapl", "rapl", "upi", "waaxis", "wahdfcbank", "waicici", "wasbi",
+        "ikwik", "axisb", "yescred", "naviaxis", "jupiteraxis", "fifederal", "yesg", "superyes", "tapicici", "pingpay", "hfaxis",
+        "freecharge", "airtel", "jio", "yespay", "abfspay", "timecosmos",
+        // Bank handles
+        "sbi", "icici", "hdfcbank", "axisbank", "kotak", "kmbl", "yesbank", "idfcbank", "idfcfirst", "indus", "federal", "fbl",
+        "sib", "rbl", "kbl", "kvb", "cub", "dcb", "dlb", "aubank", "equitas", "ujjivan", "bandhan", "csbpay", "jkb", "tmb",
+        "pnb", "boi", "barodampay", "cnrb", "unionbank", "ubi", "centralbank", "cbin", "indianbank", "iob", "uco", "mahb", "psb",
+        "idbi", "dbs", "sc", "citi", "hsbc", "pockets", "postbank", "ippb",
+    ]
+
+    static func clearlyUPI(_ match: String, line: String) -> Bool {
+        let handle = match.split(separator: "@").last.map { $0.lowercased() } ?? ""
+        if upiHandles.contains(handle) { return true }
+        let words = Set(line.uppercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        return words.contains("UPI") || words.contains("VPA")
     }
 
     /// An email address that the whole-address rule missed because line-wrapping or a scan broke it:

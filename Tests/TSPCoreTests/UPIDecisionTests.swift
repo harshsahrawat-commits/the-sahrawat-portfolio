@@ -68,13 +68,23 @@ final class UPIDecisionTests: XCTestCase {
         Contact rohan.t@madeupcompany io
         rohan.t@madeupcompany.
         co.uk
+        rohan.testkumar@madeup
+        corp.com
+        Write to rohan.t@gm
+        ail.com
+        Write to rohan.t@madeupcorp
+        .com
+        Contact rohan.t@my-company com
+        Reach rohan.t@madeupcorpcom any time
+        Pay shop.owner@newbankhandle for the order
         05/10/2026 UPI/DR/412345678901/RAVI/YESB/9876543210@ybl/Milk 120.00
         06/10/2026 UPI/CR/412345678902/MEENA/HDFC/meena.k@oksbi/Return 500.00
         07/10/2026 UPI-ANAND KRISHNAN-ANANDK@OKAXIS-UTIB0001234-RENT 12,000.00
         08/10/2026 UPI-SHOP-paytm-9988776655@ptys-Groceries 340.00
         """
         let r = Redactor().redact(text)
-        for gone in ["rohan.t@gmail", "ROHAN.T@GMAILCOM", "rohan.t@yahoo", "meera.x@outlook", "rohan.t@madeupcompany"] {
+        for gone in ["rohan.t@gmail", "ROHAN.T@GMAILCOM", "rohan.t@yahoo", "meera.x@outlook", "rohan.t@madeupcompany",
+                     "rohan.testkumar@madeup", "rohan.t@gm", "rohan.t@madeupcorp", "rohan.t@my", "rohan.t@madeupcorpcom", "shop.owner@newbankhandle"] {
             XCTAssertFalse(r.text.contains(gone), "\(gone) would be sent to Claude\n\(r.text)")
         }
         for kept in ["9876543210@ybl", "meena.k@oksbi", "ANANDK@OKAXIS", "paytm-9988776655@ptys"] {
@@ -82,6 +92,19 @@ final class UPIDecisionTests: XCTestCase {
         }
         XCTAssertEqual(r.text.components(separatedBy: "\n").count, text.components(separatedBy: "\n").count, "no line removed")
         XCTAssertEqual(r.restore(r.text), text, "restores exactly as written")
+    }
+
+    /// Real UPI ids go as they are: a known handle anywhere, or any handle on a UPI payment line.
+    func testClearUPIIdsStillGoAsTheyAre() {
+        let text = """
+        Paid to swiggy@ybl and blinkit@yesbank, fuel at iocl@icici, dinner at zomato@hdfcbank
+        05/10/2026 UPI/DR/412345678901/SHOP/abc.store@newbankhandle/Paid 300.00
+        VPA: rent.collect@someupi
+        """
+        let r = Redactor().redact(text)
+        for kept in ["swiggy@ybl", "blinkit@yesbank", "iocl@icici", "zomato@hdfcbank", "abc.store@newbankhandle", "rent.collect@someupi"] {
+            XCTAssertTrue(r.text.contains(kept), "lost \(kept)\n\(r.text)")
+        }
     }
 
     func testUPIIdsAreSharedByDefault() {
