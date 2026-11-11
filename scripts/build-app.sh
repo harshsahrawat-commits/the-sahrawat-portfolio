@@ -45,8 +45,18 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-echo "Signing (this Mac only)…"
-codesign --force --deep --sign - "$OUT" >/dev/null
+# Sign every build with Harsh's own "TSP Signing" certificate when it is on this Mac (made once in Keychain Access →
+# Certificate Assistant → Create a Certificate, type Code Signing). macOS then sees each build as the same app, so
+# "Always Allow" for the keychain survives rebuilds. Only the certificate's name is looked up; no key is read or exported.
+# Without it, sign for this Mac only, as before (a new signature each build).
+IDENTITY="TSP Signing"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$IDENTITY\""; then
+  echo "Signing with \"$IDENTITY\"…"
+  codesign --force --deep --sign "$IDENTITY" "$OUT" >/dev/null
+else
+  echo "Signing (this Mac only)…"
+  codesign --force --deep --sign - "$OUT" >/dev/null
+fi
 
 if [[ "${1:-}" != "--no-install" ]]; then
   mkdir -p "$HOME/Applications"

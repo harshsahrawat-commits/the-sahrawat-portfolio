@@ -41,8 +41,11 @@ brew install postgresql@18
 scripts/build-app.sh
 ```
 
-This builds `The Sahrawat Portfolio.app` and copies it into `~/Applications`. The app is signed for this Mac only, so after
-each update macOS asks once to allow access to the keychain items; choose "Always Allow".
+This builds `The Sahrawat Portfolio.app` and copies it into `~/Applications`. If the "TSP Signing" certificate is on this
+Mac (made once in Keychain Access → Certificate Assistant → Create a Certificate, Certificate Type "Code Signing"), every
+build is signed with it, so macOS keeps "Always Allow" for the keychain across updates. The first build with it asks once
+to let codesign use the certificate, and the app asks once more for the Claude key; choose "Always Allow" both times.
+Without the certificate, the app is signed for this Mac only and macOS asks again after each update.
 
 ## For development
 
