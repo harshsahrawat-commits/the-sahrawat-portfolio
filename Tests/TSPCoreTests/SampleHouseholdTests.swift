@@ -227,7 +227,18 @@ final class SampleHouseholdTests: XCTestCase {
         await XCTAssertThrowsErrorAsync(try await engine.mail.addYahoo(person: 1, address: "someone@yahoo.com", appPassword: "made-up"))
     }
 
-    func testRemovingRefusesAnyOtherFolder() {
+    func testRemovingRefusesAnyOtherFolder() throws {
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths.root.appendingPathComponent(SampleHousehold.markerName).path))
+        // A folder that merely ends in " Sample" but wasn't made by the sample is left alone.
+        let other = URL(fileURLWithPath: "/tmp/tsps-other-\(UUID().uuidString.prefix(6)) Sample", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data("someone's own file".utf8).write(to: other.appendingPathComponent("taxes.pdf"))
+        defer { try? FileManager.default.removeItem(at: other) }
+        XCTAssertThrowsError(try SampleHousehold.remove(AppPaths(root: other)))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.appendingPathComponent("taxes.pdf").path))
+        // Nor does making an engine there claim it.
+        _ = SampleHousehold.engine(paths: AppPaths(root: other))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: other.appendingPathComponent(SampleHousehold.markerName).path))
         XCTAssertThrowsError(try SampleHousehold.remove(AppPaths(root: URL(fileURLWithPath: "/tmp/TSP", isDirectory: true))))
     }
 }
