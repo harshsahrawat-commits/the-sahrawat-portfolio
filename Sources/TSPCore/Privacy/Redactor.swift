@@ -55,8 +55,13 @@ public final class Redactor {
     /// Names are not hidden; the family's names are used only to leave the holder's name line visible above an address.
     public init(family: [FamilyMember] = []) { self.family = family }
 
-    /// UPI ids are shared with Claude as they are (Harsh's decision, 2026-11-11). Set to true to hide every UPI id again.
+    /// UPI ids are shared with Claude as they are (Harsh's decision, 2026-11-11). Set to true to hide every UPI id again;
+    /// then ReadingSchema.system must list UPI ids among the hidden details again too.
     public static let hideUPIIds = false
+
+    /// Mail providers: "name@gmail" is an email address broken by line-wrapping or a scan, never a UPI id.
+    static let mailProviders = ["gmail", "googlemail", "yahoo", "ymail", "rocketmail", "outlook", "hotmail", "live", "msn", "icloud",
+                                "rediffmail", "rediff", "aol", "proton", "zoho", "yandex"]
 
     /// A hyphen joins narration parts ("UPI-ANAND KRISHNAN-ANANDK@OKAXIS"), so it counts as part of a UPI id
     /// only before digits ("paytm-12345@ptys").
@@ -100,6 +105,12 @@ public final class Redactor {
         var last = 0
         for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
             let original = ns.substring(with: m.range)
+            if Self.looksLikeBrokenEmail(original, after: ns.substring(from: m.range.location + m.range.length),
+                                         line: Self.line(around: m.range, in: ns)) {
+                out += ns.substring(with: NSRange(location: last, length: m.range.location - last)) + token("EMAIL", for: original)
+                last = m.range.location + m.range.length
+                continue
+            }
             let standIn: String
             if let known = keptUPI[original] { standIn = known } else {
                 standIn = "[KEEPUPI_\(keptUPI.count + 1)]"
@@ -109,6 +120,20 @@ public final class Redactor {
             last = m.range.location + m.range.length
         }
         return out + ns.substring(from: last)
+    }
+
+    /// An email address that the whole-address rule missed because line-wrapping or a scan broke it:
+    /// "rohan.t@gmail com", "ROHAN.T@GMAILCOM", "rohan.t@gmail.\ncom", "rohan.t@yahoo,co.in", or anything on a line labelled email.
+    static func looksLikeBrokenEmail(_ match: String, after: String, line: String) -> Bool {
+        let domain = match.split(separator: "@").last.map { $0.lowercased() } ?? ""
+        if mailProviders.contains(where: { domain.hasPrefix($0) }) { return true }
+        if after.range(of: #"^\s*[.,]?\s*(?:com|co\s*[.,]?\s*in|net|org)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+        let l = line.lowercased()
+        return ["email", "e-mail", "e mail", "mail id", "mailid"].contains { l.contains($0) }
+    }
+
+    static func line(around range: NSRange, in ns: NSString) -> String {
+        ns.substring(with: ns.lineRange(for: range))
     }
 
     private func putBackUPIIds(_ s: String) -> String {

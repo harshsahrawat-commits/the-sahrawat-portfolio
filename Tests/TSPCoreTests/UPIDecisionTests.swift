@@ -30,7 +30,7 @@ final class UPIDecisionTests: XCTestCase {
     }
 
     func testSameRedactorKeepsEachUPIIdRightAcrossParts() {
-        // Long statements are cleaned in parts with one Redactor, so set-aside UPI ids must not mix up between parts.
+        // One Redactor can clean more than one text, so set-aside UPI ids must not mix up between texts.
         let redactor = Redactor()
         let first = redactor.redact("01/10/2026 UPI/DR/412345678901/A/x1.madeup@okaxis/Tea 20.00")
         let second = redactor.redact("02/10/2026 UPI/DR/412345678902/B/y2.madeup@okicici/Tea 30.00\n03/10/2026 UPI/x1.madeup@okaxis 40.00")
@@ -51,6 +51,31 @@ final class UPIDecisionTests: XCTestCase {
         XCTAssertFalse(r.text.contains("682001"), r.text)
         XCTAssertFalse(r.text.contains("[KEEPUPI_"), r.text)
         XCTAssertFalse(r.map.values.contains { $0.contains("[KEEPUPI_") }, "a stand-in was stored instead of the real text")
+        XCTAssertEqual(r.restore(r.text), text, "restores exactly as written")
+    }
+
+    /// Emails broken by line-wrapping or a scan look like UPI ids; they must still be hidden (review of PR #3).
+    func testBrokenEmailsAreStillHidden() {
+        let text = """
+        Email: rohan.t@gmail com
+        Email : ROHAN.T@GMAILCOM
+        E-mail: rohan.t@gmail.
+        com
+        Registered email rohan.t@yahoo,co.in
+        Contact meera.x@outlook for help
+        05/10/2026 UPI/DR/412345678901/RAVI/YESB/9876543210@ybl/Milk 120.00
+        06/10/2026 UPI/CR/412345678902/MEENA/HDFC/meena.k@oksbi/Return 500.00
+        07/10/2026 UPI-ANAND KRISHNAN-ANANDK@OKAXIS-UTIB0001234-RENT 12,000.00
+        08/10/2026 UPI-SHOP-paytm-9988776655@ptys-Groceries 340.00
+        """
+        let r = Redactor().redact(text)
+        for gone in ["rohan.t@gmail", "ROHAN.T@GMAILCOM", "rohan.t@yahoo", "meera.x@outlook"] {
+            XCTAssertFalse(r.text.contains(gone), "\(gone) would be sent to Claude\n\(r.text)")
+        }
+        for kept in ["9876543210@ybl", "meena.k@oksbi", "ANANDK@OKAXIS", "paytm-9988776655@ptys"] {
+            XCTAssertTrue(r.text.contains(kept), "lost \(kept)\n\(r.text)")
+        }
+        XCTAssertEqual(r.text.components(separatedBy: "\n").count, text.components(separatedBy: "\n").count, "no line removed")
         XCTAssertEqual(r.restore(r.text), text, "restores exactly as written")
     }
 
