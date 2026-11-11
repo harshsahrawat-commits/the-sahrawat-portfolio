@@ -164,7 +164,9 @@ final class AppState: ObservableObject {
     /// Touch ID when the lid is open; the Mac password otherwise. macOS chooses.
     func unlock() {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false; startDailyWork(); return }
+        // Debug test runs on made-up data never ask for Touch ID.
+        let env = ProcessInfo.processInfo.environment
+        if env["TSP_DEMO"] == "1" || env["TSP_SNAPSHOT_DIR"] != nil { locked = false; startDailyWork(); return }
         #endif
         let context = LAContext()
         context.localizedCancelTitle = "Not now"

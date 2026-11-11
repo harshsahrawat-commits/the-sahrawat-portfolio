@@ -16,6 +16,18 @@ enum Snapshots {
                 w.setContentSize(NSSize(width: 1440, height: 900))
                 w.center()
             }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_SWITCH"] == "1" {
+                // Settings → "Show the sample family", then "Remove sample data", as Harsh would.
+                app.locked = false
+                await app.showSample()
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("switch-1-sample.png"))
+                await app.removeSample()
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("switch-2-real.png"))
+                NSApp.terminate(nil)
+                return
+            }
             for screen in Screen.allCases {
                 app.screen = screen
                 app.openProperty = nil
