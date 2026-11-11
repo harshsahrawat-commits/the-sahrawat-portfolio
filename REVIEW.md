@@ -23,7 +23,7 @@ Harsh, 2026-11-11: "I'm happy with your pick for 3".
 
 - Anything CLAUDE.md says may go to Claude as it is, such as names, shop names and fund names (Harsh's decisions).
 - Style, naming or formatting.
-- A problem the change did not cause: mention it once, marked "already there", and do not hold the merge for it.
+- A problem the change did not cause: mention it once, marked "already there", and do not hold the merge for it. If it is Important (a leak, a password, or a money error), also open a GitHub issue for it.
 
 ## How to report
 
@@ -45,5 +45,5 @@ Harsh, 2026-11-11: "I'm happy with your pick for 3".
 
 1. Bring the branch up to date with main and run `swift test` again. All tests must pass.
 2. Not on the "your go first" list: the reviewer merges with a merge commit (not squash), then tells Harsh in one line what went in.
-3. On the list: ask Harsh for a go in the project thread. In simple words, say what the change does, which item on the list needs the go, the test results, what the review found and fixed, and what the checks could miss. For a change to how data is stored, remind Harsh to press "Back up now" before the new build is installed. Merge only after the go. If a list item changes again after the go, ask again.
+3. On the list: ask Harsh for a go in the project chat. In simple words, say what the change does, which item on the list needs the go, the test results, what the review found and fixed, and what the checks could miss. For a change to how data is stored, remind Harsh to press "Back up now" before the new build is installed. Merge only after the go. If a list item changes again after the go, ask again.
 4. After merging, rebuild the installed app with `scripts/build-app.sh`. If something breaks, undo the merge with `git revert -m 1 <merge commit>` in a new pull request, then fix forward.

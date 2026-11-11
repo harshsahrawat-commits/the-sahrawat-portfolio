@@ -25,8 +25,9 @@ Before opening a pull request:
 
 1. Keep it to one goal, well under 1,000 changed lines.
 2. Run `swift build` and `swift test`. All tests must pass.
-3. For any screen change, photograph the screens on made-up data and look at each one:
+3. For any screen change, photograph the screens on made-up data and look at each one. Run it after step 2, and only with both `TSP_DATA_DIR` and `TSP_DEMO=1` set:
    `TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 TSP_SNAPSHOT_DIR=/tmp/tsp-shots "$(swift build --show-bin-path)/TSPApp"`
+   Until demo mode stops using the real keychain (an app fix in progress), the Settings photo makes the app look up its own keychain items. The values never reach Claude. If macOS asks for keychain access or the run stalls, stop it and tell Harsh.
 4. Run `/code-review` on your own change and fix what it finds.
 5. Fill in the pull request template, with the test results pasted in.
 
@@ -34,12 +35,12 @@ Reviewing and merging follow REVIEW.md. Read it before you review or merge.
 
 "Your go first" list. A pull request that touches any of these waits for Harsh's go:
 
-- Cleaning statements before Claude reads them: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`
-- Passwords and the keychain: `Sources/TSPCore/Secrets/`
+- Cleaning statements before Claude reads them: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/DocumentReader.swift`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`, and any new code that calls Claude
+- Passwords and the keychain: `Sources/TSPCore/Secrets/`, `Sources/TSPCore/Documents/TextExtractor.swift` (opens locked PDFs), and any new code that reads the keychain
 - Email reading: `Sources/TSPCore/Mail/`
 - How data is stored, the change history and undo: `Sources/TSPCore/Database/`, `Sources/TSPCore/Model/Store.swift`
 - Backups and restore: `Sources/TSPCore/Backup/`
-- Anything that deletes data, or talks to a new outside address (for example `Sources/TSPCore/Prices/`)
+- Anything that deletes data, or talks to a new outside address. Tightened in review (2026-11-11): also any change to what is sent to an outside address already in use, such as `Sources/TSPCore/Prices/`
 - The build script and the rules files: `scripts/build-app.sh`, `CLAUDE.md`, `REVIEW.md`
 
 When unsure, treat a change as on the list. Ask for the go as REVIEW.md says (Harsh: "For any item on the list, whenever you need my go, ask for it along with explaining what needs it in simple terms."). Everything else is merged by the reviewer, never the builder, once the tests pass and every finding is closed.
