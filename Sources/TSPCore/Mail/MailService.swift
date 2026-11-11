@@ -24,14 +24,21 @@ final class GmailSource: MailSource, @unchecked Sendable {
     }
 
     /// Fetches headers about 300 a minute, inside Google's per-user limit.
-    func fetchHeaders(_ ids: [String], progress: (@Sendable (Int, Int) async -> Void)?) async throws -> [MailHeader] {
+    /// `strict`: during daily reading a header that can't be fetched fails the run, so the mailbox's last-read time
+    /// doesn't move past an email that was never read. The one-time sender scan skips such headers instead.
+    func fetchHeaders(_ ids: [String], strict: Bool, progress: (@Sendable (Int, Int) async -> Void)?) async throws -> [MailHeader] {
         var out: [MailHeader] = []
         var done = 0
         for chunk in stride(from: 0, to: ids.count, by: 10).map({ Array(ids[$0..<min($0 + 10, ids.count)]) }) {
             let started = Date()
             let api = self.api
             let results = try await withThrowingTaskGroup(of: MailHeader?.self) { group in
-                for id in chunk { group.addTask { try? await api.header(id: id) } }
+                for id in chunk {
+                    group.addTask {
+                        if strict { return try await api.header(id: id) }
+                        return try? await api.header(id: id)
+                    }
+                }
                 var r: [MailHeader] = []
                 for try await h in group { if let h { r.append(h) } }
                 return r
@@ -48,13 +55,13 @@ final class GmailSource: MailSource, @unchecked Sendable {
     func allHeaders(progress: @escaping @Sendable (Int, Int) async -> Void) async throws -> [MailHeader] {
         let all = try await ids(query: nil)
         await progress(0, all.count)
-        return try await fetchHeaders(all, progress: progress)
+        return try await fetchHeaders(all, strict: false, progress: progress)
     }
 
     func headers(since: Date, from senders: [String]?) async throws -> [MailHeader] {
         var q = "after:\(Dates.gmail(since.addingTimeInterval(-86400)))"
         if let senders, !senders.isEmpty { q += " from:(" + senders.joined(separator: " OR ") + ")" }
-        return try await fetchHeaders(try await ids(query: q), progress: nil)
+        return try await fetchHeaders(try await ids(query: q), strict: true, progress: nil)
     }
 
     func raw(id: String) async throws -> Data { try await api.raw(id: id) }
@@ -113,11 +120,14 @@ final class YahooSource: MailSource, @unchecked Sendable {
         return out
     }
 
+    /// Ids are "folder/UIDVALIDITY/UID" (folder names may themselves contain "/").
     func raw(id: String) async throws -> Data {
         try await ensure()
-        let parts = id.split(separator: "/")
-        guard let uid = parts.last.flatMap({ Int($0) }) else { throw MailError.server("bad message id") }
-        try await client.examine(parts.dropLast().joined(separator: "/"))
+        let parts = id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3, let uid = Int(parts[parts.count - 1]) else { throw MailError.server("bad message id") }
+        let validity = parts[parts.count - 2]
+        try await client.examine(parts.dropLast(2).joined(separator: "/"))
+        guard client.uidValidity == validity else { throw MailError.server("the folder was renumbered; it will be read again") }
         guard let data = try await client.message(uid: uid) else { throw MailError.server("message not found") }
         return data
     }

@@ -176,8 +176,18 @@ public final class IMAPClient: @unchecked Sendable {
         return out.isEmpty ? ["INBOX"] : out
     }
 
+    /// The open folder's UIDVALIDITY. If the server changes it, old message numbers point at other messages,
+    /// so it is part of every message id the app stores.
+    public private(set) var uidValidity: String = "0"
+
     /// Opens a folder read-only.
-    public func examine(_ folder: String) async throws { try await command("EXAMINE \(Self.quote(folder))") }
+    public func examine(_ folder: String) async throws {
+        let r = try await command("EXAMINE \(Self.quote(folder))")
+        uidValidity = r.lines.compactMap { line -> String? in
+            guard let range = line.text.range(of: "UIDVALIDITY ") else { return nil }
+            return String(line.text[range.upperBound...].prefix { $0.isNumber })
+        }.first ?? "0"
+    }
 
     public func searchUIDs(since: Date?) async throws -> [Int] {
         let criteria = since.map { "SINCE \(Dates.imap($0))" } ?? "ALL"
@@ -194,7 +204,7 @@ public final class IMAPClient: @unchecked Sendable {
         for (text, literals) in r.lines where text.contains("FETCH") {
             guard let uid = Self.uid(in: text), let lit = literals.first else { continue }
             let h = MIME.parseHeaders(lit)
-            out.append(MailHeader(id: "\(folder)/\(uid)", from: h.from, address: h.address, subject: h.subject, date: h.date))
+            out.append(MailHeader(id: "\(folder)/\(uidValidity)/\(uid)", from: h.from, address: h.address, subject: h.subject, date: h.date))
         }
         return out
     }

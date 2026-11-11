@@ -4,7 +4,8 @@ import Foundation
 /// family's holdings leaves the Mac. Stocks come from Yahoo Finance's public price feed, where only the
 /// ticker or ISIN is sent. The dollar rate comes from the European Central Bank through Frankfurter.
 public final class PriceUpdater: @unchecked Sendable {
-    public static let userAgent = "TheSahrawatPortfolio/0.1 (personal use)"
+    /// A generic name: price requests must not say whose holdings they are about.
+    public static let userAgent = "PortfolioPrices/0.1"
     static let amfiURL = URL(string: "https://portal.amfiindia.com/spages/NAVAll.txt")!
     static let fxURL = URL(string: "https://api.frankfurter.dev/v1/latest?base=USD&symbols=INR")!
 
@@ -59,7 +60,7 @@ public final class PriceUpdater: @unchecked Sendable {
         c.queryItems = [.init(name: "q", value: isin), .init(name: "quotesCount", value: "5"), .init(name: "newsCount", value: "0")]
         guard let url = c.url, let data = try? await get(url), let v = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
         let symbols = (v["quotes"]?.array ?? []).compactMap { $0["symbol"]?.string }
-        return symbols.first { $0.hasSuffix(".NS") } ?? symbols.first { $0.hasSuffix(".BO") } ?? symbols.first
+        return symbols.first { $0.hasSuffix(".NS") } ?? symbols.first { $0.hasSuffix(".BO") }
     }
 
     func yahooPrice(_ symbol: String) async -> (Double, String)? {

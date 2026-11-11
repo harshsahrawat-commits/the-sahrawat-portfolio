@@ -120,6 +120,12 @@ public struct Importer {
             let ref = t["ref"]?.string
             let tail = balance.map { "b" + Self.r2($0) } ?? ref.map { "r" + Self.norm($0) } ?? "d" + Self.norm(description).prefix(40)
             let key = "\(accountId)|\(date)|\(Self.r2(amount))|\(direction)|\(tail)"
+            if let existing = try await samePayment(accountId: accountId, date: date, amount: amount, direction: direction,
+                                                     balance: balance, ref: ref, description: description) {
+                summary.duplicates += 1
+                byAccount[accountId, default: []].append((existing, amount, direction, balance))
+                continue
+            }
             let cat = categorizer.categorize(description: description, direction: direction)
             let transfer = Self.looksLikeTransfer(description)
             let text = try await tx.jsonText("""
@@ -225,7 +231,7 @@ public struct Importer {
             let existing = try await tx.scalarInt("""
             select id from fixed_deposits where lower(bank) = lower($1) and (($2::text is not null and number = $2) or (principal = $3 and start_date is not distinct from $4::date)) limit 1
             """, [.text(bank), .opt(number), .double(principal), .opt(values["start_date"]?.string)])
-            if let existing { try await tx.update("fixed_deposits", id: existing, values) } else { try await tx.insert("fixed_deposits", values) }
+            if let existing { try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull }) } else { try await tx.insert("fixed_deposits", values) }
             summary.others += 1
         }
         for p in x["insurance_policies"]?.array ?? [] {
@@ -295,6 +301,47 @@ public struct Importer {
         }
         summary.notSure = reviews
         return summary
+    }
+
+    // MARK: - The same payment from two sources
+
+    /// A bank alert email (with a reference, no balance) and the statement row for the same payment (with a balance)
+    /// are one payment. Matches on account, direction, amount and date within a day, and then either the same
+    /// reference (or the reference written in the other's description), or one side with a balance and the other
+    /// without. The existing row gains whatever the new one adds (balance or reference); returns its id.
+    func samePayment(accountId: Int, date: String, amount: Double, direction: String, balance: Double?, ref: String?,
+                     description: String) async throws -> Int? {
+        struct Candidate: Decodable { let id: Int; let ref: String?; let balanceAfter: Double?; let description: String }
+        let candidates = try await tx.rows(Candidate.self, """
+        select id, ref, balance_after::float8 as balance_after, description from transactions
+        where account_id = $1 and direction = $2 and abs(amount - $3) < 0.005 and abs(date - $4::date) <= 1
+        order by abs(date - $4::date), id
+        """, [.int(accountId), .text(direction), .double(amount), .text(date)])
+        guard !candidates.isEmpty else { return nil }
+        // References: the reference field plus any long number written in the description (UPI and bank references).
+        func refs(_ r: String?, _ d: String) -> Set<String> {
+            var out: Set<String> = []
+            if let r { let k = r.filter { $0.isLetter || $0.isNumber }; if k.count >= 6 { out.insert(k) } }
+            for run in d.split(whereSeparator: { !$0.isNumber }) where run.count >= 9 { out.insert(String(run)) }
+            return out
+        }
+        let mine = refs(ref, description)
+        // Same reference on both sides: the same payment.
+        var match = candidates.first { !mine.isDisjoint(with: refs($0.ref, $0.description)) }
+        if match == nil {
+            // An alert and a statement row: one side has a balance, the other doesn't, and their references don't disagree.
+            match = candidates.first { c in
+                let theirs = refs(c.ref, c.description)
+                let oneHasBalance = (balance == nil) != (c.balanceAfter == nil)
+                return oneHasBalance && (mine.isEmpty || theirs.isEmpty)
+            }
+        }
+        guard let m = match else { return nil }
+        var patch: [String: JSONValue] = [:]
+        if m.balanceAfter == nil, let balance { patch["balance_after"] = .number(balance) }
+        if m.ref == nil, let ref { patch["ref"] = .string(ref) }
+        if !patch.isEmpty { try await tx.update("transactions", id: m.id, patch) }
+        return m.id
     }
 
     // MARK: - Accounts

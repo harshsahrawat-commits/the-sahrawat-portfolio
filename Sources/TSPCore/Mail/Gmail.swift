@@ -15,8 +15,8 @@ public final class GoogleSignIn: @unchecked Sendable {
     public init(secrets: SecretStore) { self.secrets = secrets }
 
     public var client: Client? {
-        guard let id = secrets.read(service: SecretService.googleClient, account: "client_id"), !id.isEmpty,
-              let secret = secrets.read(service: SecretService.googleClient, account: "client_secret"), !secret.isEmpty else { return nil }
+        guard let id = secrets.read(service: SecretService.googleClient, account: "client_id")?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
+              let secret = secrets.read(service: SecretService.googleClient, account: "client_secret")?.trimmingCharacters(in: .whitespacesAndNewlines), !secret.isEmpty else { return nil }
         return Client(id: id, secret: secret)
     }
 

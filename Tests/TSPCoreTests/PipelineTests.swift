@@ -82,7 +82,8 @@ final class PipelineTests: XCTestCase {
     func bankAnswer(_ text: String) -> JSONValue {
         let acct = Self.placeholder("ACCT", in: text) ?? "unknown"
         let holder = Self.placeholder("PERSON", in: text).map { JSONValue.string($0) } ?? .null
-        let payee = Self.placeholder("PAYEE", in: text) ?? "someone"
+        let rentLine = text.components(separatedBy: "\n").first { $0.contains("12,000.00") } ?? ""
+        let payee = Self.placeholder("HIDDEN", in: rentLine) ?? "someone"
         return [
             "doc_type": "bank_statement", "institution": "SBI", "holder": holder, "statement_date": "2026-10-31",
             "period_start": "2026-10-01", "period_end": "2026-10-31", "statement_total": nil,

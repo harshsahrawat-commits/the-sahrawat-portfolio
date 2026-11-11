@@ -51,7 +51,7 @@ final class UnitTests: XCTestCase {
             XCTAssertTrue(out.text.contains(keep), "lost \(keep)\n\(out.text)")
         }
         // Placeholders come back on the Mac.
-        XCTAssertEqual(out.restore("[PERSON_1]"), "Rohan Testkumar")
+        XCTAssertEqual(out.restore("[PERSON_1]"), "ROHAN TESTKUMAR", "restores exactly as written")
         let acct = out.map.first { $0.value == "001234567890" }?.key
         XCTAssertNotNil(acct)
         XCTAssertEqual(out.restore("Account \(acct!)"), "Account 001234567890")

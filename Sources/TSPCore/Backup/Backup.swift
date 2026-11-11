@@ -28,6 +28,17 @@ public final class BackupManager: @unchecked Sendable {
         try secrets.write(service: SecretService.backup, account: "passphrase", value: value)
     }
 
+    /// Removes unencrypted backup copies left behind if the app stopped mid-backup.
+    public func clearLeftovers() {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: paths.cache.path)) ?? [] where name.hasPrefix("backup-staging-") {
+            try? fm.removeItem(at: paths.cache.appendingPathComponent(name))
+        }
+        for name in (try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? [] where name.hasPrefix("tsp-backup-") {
+            try? fm.removeItem(at: fm.temporaryDirectory.appendingPathComponent(name))
+        }
+    }
+
     @discardableResult
     private func hdiutil(_ args: [String], passphrase: String? = nil) throws -> String {
         let p = Process()
@@ -59,7 +70,9 @@ public final class BackupManager: @unchecked Sendable {
             throw BackupError.noPassphrase
         }
         let fm = FileManager.default
-        let staging = fm.temporaryDirectory.appendingPathComponent("tsp-backup-\(UUID().uuidString)", isDirectory: true)
+        // The unencrypted copy is built in the app's own private folder (owner-only) and removed straight after.
+        clearLeftovers()
+        let staging = paths.cache.appendingPathComponent("backup-staging-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: staging) }
 

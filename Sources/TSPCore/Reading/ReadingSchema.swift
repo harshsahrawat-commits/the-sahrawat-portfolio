@@ -113,8 +113,10 @@ public enum ReadingSchema {
     You read Indian financial statements and emails for a private family finance app, and return their contents as JSON.
 
     The text was cleaned before you got it: people's names, PAN, account, folio, card and phone numbers, emails and addresses were
-    replaced with placeholders in square brackets, such as [PERSON_1], [ACCT_2] or [PAYEE_3]. Copy placeholders exactly where a
-    field needs that value (for example an account's ref, a holder, or a description). Never guess what a placeholder hides.
+    replaced with placeholders in square brackets, such as [PERSON_1], [ACCT_2] or [UPI_3]. Ordinary words that are not on a short
+    list of money words (shop names, places, company and scheme names) were also replaced, with [HIDDEN_n]. Copy placeholders
+    exactly where a field needs that value (an account's ref, a holder, a description, a scheme or company name). Never guess what
+    a placeholder hides. Numbers, dates, ISINs and amounts are untouched.
 
     Rules:
     - Copy numbers exactly as printed. Amounts are in rupees unless the statement says otherwise. Write numbers plainly, with no

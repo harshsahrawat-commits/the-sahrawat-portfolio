@@ -48,7 +48,8 @@ public struct ClaudeClient: ReadingModel {
     public var hasKey: Bool { secrets.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false }
 
     public func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue {
-        guard let key = secrets.read(service: SecretService.claudeKey, account: nil), !key.isEmpty else { throw ClaudeError.noKey }
+        guard let key = secrets.read(service: SecretService.claudeKey, account: nil)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else { throw ClaudeError.noKey }
         let body: JSONValue = [
             "model": .string(Self.model),
             "max_tokens": 64000,

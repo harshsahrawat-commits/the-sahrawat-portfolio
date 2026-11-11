@@ -179,3 +179,55 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(Portfolio.rupees(h, fx: 90), 27000)
     }
 }
+
+extension ReviewFixTests {
+    /// Two different payments of the same amount on the same day stay two payments, even when one has an alert.
+    func testDifferentSameAmountPaymentsAreNotMerged() async throws {
+        try await addPeople()
+        let people = try await engine.store.people()
+        func apply(_ x: JSONValue) async throws {
+            _ = try await engine.db.batch("probe", source: "upload") { tx in
+                try await Importer(tx: tx, people: people, categorizer: Categorizer(rules: []), documentId: nil, documentPerson: self.me, source: "upload").apply(x)
+            }
+        }
+        let alert: JSONValue = ["doc_type": "bank_statement", "institution": "Made Up Bank",
+                                "accounts": [["ref": "XXXX1234", "kind": "bank", "institution": "Made Up Bank", "currency": "INR"]],
+                                "transactions": [["account_ref": "XXXX1234", "date": "2026-10-05", "description": "UPI debit", "amount": 500,
+                                                  "direction": "out", "ref": "412345678901"]]]
+        let statement: JSONValue = ["doc_type": "bank_statement", "institution": "Made Up Bank",
+                                    "accounts": [["ref": "001234561234", "kind": "bank", "institution": "Made Up Bank", "currency": "INR"]],
+                                    "transactions": [
+                                        ["account_ref": "001234561234", "date": "2026-10-05", "description": "UPI/DR/499999999999/SHOP B",
+                                         "amount": 500, "direction": "out", "balance_after": 9500],
+                                        ["account_ref": "001234561234", "date": "2026-10-05", "description": "UPI/DR/412345678901/SHOP A",
+                                         "amount": 500, "direction": "out", "balance_after": 9000]]]
+        try await apply(alert)
+        try await apply(statement)
+        let n = try await engine.db.scalarInt("select count(*) from transactions")
+        XCTAssertEqual(n, 2, "shop A (alert and statement) is one payment; shop B is another")
+    }
+}
+
+extension ReviewFixTests {
+    func testSavingAPasswordUnderATakenNameKeepsBoth() async throws {
+        try await addPeople()
+        _ = try await engine.addPDFPassword(label: "Made Up Bank · Me", secret: "made-up-one")
+        _ = try await engine.addPDFPassword(label: "Made Up Bank · Me", secret: "made-up-two")
+        XCTAssertEqual(engine.pdfPasswordLabels(), ["Made Up Bank · Me", "Made Up Bank · Me 2"])
+    }
+
+    func testRereadingAnFDKeepsKnownDetails() async throws {
+        try await addPeople()
+        let people = try await engine.store.people()
+        func apply(_ x: JSONValue) async throws {
+            _ = try await engine.db.batch("probe", source: "upload") { tx in
+                try await Importer(tx: tx, people: people, categorizer: Categorizer(rules: []), documentId: nil, documentPerson: self.me, source: "upload").apply(x)
+            }
+        }
+        try await apply(["doc_type": "fd", "fixed_deposits": [["bank": "Made Up Bank", "number_ref": "FD123", "principal": 100000, "rate": 7.1,
+                                                              "start_date": "2026-01-01", "maturity_date": "2027-01-01", "maturity_amount": 107300]]])
+        try await apply(["doc_type": "fd", "fixed_deposits": [["bank": "Made Up Bank", "number_ref": "FD123", "principal": 100000]]])
+        let rate = try await engine.db.scalarDouble("select rate from fixed_deposits")
+        XCTAssertEqual(rate, 7.1, "a second read without the rate must not erase it")
+    }
+}

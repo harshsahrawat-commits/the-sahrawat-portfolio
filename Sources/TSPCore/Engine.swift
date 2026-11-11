@@ -41,6 +41,7 @@ public final class Engine: @unchecked Sendable {
         mail = MailService(db: db, secrets: secrets, reader: reader)
         prices = PriceUpdater(db: db)
         backup = BackupManager(server: server, paths: paths, secrets: secrets)
+        backup.clearLeftovers()
         AppLog.shared.note("started")
     }
 
@@ -83,7 +84,7 @@ public final class Engine: @unchecked Sendable {
 
     /// Saves a PDF password typed by Harsh (keychain only) and retries every locked file.
     public func addPDFPassword(label: String, secret: String) async throws -> Int {
-        try secrets.write(service: SecretService.pdfPassword, account: label, value: secret)
+        try secrets.write(service: SecretService.pdfPassword, account: uniquePasswordLabel(label), value: secret)
         let locked = try await db.rows(DocumentRow.self, "select * from documents where status = 'locked'")
         var opened = 0
         for d in locked {
@@ -94,6 +95,15 @@ public final class Engine: @unchecked Sendable {
     }
 
     public func pdfPasswordLabels() -> [String] { secrets.accounts(service: SecretService.pdfPassword) }
+
+    /// "SBI · Me" if free, else "SBI · Me 2", "SBI · Me 3"…, so a saved password is never silently replaced.
+    public func uniquePasswordLabel(_ label: String) -> String {
+        let taken = Set(pdfPasswordLabels())
+        guard taken.contains(label) else { return label }
+        var n = 2
+        while taken.contains("\(label) \(n)") { n += 1 }
+        return "\(label) \(n)"
+    }
 
     public func removePDFPassword(label: String) throws { try secrets.delete(service: SecretService.pdfPassword, account: label) }
 
