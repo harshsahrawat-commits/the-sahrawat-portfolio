@@ -139,7 +139,7 @@ struct SettingsView: View {
                 Text("security add-generic-password -a \"$USER\" -s \"finance-platform-claude-key\" -w")
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(8).outlined(8)
             }
-            Text("Files go to Claude Fable 5.2 as they are, to be read. Passwords never leave this Mac.")
+            Text("Files go to Claude Fable 5.2 as they are, to be read. Your passwords are never sent to Claude.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -283,7 +283,7 @@ struct HistoryView: View {
     }
 }
 
-/// Names of the family. They stay on this Mac and are removed from anything sent to Claude.
+/// Names of the family, used to tell whose statement is whose. Statements go to Claude as they are, names included.
 struct PeopleSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss

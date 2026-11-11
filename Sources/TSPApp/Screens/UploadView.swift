@@ -85,7 +85,7 @@ struct UploadView: View {
                 .buttonStyle(.primary).disabled(working)
             HStack(spacing: 6) {
                 Icon(name: "lock", size: 13)
-                Text("Files go to Claude as they are, to be read. Passwords never leave this Mac.").font(.small)
+                Text("Files go to Claude as they are, to be read. Your passwords are never sent to Claude.").font(.small)
             }.foregroundStyle(Color.muted)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 34)
