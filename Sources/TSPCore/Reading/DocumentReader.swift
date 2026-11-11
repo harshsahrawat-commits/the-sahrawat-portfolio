@@ -7,8 +7,8 @@ public enum ReadOutcome: Sendable, Equatable {
     case failed(String)
 }
 
-/// The whole path for one file: keep a copy on the Mac, open it (with a keychain password if locked),
-/// clean out personal details, have Claude read it, check it, and save it in one undoable batch.
+/// The whole path for one file: keep a copy on the Mac, open it (with a keychain password if locked), have Claude read
+/// its text (as it is; see Redactor.hideBeforeReading), check the answer, and save it in one undoable batch.
 public final class DocumentReader: @unchecked Sendable {
     let db: DB
     let paths: AppPaths
@@ -114,7 +114,7 @@ public final class DocumentReader: @unchecked Sendable {
         let redaction = Redactor.prepare(text, family: people.map { .init(personId: $0.id, name: $0.name) })
         let guess = Classifier.guess(text: text, fileName: doc.fileName)
 
-        // 3. Claude reads the cleaned text (in parts if it is long).
+        // 3. Claude reads the text (in parts if it is long).
         let raw: JSONValue
         do {
             raw = try await readInChunks(redaction.text, guess: guess, source: doc.source == "email" ? "an email" : "an uploaded file")
@@ -227,7 +227,7 @@ public final class DocumentReader: @unchecked Sendable {
                 } else if k == "accounts" {
                     var accounts = out[k]?.array ?? []
                     for a in v.array ?? [] {
-                        if let i = accounts.firstIndex(where: { $0["ref"] == a["ref"] }), var existing = accounts[i].object {
+                        if let i = accounts.firstIndex(where: { Importer.refKey($0["ref"]?.string) == Importer.refKey(a["ref"]?.string) }), var existing = accounts[i].object {
                             if let c = a["closing_balance"], !c.isNull { existing["closing_balance"] = c }
                             if existing["opening_balance"]?.isNull ?? true, let o = a["opening_balance"] { existing["opening_balance"] = o }
                             accounts[i] = .object(existing)

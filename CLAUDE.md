@@ -1,7 +1,7 @@
 # The Sahrawat Portfolio (TSP)
 
 A private Mac app for Harsh to see and manage everything the family (Harsh, his mother and his sister) owns and owes.
-Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude reads statements after personal details are removed.
+Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude reads statements as they are; passwords are never sent to it.
 
 ## Memory rules (Supermemory)
 
@@ -34,7 +34,7 @@ Reviewing and merging follow REVIEW.md. Read it before you review or merge.
 
 "Your go first" list. A pull request that touches any of these waits for Harsh's go:
 
-- Cleaning statements before Claude reads them: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/DocumentReader.swift`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`, and any new code that calls Claude
+- What is sent to Claude: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/DocumentReader.swift`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`, and any new code that calls Claude
 - Passwords and the keychain: `Sources/TSPCore/Secrets/`, `Sources/TSPCore/Documents/TextExtractor.swift` (opens locked PDFs), and any new code that reads the keychain
 - Email reading: `Sources/TSPCore/Mail/`
 - How data is stored, the change history and undo: `Sources/TSPCore/Database/`, `Sources/TSPCore/Model/Store.swift`

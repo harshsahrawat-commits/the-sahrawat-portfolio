@@ -21,4 +21,22 @@ final class SendAsIsTests: XCTestCase {
         XCTAssertFalse(r.text.contains("ABCDE1234F"))
         XCTAssertEqual(r.restore(r.text), "PAN: ABCDE1234F")
     }
+
+    /// Switching hiding back on swaps the prompt's wording; both phrases must be there so that can't fail quietly.
+    func testThePromptCanFollowTheSwitchBack() {
+        XCTAssertTrue(ReadingSchema.baseSystem.contains(ReadingSchema.asPrintedNote))
+        XCTAssertTrue(ReadingSchema.baseSystem.contains(ReadingSchema.accountRefPlain))
+    }
+
+    /// One account written two ways in two parts of a long statement is one account.
+    func testAccountNumbersWrittenTwoWaysMatch() {
+        XCTAssertEqual(Importer.refKey("0012 3456 7890"), Importer.refKey("001234567890"))
+        XCTAssertEqual(Importer.refKey("12345678/90"), Importer.refKey("1234567890"))
+        let merged = DocumentReader.merge([
+            ["accounts": [["ref": "0012 3456 7890", "opening_balance": 100, "closing_balance": nil]], "transactions": [["amount": 1]]],
+            ["accounts": [["ref": "001234567890", "opening_balance": nil, "closing_balance": 150]], "transactions": [["amount": 2]]],
+        ])
+        XCTAssertEqual(merged["accounts"]?.array?.count, 1)
+        XCTAssertEqual(merged["accounts"]?.array?.first?["closing_balance"]?.double, 150)
+    }
 }

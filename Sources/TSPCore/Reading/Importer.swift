@@ -38,6 +38,10 @@ public struct Importer {
 
     static func digits(_ s: String?) -> String { (s ?? "").filter(\.isNumber) }
 
+    /// An account reference compared without spaces or punctuation, so "0012 3456 7890" and "001234567890" written in
+    /// two parts of one long statement are one account.
+    static func refKey(_ s: String?) -> String { (s ?? "").uppercased().filter { $0.isLetter || $0.isNumber } }
+
     static func r2(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "-" }
 
     /// Matches a holder name from the statement to a family member.
@@ -83,7 +87,7 @@ public struct Importer {
             let owner = person(for: a["holder"]?.string) ?? holderPerson
             let id = try await findOrCreateAccount(ref: ref, kind: kind, institution: institution, name: a["name"]?.string,
                                                    currency: a["currency"]?.string ?? "INR", person: owner, summary: &summary)
-            accountIds[ref] = id
+            accountIds[Self.refKey(ref)] = id
             accountPeople[id] = owner
             accountTotals[id] = (a["opening_balance"]?.double, a["closing_balance"]?.double)
             if let closing = a["closing_balance"]?.double, ["bank", "wallet", "card"].contains(kind) {
@@ -96,11 +100,11 @@ public struct Importer {
         }
 
         func account(for ref: String?, fallbackKind: String) async throws -> Int? {
-            if let ref, let id = accountIds[ref] { return id }
+            if let ref, let id = accountIds[Self.refKey(ref)] { return id }
             if let ref, !ref.isEmpty {
                 let id = try await findOrCreateAccount(ref: ref, kind: fallbackKind, institution: summary.institution ?? "Unknown",
                                                        name: nil, currency: "INR", person: holderPerson, summary: &summary)
-                accountIds[ref] = id
+                accountIds[Self.refKey(ref)] = id
                 accountPeople[id] = holderPerson
                 return id
             }

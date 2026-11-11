@@ -4,13 +4,13 @@ import PDFKit
 @testable import TSPCore
 
 /// End-to-end reading with made-up statements and made-up passwords. Claude is replaced by a stand-in
-/// that reads the cleaned text, so the test also proves what would leave the Mac.
+/// that reads the text it is sent, so the test also shows exactly what would go to Claude.
 final class PipelineTests: XCTestCase {
     var engine: Engine!
     var root: URL!
     var model: ScriptedModel!
 
-    /// A stand-in for Claude: builds its answer from the cleaned text it receives.
+    /// A stand-in for Claude: builds its answer from the text it receives.
     final class ScriptedModel: ReadingModel, @unchecked Sendable {
         var seen: [String] = []
         var script: (String) -> JSONValue
@@ -99,7 +99,7 @@ final class PipelineTests: XCTestCase {
         ]
     }
 
-    func testBankStatementIsCleanedReadCheckedAndUndoable() async throws {
+    func testBankStatementIsReadCheckedAndUndoable() async throws {
         model.script = bankAnswer
         let file = root.appendingPathComponent("sbi-october.pdf")
         try Self.makePDF(Self.statementLines, to: file)

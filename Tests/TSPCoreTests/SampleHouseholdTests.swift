@@ -147,26 +147,14 @@ final class SampleHouseholdTests: XCTestCase {
         XCTAssertGreaterThan(history.count, 10)
     }
 
-    func testNoPersonalDetailReachedTheReader() async throws {
+    /// Statements go to the reader as they are (Harsh, 2026-11-12, option A); passwords never do.
+    func testTheReaderGetsTheTextButNeverAPassword() async throws {
         let sent = reader.seen.joined(separator: "\n")
         XCTAssertFalse(sent.isEmpty)
-        let secrets = [
-            "ABCPS1234K", "AQWPS5678L", "BNMPS9012R",                                         // PAN
-            "4512309876", "31234567890", "50100234567891", "1208160012345678", "7781234567",  // accounts
-            "12345678/90", "79912345678", "910101234567", "477712345678", "21345678", "9876543/21",  // folios, policy
-            "1726678001234", "32123456789", "512345678", "P/161114/01/2026/003456",           // loan, PPF, policies
-            "98110 23456", "98120 45678", "99100 67890",                                       // phones
-            "kabir.sample@example.com", "lata.sample@example.com", "riya.sample@example.com",   // emails
-            "PALM RESIDENCY", "GREEN PARK EXTENSION", "122003", "124001", "110016",              // addresses
-            "416021XXXXXX1234", "XXXXX67890",                                                  // cards, masked accounts
-        ]
-        for s in secrets { XCTAssertFalse(sent.contains(s), "\"\(s)\" reached the reader") }
-        // What the reader needs is still there.
-        for keep in ["KABIR SAMPLE", "Parag Parikh Flexi Cap Fund", "INE009A01021", "SWIGGY", "58,400.00", "148500.00"] {
-            XCTAssertTrue(sent.contains(keep), "lost \(keep)")
+        for printed in ["KABIR SAMPLE", "Parag Parikh Flexi Cap Fund", "INE009A01021", "SWIGGY", "58,400.00", "148500.00", "4512309876"] {
+            XCTAssertTrue(sent.contains(printed), "\(printed) should go as printed")
         }
-        // The made-up passwords never left the Mac either.
-        for p in SampleHousehold.savedPasswords { XCTAssertFalse(sent.contains(p.secret)) }
+        for p in SampleHousehold.savedPasswords + [("", SampleHousehold.lockedFilePassword)] { XCTAssertFalse(sent.contains(p.1)) }
     }
 
     func testLockedFileThenMailboxThenUndoThenRemove() async throws {
