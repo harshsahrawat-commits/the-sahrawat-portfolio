@@ -1,0 +1,283 @@
+import Foundation
+import PostgresNIO
+
+/// Reads and writes for every screen. Every write goes through a change batch so it can be undone.
+public final class Store: @unchecked Sendable {
+    public let db: DB
+
+    public init(db: DB) { self.db = db }
+
+    static func person(_ id: Int?) -> SQLValue { .opt(id) }
+
+    // MARK: People
+
+    public func people() async throws -> [Person] {
+        try await db.rows(Person.self, "select * from people order by sort, id")
+    }
+
+    // MARK: Accounts and banks
+
+    public func accounts() async throws -> [Account] {
+        try await db.rows(Account.self, "select * from accounts order by institution, id")
+    }
+
+    public func bankAccounts(person: Int?) async throws -> [BankAccountRow] {
+        let month = Dates.monthKey(Date())
+        return try await db.rows(BankAccountRow.self, """
+        select a.id, a.person_id, a.kind, a.institution, a.name, a.number,
+               b.amount as balance, b.as_of,
+               (select sum(amount) from transactions t where t.account_id = a.id and t.direction = 'in' and not t.is_transfer and to_char(t.date, 'YYYY-MM') = $2) as month_in,
+               (select sum(amount) from transactions t where t.account_id = a.id and t.direction = 'out' and not t.is_transfer and to_char(t.date, 'YYYY-MM') = $2) as month_out
+        from accounts a
+        left join lateral (select amount, as_of from balances where account_id = a.id order by as_of desc limit 1) b on true
+        where a.kind in ('bank', 'cash', 'wallet') and not a.closed and ($1::int is null or a.person_id = $1)
+        order by a.institution, a.id
+        """, [Self.person(person), .text(month)])
+    }
+
+    public func transactions(account: Int? = nil, direction: String? = nil, month: String? = nil, person: Int?, limit: Int = 500) async throws -> [BankTransaction] {
+        try await db.rows(BankTransaction.self, """
+        select t.id, t.account_id, t.date, t.description, t.amount, t.direction, t.balance_after, t.ref, t.category,
+               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id
+        from transactions t join accounts a on a.id = t.account_id
+        where ($1::int is null or a.person_id = $1)
+          and ($2::int is null or t.account_id = $2)
+          and ($3::text is null or t.direction = $3)
+          and ($4::text is null or to_char(t.date, 'YYYY-MM') = $4)
+        order by t.date desc, t.id desc
+        limit $5
+        """, [Self.person(person), .opt(account), .opt(direction), .opt(month), .int(limit)])
+    }
+
+    public struct MonthTotal: Codable, Hashable, Sendable {
+        public var month: String
+        public var total: Double
+    }
+
+    public struct CategoryTotal: Codable, Hashable, Sendable {
+        public var category: String
+        public var total: Double
+        public var count: Int
+    }
+
+    /// Money in or out per month (transfers between the family's own accounts left out).
+    public func monthlyTotals(direction: String, months: Int, person: Int?) async throws -> [MonthTotal] {
+        let keys = Dates.recentMonths(months)
+        let rows = try await db.rows(MonthTotal.self, """
+        select to_char(t.date, 'YYYY-MM') as month, sum(t.amount)::float8 as total
+        from transactions t join accounts a on a.id = t.account_id
+        where t.direction = $1 and not t.is_transfer and ($2::int is null or a.person_id = $2)
+          and to_char(t.date, 'YYYY-MM') >= $3
+        group by 1 order by 1
+        """, [.text(direction), Self.person(person), .text(keys.first ?? "0000-00")])
+        let byMonth = Dictionary(uniqueKeysWithValues: rows.map { ($0.month, $0.total) })
+        return keys.map { MonthTotal(month: $0, total: byMonth[$0] ?? 0) }
+    }
+
+    public func categoryTotals(direction: String, month: String, person: Int?) async throws -> [CategoryTotal] {
+        try await db.rows(CategoryTotal.self, """
+        select coalesce(t.category, 'Other') as category, sum(t.amount)::float8 as total, count(*)::int as count
+        from transactions t join accounts a on a.id = t.account_id
+        where t.direction = $1 and not t.is_transfer and ($2::int is null or a.person_id = $2)
+          and to_char(t.date, 'YYYY-MM') = $3
+        group by 1 order by 2 desc
+        """, [.text(direction), Self.person(person), .text(month)])
+    }
+
+    // MARK: Investments
+
+    public func holdings(kinds: [String]? = nil, person: Int?) async throws -> [Holding] {
+        let kindList = kinds.map { $0.joined(separator: ",") }
+        return try await db.rows(Holding.self, """
+        select h.*, a.institution, a.number as account_number
+        from holdings h left join accounts a on a.id = h.account_id
+        where h.units > 0 and ($1::int is null or h.person_id = $1)
+          and ($2::text is null or h.kind = any(string_to_array($2, ',')))
+        order by h.name
+        """, [Self.person(person), .opt(kindList)])
+    }
+
+    public func metalFunds(person: Int?) async throws -> [Holding] {
+        try await db.rows(Holding.self, """
+        select h.*, a.institution, a.number as account_number
+        from holdings h left join accounts a on a.id = h.account_id
+        where h.units > 0 and h.metal is not null and ($1::int is null or h.person_id = $1)
+        order by h.metal, h.name
+        """, [Self.person(person)])
+    }
+
+    // MARK: Other assets and loans
+
+    public func fixedDeposits(person: Int?) async throws -> [FixedDeposit] {
+        try await db.rows(FixedDeposit.self, "select * from fixed_deposits where not closed and ($1::int is null or person_id = $1) order by maturity_date nulls last", [Self.person(person)])
+    }
+
+    public func ppfAccounts(person: Int?) async throws -> [PPFAccount] {
+        try await db.rows(PPFAccount.self, "select * from ppf_accounts where ($1::int is null or person_id = $1) order by id", [Self.person(person)])
+    }
+
+    public func metals(person: Int?) async throws -> [MetalItem] {
+        try await db.rows(MetalItem.self, "select * from metals where ($1::int is null or person_id = $1) order by metal, id", [Self.person(person)])
+    }
+
+    public func insurance(person: Int?) async throws -> [InsurancePolicy] {
+        try await db.rows(InsurancePolicy.self, "select * from insurance_policies where ($1::int is null or person_id = $1) order by next_due nulls last, id", [Self.person(person)])
+    }
+
+    public func loans(person: Int?) async throws -> [Loan] {
+        try await db.rows(Loan.self, "select * from loans where ($1::int is null or person_id = $1) order by outstanding desc", [Self.person(person)])
+    }
+
+    public func properties() async throws -> [Property] {
+        try await db.rows(Property.self, """
+        select p.*, coalesce((select json_agg(json_build_object('personId', o.person_id, 'share', o.share)) from property_owners o where o.property_id = p.id), '[]'::json) as owners
+        from properties p order by p.name
+        """)
+    }
+
+    public func papers(property: Int) async throws -> [PropertyPaper] {
+        try await db.rows(PropertyPaper.self, """
+        select pp.id, pp.property_id, pp.document_id, pp.title, d.file_name
+        from property_papers pp left join documents d on d.id = pp.document_id
+        where pp.property_id = $1 order by pp.id
+        """, [.int(property)])
+    }
+
+    // MARK: Documents, review, history
+
+    public func documents(limit: Int = 200) async throws -> [DocumentRow] {
+        try await db.rows(DocumentRow.self, "select * from documents where doc_type is distinct from 'paper' order by added_at desc limit $1", [.int(limit)])
+    }
+
+    public func document(_ id: Int) async throws -> DocumentRow? {
+        try await db.row(DocumentRow.self, "select * from documents where id = $1", [.int(id)])
+    }
+
+    public func openReviews() async throws -> [ReviewItem] {
+        try await db.rows(ReviewItem.self, """
+        select r.*, d.file_name from review_items r left join documents d on d.id = r.document_id
+        where r.status = 'open' order by r.created_at desc
+        """)
+    }
+
+    public func batches(limit: Int = 200) async throws -> [ChangeBatch] {
+        try await db.rows(ChangeBatch.self, """
+        select b.id, b.at, b.label, b.source, b.undone_at, b.undo_of,
+               (select count(*)::int from change_log c where c.batch_id = b.id) as changes
+        from batches b
+        where exists (select 1 from change_log c where c.batch_id = b.id)
+        order by b.id desc limit $1
+        """, [.int(limit)])
+    }
+
+    public enum UndoError: Error, LocalizedError {
+        case blocked(String), alreadyUndone
+        public var errorDescription: String? {
+            switch self {
+            case .blocked(let label): return "Undo \"\(label)\" first. It changed the same thing later."
+            case .alreadyUndone: return "This change was already undone."
+            }
+        }
+    }
+
+    /// Undoes one batch. Refuses, naming the change in the way, if something later touched the same items.
+    public func undo(batch: Int) async throws -> Int {
+        let label = try await db.scalarText("select label from batches where id = $1", [.int(batch)]) ?? "change"
+        do {
+            let (count, _) = try await db.batch("Undo: \(label)", source: "undo") { tx in
+                try await tx.scalarInt("select tsp_undo_batch($1)", [.int(batch)]) ?? 0
+            }
+            try await db.execute("update documents set status = 'undone' where batch_id = $1", [.int(batch)])
+            return count
+        } catch let error as PSQLError {
+            let message = error.serverInfo?[.message] ?? ""
+            if message.hasPrefix("TSP_BLOCKED:") { throw UndoError.blocked(String(message.dropFirst("TSP_BLOCKED:".count))) }
+            if message.hasPrefix("TSP_ALREADY_UNDONE") { throw UndoError.alreadyUndone }
+            throw error
+        }
+    }
+
+    // MARK: Mail
+
+    public func mailboxes() async throws -> [Mailbox] {
+        try await db.rows(Mailbox.self, "select * from mailboxes order by id")
+    }
+
+    public func senders(mailbox: Int) async throws -> [MailSender] {
+        try await db.rows(MailSender.self, "select * from mail_senders where mailbox_id = $1 order by looks_money desc, mail_count desc", [.int(mailbox)])
+    }
+
+    public func sendersAsking() async throws -> [MailSender] {
+        try await db.rows(MailSender.self, "select * from mail_senders where decision = 'ask' order by mail_count desc")
+    }
+
+    // MARK: Net worth history
+
+    public func netWorthHistory(person: Int?, days: Int = 400) async throws -> [NetWorthPoint] {
+        try await db.rows(NetWorthPoint.self, """
+        select date::text as date, assets::float8 as assets, liabilities::float8 as liabilities
+        from networth_daily where person_id = $1 and date >= current_date - $2::int order by date
+        """, [.int(person ?? 0), .int(days)])
+    }
+
+    public func recordNetWorth(person: Int?, assets: Double, liabilities: Double) async throws {
+        try await db.execute("""
+        insert into networth_daily(date, person_id, assets, liabilities) values (current_date, $1, $2, $3)
+        on conflict (date, person_id) do update set assets = excluded.assets, liabilities = excluded.liabilities
+        """, [.int(person ?? 0), .double(assets), .double(liabilities)])
+    }
+
+    // MARK: Settings
+
+    public func setting(_ key: String) async throws -> String? {
+        try await db.scalarText("select value from meta where key = $1", [.text("setting." + key)])
+    }
+
+    public func setSetting(_ key: String, _ value: String) async throws {
+        try await db.execute("insert into meta(key, value) values ($1, $2) on conflict (key) do update set value = excluded.value",
+                             [.text("setting." + key), .text(value)])
+    }
+
+    // MARK: Manual edits (each one is its own undoable batch)
+
+    @discardableResult
+    public func add(_ table: String, _ values: [String: JSONValue], label: String) async throws -> Int {
+        try await db.batch(label, source: "manual") { tx in try await tx.insert(table, values) }.0
+    }
+
+    public func edit(_ table: String, id: Int, _ values: [String: JSONValue], label: String) async throws {
+        _ = try await db.batch(label, source: "manual") { tx in try await tx.update(table, id: id, values) }
+    }
+
+    public func remove(_ table: String, id: Int, label: String) async throws {
+        _ = try await db.batch(label, source: "manual") { tx in
+            if table == "properties" {
+                try await tx.execute("delete from property_owners where property_id = $1", [.int(id)])
+                try await tx.execute("delete from property_papers where property_id = $1", [.int(id)])
+            }
+            if table == "accounts" {
+                try await tx.execute("delete from transactions where account_id = $1", [.int(id)])
+                try await tx.execute("delete from balances where account_id = $1", [.int(id)])
+            }
+            if table == "holdings" {
+                try await tx.execute("delete from investment_txns where holding_id = $1", [.int(id)])
+            }
+            try await tx.delete(table, id: id)
+        }
+    }
+
+    public func setPropertyOwners(_ property: Int, owners: [PropertyOwner]) async throws {
+        _ = try await db.batch("Change owners", source: "manual") { tx in
+            try await tx.execute("delete from property_owners where property_id = $1", [.int(property)])
+            for o in owners {
+                try await tx.insert("property_owners", ["property_id": .from(property), "person_id": .from(o.personId), "share": .number(o.share)])
+            }
+        }
+    }
+
+    public func resolveReview(_ id: Int, status: String) async throws {
+        _ = try await db.batch("Checked an item", source: "manual") { tx in
+            try await tx.update("review_items", id: id, ["status": .string(status)])
+        }
+    }
+}

@@ -1,0 +1,222 @@
+import SwiftUI
+import TSPCore
+
+/// Overview of everything owned, grouped by kind.
+struct HoldingsView: View {
+    @EnvironmentObject var app: AppState
+    @State private var snap: PortfolioSnapshot?
+
+    static let screenFor: [String: Screen] = ["stock_in": .stocks, "stock_us": .stocks, "mutual_fund": .funds, "bank": .banks,
+                                              "fd": .deposits, "ppf": .ppf, "metal": .metals, "insurance": .insurance, "property": .properties]
+    static let iconFor: [String: String] = ["stock_in": "chartUp", "stock_us": "globe", "mutual_fund": "funds", "bank": "bank", "fd": "fd",
+                                            "ppf": "ppf", "metal": "gold", "insurance": "shield", "property": "prop"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            PageHeader(title: "Holdings") { EmptyView() }
+            HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("You own").font(.small)
+                    Text(Money.full(snap?.assets ?? 0)).font(.tileNumber).kerning(-0.6)
+                }.tile(.navy).foregroundStyle(Color.paper)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("You owe").font(.small)
+                    Text(Money.full(snap?.loans ?? 0)).font(.tileNumber).kerning(-0.6)
+                }.tile(.coral).onTapGesture { app.screen = .loans }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Net worth").font(.small)
+                    Text(Money.full(snap?.net ?? 0)).font(.tileNumber).kerning(-0.6)
+                }.tile(.lime)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                ColumnHeader(titles: [("", 36, .leading), ("Kind", nil, .leading), ("Items", 60, .trailing), ("Paid", 130, .trailing),
+                                      ("Worth now", 140, .trailing), ("Gain", 130, .trailing), ("As of", 90, .trailing)])
+                ForEach(snap?.lines ?? []) { line in
+                    ListRow {
+                        IconBox(name: Self.iconFor[line.kind] ?? "hold", fill: .paper, size: 36)
+                        Text(line.label).font(.bodyStrong).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("\(line.count)").font(.tsp(14, 700)).frame(width: 60, alignment: .trailing)
+                        Text(line.cost.map { Money.full($0) } ?? "—").font(.tsp(14, 600)).frame(width: 130, alignment: .trailing)
+                        Text(Money.full(line.value)).font(.tsp(15, 800)).frame(width: 140, alignment: .trailing)
+                        Group { if let g = line.gain { ChangeChip(amount: g) } else { Text("—") } }.frame(width: 130, alignment: .trailing)
+                        AsOf(date: line.oldestDate).frame(width: 90, alignment: .trailing)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { if let s = Self.screenFor[line.kind] { app.screen = s } }
+                }
+                if (snap?.lines ?? []).isEmpty {
+                    EmptyState(icon: "hold", title: "Nothing yet", detail: "Upload a statement or add items on each page.")
+                }
+                if snap?.fx == nil, snap?.lines.contains(where: { $0.kind == "stock_us" }) == true {
+                    Text("US holdings are left out of the totals until the dollar rate is fetched.")
+                        .font(.small).foregroundStyle(Color.muted).padding(.top, 12)
+                }
+                if let fx = snap?.fx {
+                    Text("US holdings shown in rupees at \(Money.full(fx, paise: true)) a dollar (\(Dates.short(snap?.fxDate))).")
+                        .font(.small).foregroundStyle(Color.muted).padding(.top, 12)
+                }
+            }
+            .tile()
+        }
+        .task(id: "\(app.refresh)-\(app.person ?? 0)") {
+            guard let store = app.engine.store, let prices = app.engine.prices else { return }
+            snap = try? await Portfolio.snapshot(store: store, prices: prices, person: app.person)
+        }
+    }
+}
+
+/// A table of holdings: name, units, paid, price, worth, gain.
+struct HoldingTable: View {
+    @EnvironmentObject var app: AppState
+    let holdings: [Holding]
+    let fx: Double?
+    var dollars = false
+    let onEdit: (Holding) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ColumnHeader(titles: [("Name", nil, .leading), ("Units", 90, .trailing), ("Paid", 120, .trailing),
+                                  ("Price", 120, .trailing), ("Worth now", 130, .trailing), ("Gain", 150, .trailing)])
+            ForEach(holdings) { h in
+                ListRow {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            if h.notSure { NotSureBadge() }
+                            Text(h.name).font(.bodyStrong).lineLimit(1)
+                        }
+                        HStack(spacing: 6) {
+                            if let s = h.symbol { Chip(text: s, size: 11) }
+                            if let p = h.plan { Chip(text: p == "direct" ? "Direct" : "Regular", fill: p == "direct" ? .lime : .paper, size: 11) }
+                            if let m = h.metal { Chip(text: m == "gold" ? "Gold" : "Silver", fill: .ink, textColor: .paper, size: 11) }
+                            OwnerLabel(personId: h.personId)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(Money.units(h.units)).font(.tsp(14, 600)).frame(width: 90, alignment: .trailing)
+                    Text(amount(h.cost, h)).font(.tsp(14, 600)).frame(width: 120, alignment: .trailing)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(h.lastPrice.map { dollars ? Money.dollars($0) : Money.full($0, paise: true) } ?? "—").font(.tsp(14, 600))
+                        AsOf(date: h.valueDate)
+                    }.frame(width: 120, alignment: .trailing)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(amount(h.value, h)).font(.tsp(15, 800))
+                        if dollars, let v = Portfolio.rupees(h, fx: fx) { Text(Money.full(v)).font(.tsp(11.5, 700)).foregroundStyle(Color.muted) }
+                    }.frame(width: 130, alignment: .trailing)
+                    Group {
+                        if let v = h.value, let c = h.cost, c > 0 {
+                            HStack(spacing: 6) { ChangeChip(amount: v - c); PercentChip(value: (v - c) / c * 100) }
+                        } else { Text("—") }
+                    }.frame(width: 150, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { onEdit(h) }
+            }
+        }
+    }
+
+    func amount(_ v: Double?, _ h: Holding) -> String {
+        guard let v else { return "—" }
+        return h.currency == "USD" ? Money.dollars(v) : Money.full(v)
+    }
+}
+
+/// Totals strip for a list of holdings.
+struct HoldingTotals: View {
+    let holdings: [Holding]
+    let fx: Double?
+    var body: some View {
+        let value = holdings.compactMap { Portfolio.rupees($0, fx: fx) }.reduce(0, +)
+        let cost = holdings.compactMap { Portfolio.rupeeCost($0, fx: fx) }.reduce(0, +)
+        HStack(spacing: 20) {
+            Stat(label: "Worth now", value: Money.full(value), big: true).tile(.lime)
+            Stat(label: "Paid", value: Money.full(cost), big: true).tile()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Gain").font(.small).foregroundStyle(Color.muted)
+                HStack { ChangeChip(amount: value - cost, short: false); if cost > 0 { PercentChip(value: (value - cost) / cost * 100) } }
+            }.tile()
+        }
+    }
+}
+
+struct StocksView: View {
+    @EnvironmentObject var app: AppState
+    @State private var market = "in"
+    @State private var holdings: [Holding] = []
+    @State private var fx: Double?
+    @State private var editing: EditTarget?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            PageHeader(title: "Stocks") {
+                HStack(spacing: 0) {
+                    marketButton("in", "India")
+                    marketButton("us", "US")
+                }
+                .padding(3).overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+                Button { editing = EditTarget(recordId: nil, values: ["kind": market == "us" ? "stock_us" : "stock_in", "currency": market == "us" ? "USD" : "INR",
+                                                                "person_id": app.person.map(String.init) ?? ""]) } label: {
+                    HStack { Icon(name: "plus", size: 16); Text("Add") }
+                }.buttonStyle(.plainButton)
+            }
+            let list = holdings.filter { market == "us" ? $0.kind == "stock_us" : $0.kind != "stock_us" }
+            HoldingTotals(holdings: list, fx: fx)
+            VStack(alignment: .leading) {
+                if list.isEmpty {
+                    EmptyState(icon: market == "us" ? "globe" : "chartUp", title: market == "us" ? "No US stocks yet" : "No Indian stocks yet",
+                               detail: "They come in from your CAS or broker statement, or add them by hand.")
+                } else {
+                    HoldingTable(holdings: list, fx: fx, dollars: market == "us") { h in editing = EditTarget(recordId: h.id, values: EditValues.from(h)) }
+                }
+            }.tile()
+        }
+        .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "stock_in"), id: t.recordId, values: t.values).environmentObject(app) }
+        .task(id: "\(app.refresh)-\(app.person ?? 0)") {
+            holdings = (try? await app.store.holdings(kinds: ["stock_in", "stock_us", "gold_bond", "bond"], person: app.person)) ?? []
+            fx = await app.engine.prices.latestFX()?.rate
+        }
+    }
+
+    func marketButton(_ id: String, _ label: String) -> some View {
+        Button { market = id } label: {
+            Text(label).font(.tsp(13, 700)).foregroundStyle(market == id ? Color.paper : Color.ink)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .background(Capsule().fill(market == id ? Color.navy : .clear))
+        }.buttonStyle(.plain)
+    }
+}
+
+struct FundsView: View {
+    @EnvironmentObject var app: AppState
+    @State private var holdings: [Holding] = []
+    @State private var editing: EditTarget?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            PageHeader(title: "Mutual funds") {
+                Button { editing = EditTarget(recordId: nil, values: ["kind": "mutual_fund", "currency": "INR", "person_id": app.person.map(String.init) ?? ""]) } label: {
+                    HStack { Icon(name: "plus", size: 16); Text("Add") }
+                }.buttonStyle(.plainButton)
+            }
+            HoldingTotals(holdings: holdings, fx: nil)
+            VStack(alignment: .leading) {
+                if holdings.isEmpty {
+                    EmptyState(icon: "funds", title: "No funds yet", detail: "Your monthly CAS brings in every fund, including 1% Club ones.")
+                } else {
+                    HoldingTable(holdings: holdings, fx: nil) { h in editing = EditTarget(recordId: h.id, values: EditValues.from(h)) }
+                    Text("Prices are AMFI's daily NAVs.").font(.small).foregroundStyle(Color.muted).padding(.top, 10)
+                }
+            }.tile()
+        }
+        .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: t.recordId, values: t.values).environmentObject(app) }
+        .task(id: "\(app.refresh)-\(app.person ?? 0)") {
+            holdings = (try? await app.store.holdings(kinds: ["mutual_fund", "etf", "other"], person: app.person)) ?? []
+        }
+    }
+}
+
+/// Which record a form is open for (nil recordId means a new one).
+struct EditTarget: Identifiable {
+    let id = UUID()
+    var recordId: Int?
+    var values: [String: String]
+}

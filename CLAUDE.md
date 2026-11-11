@@ -15,6 +15,6 @@ Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude read
 - Never ask for, print, log or read real passwords, API keys or tokens. The Claude API key lives in the keychain item `finance-platform-claude-key`; check it exists without reading it.
 - Email passes and PDF passwords live only in the Mac keychain, typed in by Harsh inside the app. Never in the database, backups, logs, GitHub, chat, or anything sent to Claude.
 - Build and test with made-up files and made-up passwords only. Never commit statements, figures, account numbers or folio numbers.
-- Names and account numbers are removed before anything goes to Claude. Only security names or codes go out for prices, never amounts.
+- Before anything goes to Claude, PAN, account, folio and card numbers, Aadhaar, phone numbers, UPI ids, emails and postal addresses are replaced on the Mac. Names, shop names and fund names go as they are (Harsh, 2026-11-11: "yes lets go with b"). Only security names or codes go out for prices, never amounts.
 - Email access is read-only. Never sign in to, open or change a real mailbox.
 - App wording is simple, direct and jargon-free, and follows the final look (Friendly tiles, high contrast, Bricolage Grotesque).

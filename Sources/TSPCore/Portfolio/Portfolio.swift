@@ -1,0 +1,116 @@
+import Foundation
+
+/// Totals for Home and Holdings. Every figure is computed by plain code from the database.
+public struct PortfolioSnapshot: Sendable {
+    public struct Line: Identifiable, Sendable, Hashable {
+        public var id: String { kind }
+        public var kind: String          // stock_in, stock_us, mutual_fund, bank, fd, ppf, metal, insurance, property
+        public var label: String
+        public var value: Double
+        public var cost: Double?
+        public var count: Int
+        public var oldestDate: String?
+        public var gain: Double? { cost.map { value - $0 } }
+    }
+
+    public var lines: [Line]
+    public var loans: Double
+    public var loanCount: Int
+    public var fx: Double?
+    public var fxDate: String?
+
+    public var assets: Double { lines.reduce(0) { $0 + $1.value } }
+    public var net: Double { assets - loans }
+
+    public func value(_ kind: String) -> Double { lines.first { $0.kind == kind }?.value ?? 0 }
+
+    /// Groups for the "You own" ring on Home.
+    public var groups: [(name: String, value: Double, kinds: [String])] {
+        let defs: [(String, [String])] = [
+            ("Property", ["property"]),
+            ("Funds and stocks", ["mutual_fund", "stock_in", "stock_us"]),
+            ("Savings", ["bank", "fd", "ppf"]),
+            ("Gold and silver", ["metal"]),
+            ("Insurance", ["insurance"]),
+        ]
+        return defs.map { (name, kinds) in (name, kinds.reduce(0) { $0 + value($1) }, kinds) }.filter { $0.value > 0 }
+    }
+}
+
+public enum Portfolio {
+    public static let labels: [String: String] = [
+        "stock_in": "Indian stocks", "stock_us": "US stocks", "mutual_fund": "Mutual funds", "bank": "Bank accounts",
+        "fd": "Fixed deposits", "ppf": "PPF", "metal": "Gold and silver", "insurance": "Insurance", "property": "Properties",
+    ]
+
+    /// Value of a holding in rupees (US holdings converted at the day's rate).
+    public static func rupees(_ h: Holding, fx: Double?) -> Double? {
+        guard let v = h.value else { return nil }
+        if h.currency == "USD" { return fx.map { v * $0 } }
+        return v
+    }
+
+    public static func rupeeCost(_ h: Holding, fx: Double?) -> Double? {
+        guard let c = h.cost else { return nil }
+        if h.currency == "USD" { return fx.map { c * $0 } }
+        return c
+    }
+
+    public static func snapshot(store: Store, prices: PriceUpdater, person: Int?) async throws -> PortfolioSnapshot {
+        let fx = await prices.latestFX()
+        var lines: [PortfolioSnapshot.Line] = []
+
+        let holdings = try await store.holdings(person: person)
+        func holdingLine(_ kind: String, _ match: (Holding) -> Bool) {
+            let hs = holdings.filter(match)
+            guard !hs.isEmpty else { return }
+            let value = hs.compactMap { rupees($0, fx: fx?.rate) }.reduce(0, +)
+            let costs = hs.compactMap { rupeeCost($0, fx: fx?.rate) }
+            lines.append(.init(kind: kind, label: labels[kind]!, value: value, cost: costs.count == hs.count ? costs.reduce(0, +) : nil,
+                               count: hs.count, oldestDate: hs.compactMap(\.valueDate).min()))
+        }
+        holdingLine("stock_in") { $0.kind == "stock_in" || (["gold_bond", "bond"].contains($0.kind)) }
+        holdingLine("stock_us") { $0.kind == "stock_us" }
+        holdingLine("mutual_fund") { ["mutual_fund", "etf", "other"].contains($0.kind) }
+
+        let banks = try await store.bankAccounts(person: person)
+        if !banks.isEmpty {
+            lines.append(.init(kind: "bank", label: labels["bank"]!, value: banks.compactMap(\.balance).reduce(0, +), cost: nil,
+                               count: banks.count, oldestDate: banks.compactMap(\.asOf).min()))
+        }
+        let fds = try await store.fixedDeposits(person: person)
+        if !fds.isEmpty {
+            lines.append(.init(kind: "fd", label: labels["fd"]!, value: fds.map { $0.valueToday() }.reduce(0, +),
+                               cost: fds.map(\.principal).reduce(0, +), count: fds.count, oldestDate: nil))
+        }
+        let ppf = try await store.ppfAccounts(person: person)
+        if !ppf.isEmpty {
+            lines.append(.init(kind: "ppf", label: labels["ppf"]!, value: ppf.map(\.balance).reduce(0, +), cost: nil,
+                               count: ppf.count, oldestDate: ppf.compactMap(\.asOf).min()))
+        }
+        let metals = try await store.metals(person: person)
+        if !metals.isEmpty {
+            let costs = metals.compactMap(\.cost)
+            lines.append(.init(kind: "metal", label: labels["metal"]!, value: metals.compactMap { $0.value ?? $0.cost }.reduce(0, +),
+                               cost: costs.count == metals.count ? costs.reduce(0, +) : nil, count: metals.count,
+                               oldestDate: metals.compactMap(\.valueDate).min()))
+        }
+        let policies = try await store.insurance(person: person).filter { ($0.fundValue ?? 0) > 0 }
+        if !policies.isEmpty {
+            lines.append(.init(kind: "insurance", label: labels["insurance"]!, value: policies.compactMap(\.fundValue).reduce(0, +),
+                               cost: nil, count: policies.count, oldestDate: nil))
+        }
+        let properties = try await store.properties()
+        let owned = properties.filter { $0.share(for: person) > 0 }
+        if !owned.isEmpty {
+            let value = owned.map { ($0.value ?? $0.cost ?? 0) * $0.share(for: person) }.reduce(0, +)
+            let costs = owned.compactMap { p in p.cost.map { $0 * p.share(for: person) } }
+            lines.append(.init(kind: "property", label: labels["property"]!, value: value,
+                               cost: costs.count == owned.count ? costs.reduce(0, +) : nil, count: owned.count,
+                               oldestDate: owned.compactMap(\.valueDate).min()))
+        }
+        let loans = try await store.loans(person: person)
+        return PortfolioSnapshot(lines: lines, loans: loans.map(\.outstanding).reduce(0, +), loanCount: loans.count,
+                                 fx: fx?.rate, fxDate: fx?.date)
+    }
+}

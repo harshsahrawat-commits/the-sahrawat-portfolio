@@ -1,0 +1,103 @@
+import SwiftUI
+import TSPCore
+
+/// The right-hand tile: what needs Harsh's attention. (The Ask panel arrives with the AI stage.)
+struct NeedsYouPanel: View {
+    @EnvironmentObject var app: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                IconBox(name: "bell", fill: .lime, size: 42, radius: 12)
+                Text("Needs you").font(.tsp(19, 800))
+                Spacer()
+                if !app.needs.isEmpty { Chip(text: "\(app.needs.count)", fill: .coral) }
+            }
+            if app.needs.isEmpty {
+                VStack(spacing: 10) {
+                    DoneBadge().scaleEffect(1.6).padding(8)
+                    Text("All clear").font(.tsp(16, 800))
+                    Text("Nothing to check right now.").font(.small).foregroundStyle(Color.muted)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 30)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        ForEach(app.needs) { item in NeedsCard(item: item) }
+                    }
+                    .padding(.trailing, 4).padding(.bottom, 6)
+                }
+            }
+        }
+        .padding(18)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .modifier(HardShadow(radius: 22, offset: 5, fill: .paper))
+    }
+}
+
+struct NeedsCard: View {
+    @EnvironmentObject var app: AppState
+    let item: NeedsYou
+
+    var icon: (String, Color) {
+        switch item.kind {
+        case .notSure: ("question", .paper)
+        case .locked: ("lock", .coral)
+        case .failed: ("alert", .coral)
+        case .mailbox: ("mail", .navy)
+        case .sender: ("mail", .lime)
+        case .prices: ("chartUp", .paper)
+        case .key: ("key", .coral)
+        case .backup: ("drive", .coral)
+        case .people: ("people", .lime)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                if item.kind == .notSure {
+                    NotSureBadge().frame(width: 38, height: 38)
+                } else {
+                    IconBox(name: icon.0, fill: icon.1, size: 38, radius: 11)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title).font(.tsp(14.5, 800)).fixedSize(horizontal: false, vertical: true)
+                    if let d = item.detail { Text(d).font(.small).foregroundStyle(Color.muted).lineLimit(2) }
+                }
+            }
+            HStack(spacing: 8) { actions }
+        }
+        .card(dashed: item.kind == .notSure)
+    }
+
+    @ViewBuilder var actions: some View {
+        switch item.kind {
+        case .notSure:
+            Button("Looks right") {
+                app.perform { try await app.store.resolveReview(item.refId!, status: "ok") }
+            }.buttonStyle(.smallInk)
+            Button("Hide") {
+                app.perform { try await app.store.resolveReview(item.refId!, status: "dismissed") }
+            }.buttonStyle(.smallPlain)
+        case .locked:
+            Button("Type password") { app.sheet = .password(item.refId!) }.buttonStyle(.smallInk)
+        case .failed:
+            Button("Try again") {
+                app.perform { _ = await app.engine.retry(document: item.refId!) }
+            }.buttonStyle(.smallInk)
+            Button("See") { app.screen = .upload }.buttonStyle(.smallPlain)
+        case .mailbox, .sender:
+            Button("Open") { app.screen = .upload; app.openMailbox = item.refId }.buttonStyle(.smallInk)
+        case .prices:
+            Button("Fetch now") { Task { await app.runDaily(force: true) } }.buttonStyle(.smallInk)
+        case .key:
+            Button("How to add") { app.sheet = .settings }.buttonStyle(.smallInk)
+        case .backup:
+            Button("Back up") { app.sheet = .settings }.buttonStyle(.smallInk)
+        case .people:
+            Button("Add") { app.sheet = .people }.buttonStyle(.smallInk)
+        }
+    }
+}

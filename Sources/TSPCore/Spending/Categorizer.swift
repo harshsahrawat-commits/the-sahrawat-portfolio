@@ -1,0 +1,70 @@
+import Foundation
+
+/// Sorts bank transactions into simple categories on the Mac. Harsh's own corrections become rules
+/// and win over the built-in words.
+public struct Categorizer: Sendable {
+    public static let spendingCategories = ["Groceries", "Food", "Shopping", "Bills", "Phone and internet", "Fuel", "Travel",
+                                            "Rent", "Health", "Education", "Insurance", "Investments", "Loan payments", "Cash",
+                                            "Fees and charges", "Gifts and family", "Entertainment", "Home", "Taxes", "Other"]
+    public static let incomeCategories = ["Pension", "Salary", "Rent received", "Family business", "Interest", "Dividends",
+                                          "Refunds", "Investments sold", "Gifts and family", "Other income"]
+
+    public let rules: [CategoryRule]
+
+    public init(rules: [CategoryRule]) { self.rules = rules }
+
+    static let builtIn: [(words: [String], category: String, direction: String?)] = [
+        (["PENSION", "PCDA", "SPARSH", "DPDC"], "Pension", "in"),
+        (["SALARY", "SAL CR", "PAYROLL"], "Salary", "in"),
+        (["RENT RECEIVED"], "Rent received", "in"),
+        (["INT.PD", "INT PD", "INTEREST CREDIT", "INT CREDIT", "SB INT", "INTEREST PAID", "CREDIT INTEREST"], "Interest", "in"),
+        (["DIVIDEND", "DIV ", "ACH CR"], "Dividends", "in"),
+        (["REFUND", "REVERSAL", "CASHBACK"], "Refunds", "in"),
+        (["REDEMPTION", "REDEEM"], "Investments sold", "in"),
+        (["BIGBASKET", "BLINKIT", "ZEPTO", "DMART", "GROFERS", "INSTAMART", "JIOMART", "MORE RETAIL", "SPENCER", "GROCERY", "KIRANA", "NATURES BASKET"], "Groceries", "out"),
+        (["SWIGGY", "ZOMATO", "DOMINOS", "MCDONALD", "KFC", "STARBUCKS", "RESTAURANT", "CAFE", "PIZZA", "EATSURE", "BURGER"], "Food", "out"),
+        (["AMAZON", "FLIPKART", "MYNTRA", "AJIO", "NYKAA", "MEESHO", "CROMA", "RELIANCE DIGITAL", "DECATHLON", "IKEA"], "Shopping", "out"),
+        (["ELECTRICITY", "BESCOM", "MSEDCL", "TATA POWER", "ADANI ELEC", "BSES", "KSEB", "WATER BILL", "GAS BILL", "MAHANAGAR GAS", "INDANE", "BHARATGAS", "HP GAS", "BILLDESK", "BBPS"], "Bills", "out"),
+        (["AIRTEL", "JIO", "VODAFONE", "VI POSTPAID", "BSNL", "ACT FIBERNET", "BROADBAND", "HATHWAY", "TATA PLAY", "DTH"], "Phone and internet", "out"),
+        (["PETROL", "FUEL", "HPCL", "IOCL", "BPCL", "INDIAN OIL", "SHELL", "HP PAY"], "Fuel", "out"),
+        (["UBER", "OLA", "RAPIDO", "IRCTC", "INDIGO", "AIR INDIA", "VISTARA", "MAKEMYTRIP", "GOIBIBO", "REDBUS", "FASTAG", "METRO", "CLEARTRIP", "AKASA"], "Travel", "out"),
+        (["RENT"], "Rent", "out"),
+        (["HOSPITAL", "PHARMACY", "APOLLO", "MEDPLUS", "1MG", "PHARMEASY", "NETMEDS", "CLINIC", "DIAGNOSTIC", "PRACTO", "MEDICAL"], "Health", "out"),
+        (["SCHOOL", "COLLEGE", "UNIVERSITY", "TUITION", "COURSERA", "UDEMY", "BYJU", "FEES"], "Education", "out"),
+        (["LIC ", "LICI", "INSURANCE", "PREMIUM", "STAR HEALTH", "HDFC LIFE", "ICICI PRU", "MAX LIFE", "BAJAJ ALLIANZ", "NIVA BUPA", "ACKO", "POLICYBAZAAR"], "Insurance", "out"),
+        (["MUTUAL FUND", "SIP", "ZERODHA", "GROWW", "KOTAK SEC", "CAMS", "KFIN", "BSE STAR", "NSE CLEARING", "ICCL", "INDIAN CLEARING", "ONE CENTURION", "CASHFREE*ONE"], "Investments", "out"),
+        (["EMI", "LOAN", "ECS LOAN", "NACH"], "Loan payments", "out"),
+        (["ATM", "CASH WDL", "CASH WITHDRAWAL", "ATW", "NWD"], "Cash", "out"),
+        (["CHARGES", "CHRG", "FEE", "GST", "SMS ALERT", "AMC CHARGES", "PENALTY", "MIN BAL"], "Fees and charges", "out"),
+        (["NETFLIX", "SPOTIFY", "HOTSTAR", "PRIME VIDEO", "BOOKMYSHOW", "PVR", "INOX", "YOUTUBE", "APPLE.COM", "GOOGLE PLAY"], "Entertainment", "out"),
+        (["URBAN COMPANY", "PEPPERFRY", "HOME CENTRE", "HARDWARE", "PAINTS"], "Home", "out"),
+        (["INCOME TAX", "TDS", "ADVANCE TAX", "PROPERTY TAX", "MUNICIPAL", "CBDT", "GST PAYMENT"], "Taxes", "out"),
+    ]
+
+    /// A stable key for "transactions like this one": letters only, no numbers or reference codes.
+    public static func merchantKey(_ description: String) -> String {
+        let skip: Set<String> = ["UPI", "NEFT", "IMPS", "RTGS", "POS", "ECOM", "PAYMENT", "TRANSFER", "TO", "FROM", "BY", "DR", "CR", "INB",
+                                 "MB", "BIL", "INF", "ACH", "NACH", "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
+                                 "PAID", "SENT", "RECEIVED", "MMT", "REF", "TXN"]
+        let parts = description.uppercased().components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
+            .filter { $0.filter(\.isNumber).count < 3 }  // reference numbers and bank codes are not the merchant
+            .map { $0.filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.count >= 3 && !skip.contains($0) }
+        return parts.first ?? ""
+    }
+
+    public func categorize(description: String, direction: String) -> (category: String, by: String) {
+        let key = Self.merchantKey(description)
+        let upper = description.uppercased()
+        if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }) {
+            return (rule.category, "you")
+        }
+        for rule in rules where rule.pattern.count >= 4 && upper.contains(rule.pattern) && (rule.direction == nil || rule.direction == direction) {
+            return (rule.category, "you")
+        }
+        for entry in Self.builtIn where entry.direction == nil || entry.direction == direction {
+            if entry.words.contains(where: { upper.contains($0) }) { return (entry.category, "rule") }
+        }
+        return (direction == "in" ? "Other income" : "Other", "guess")
+    }
+}

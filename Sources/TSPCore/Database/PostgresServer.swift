@@ -1,0 +1,157 @@
+import Foundation
+
+/// Runs the app's own private PostgreSQL. It listens only on a socket file inside the app's folder:
+/// no network port, and the folder is readable only by the Mac user.
+public final class PostgresServer: @unchecked Sendable {
+    public enum ServerError: Error, LocalizedError {
+        case notInstalled
+        case failed(String)
+        public var errorDescription: String? {
+            switch self {
+            case .notInstalled: return "PostgreSQL is not installed. Run: brew install postgresql@18"
+            case .failed(let s): return "The database could not start: \(s)"
+            }
+        }
+    }
+
+    public let paths: AppPaths
+    public let port = 5432
+    public let user = "tsp"
+    public let databaseName = "tsp"
+
+    public init(paths: AppPaths) { self.paths = paths }
+
+    public var socketPath: String { paths.socketDir.appendingPathComponent(".s.PGSQL.\(port)").path }
+
+    /// Finds the server programs from Homebrew or Postgres.app.
+    public static func binDirectory() -> URL? {
+        let candidates = [
+            "/opt/homebrew/opt/postgresql@18/bin",
+            "/usr/local/opt/postgresql@18/bin",
+            "/opt/homebrew/opt/postgresql@17/bin",
+            "/usr/local/opt/postgresql@17/bin",
+            "/Applications/Postgres.app/Contents/Versions/latest/bin",
+        ]
+        for c in candidates where FileManager.default.isExecutableFile(atPath: c + "/pg_ctl") {
+            return URL(fileURLWithPath: c, isDirectory: true)
+        }
+        return nil
+    }
+
+    private func bin(_ name: String) throws -> String {
+        guard let dir = Self.binDirectory() else { throw ServerError.notInstalled }
+        return dir.appendingPathComponent(name).path
+    }
+
+    @discardableResult
+    private func run(_ tool: String, _ args: [String], allowFailure: Bool = false) throws -> (Int32, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: try bin(tool))
+        p.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        env["LC_ALL"] = "en_US.UTF-8"
+        env["LANG"] = "en_US.UTF-8"
+        p.environment = env
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        try p.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        let out = String(data: data, encoding: .utf8) ?? ""
+        if p.terminationStatus != 0 && !allowFailure {
+            throw ServerError.failed(out.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return (p.terminationStatus, out)
+    }
+
+    private var isInitialised: Bool {
+        FileManager.default.fileExists(atPath: paths.database.appendingPathComponent("PG_VERSION").path)
+    }
+
+    /// Creates the database files the first time.
+    public func initialiseIfNeeded() throws {
+        try paths.prepare()
+        guard !isInitialised else { return }
+        try run("initdb", ["-D", paths.database.path, "-U", user, "--auth=trust", "--encoding=UTF8", "--locale=C", "--no-instructions"])
+        let conf = """
+
+        # The Sahrawat Portfolio: private, socket-only.
+        listen_addresses = ''
+        port = \(port)
+        unix_socket_directories = '\(paths.socketDir.path.replacingOccurrences(of: "'", with: "''"))'
+        unix_socket_permissions = 0700
+        max_connections = 20
+        shared_buffers = 64MB
+        log_destination = 'stderr'
+        logging_collector = off
+        log_min_messages = warning
+        log_statement = 'none'
+        log_min_error_statement = panic
+        timezone = 'Asia/Kolkata'
+        """
+        let confURL = paths.database.appendingPathComponent("postgresql.conf")
+        let handle = try FileHandle(forWritingTo: confURL)
+        handle.seekToEndOfFile()
+        handle.write(conf.data(using: .utf8)!)
+        try handle.close()
+    }
+
+    public func isRunning() -> Bool {
+        guard isInitialised, let r = try? run("pg_ctl", ["-D", paths.database.path, "status"], allowFailure: true) else { return false }
+        return r.0 == 0
+    }
+
+    public func start() throws {
+        try initialiseIfNeeded()
+        if isRunning() { return }
+        // A stale lock file can be left behind if the Mac shut down suddenly.
+        let pid = paths.database.appendingPathComponent("postmaster.pid")
+        if FileManager.default.fileExists(atPath: pid.path) {
+            try? FileManager.default.removeItem(at: pid)
+        }
+        let log = paths.logs.appendingPathComponent("postgres.log").path
+        try run("pg_ctl", ["-D", paths.database.path, "-l", log, "-w", "-t", "30", "start"])
+        try createDatabaseIfNeeded()
+    }
+
+    public func stop() {
+        guard isInitialised else { return }
+        _ = try? run("pg_ctl", ["-D", paths.database.path, "-m", "fast", "-w", "stop"], allowFailure: true)
+    }
+
+    private func createDatabaseIfNeeded() throws {
+        let (_, out) = try run("psql", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "-d", "postgres", "-tAc",
+                                         "select 1 from pg_database where datname = '\(databaseName)'"], allowFailure: true)
+        if out.trimmingCharacters(in: .whitespacesAndNewlines) != "1" {
+            try run("createdb", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, databaseName])
+        }
+    }
+
+    /// Writes a full database dump (custom format) to `url`.
+    public func dump(to url: URL) throws {
+        try run("pg_dump", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "-Fc", "-f", url.path, databaseName])
+    }
+
+    /// Replaces the database with a dump. The dump is first restored into a separate database; the live one is
+    /// swapped out only after that succeeds, so a failed restore leaves everything as it was.
+    public func restore(from url: URL) throws {
+        let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
+        let staging = databaseName + "_restore"
+        let old = databaseName + "_before_restore"
+        try run("dropdb", host + ["--if-exists", "--force", staging])
+        try run("createdb", host + [staging])
+        do {
+            try run("pg_restore", host + ["-d", staging, "--no-owner", "--exit-on-error", url.path])
+        } catch {
+            _ = try? run("dropdb", host + ["--if-exists", "--force", staging], allowFailure: true)
+            throw error
+        }
+        try run("dropdb", host + ["--if-exists", "--force", old])
+        try run("psql", host + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+                                "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(databaseName)' and pid <> pg_backend_pid()",
+                                "-c", "alter database \(databaseName) rename to \(old)",
+                                "-c", "alter database \(staging) rename to \(databaseName)"])
+        _ = try? run("dropdb", host + ["--if-exists", "--force", old], allowFailure: true)
+    }
+}
