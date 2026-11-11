@@ -32,6 +32,36 @@ final class FeedbackFixTests: XCTestCase {
         XCTAssertTrue(MailService.looksMoney(address: "renewals@starhealth.in", subjects: ["Your policy renewal"]))
     }
 
+    /// A debug run may use a throwaway folder (in-memory keychain, no lock) only if it is not the real data.
+    func testDebugRunsNeverTreatTheRealFolderAsThrowaway() {
+        let real = AppPaths(root: URL(fileURLWithPath: "/Users/someone/Library/Application Support/TSP", isDirectory: true))
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: [:], real: real), "no folder asked for: the real app")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": ""], real: real))
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": real.root.path], real: real), "the real folder")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": real.root.path + "/"], real: real), "the real folder, written with a slash")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": real.root.path + "/db"], real: real), "inside the real folder")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": real.root.path + "/../TSP"], real: real), "the real folder by another path")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": real.root.path + " Sample"], real: real), "the real sample folder")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": "/Users/someone/Library"], real: real), "a folder holding the real one")
+        XCTAssertEqual(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": "/tmp/tsp-shots"], real: real)?.root.lastPathComponent, "tsp-shots")
+    }
+
+    /// Clearing backup leftovers touches only this data folder's own cache, never the shared temporary folder.
+    func testBackupLeftoversAreClearedOnlyInTheOwnFolder() throws {
+        let root = URL(fileURLWithPath: "/tmp/tspb-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let paths = AppPaths(root: root)
+        try paths.prepare()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let own = paths.cache.appendingPathComponent("backup-staging-made-up", isDirectory: true)
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("tsp-backup-another-copy-\(UUID().uuidString.prefix(6))")
+        try Data("made up".utf8).write(to: other)
+        defer { try? FileManager.default.removeItem(at: other) }
+        BackupManager(server: PostgresServer(paths: paths), paths: paths, secrets: MemorySecretStore()).clearLeftovers()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: own.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path), "another copy's file is left alone")
+    }
+
     func testSampleMarkersAreFoundEvenWhenAScanMisreadsAZero() {
         XCTAssertEqual(SampleReader.marker(in: "This is a made-up sample document (sample 06)."), 6)
         XCTAssertEqual(SampleReader.marker(in: "This is a made-up sample document (sample O6)."), 6)
