@@ -95,7 +95,7 @@ struct MonthBars: View {
                         .frame(height: max(height * 0.18, height * CGFloat(v / hi)))
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
-                        .onTapGesture { onSelect?(i) }
+                        .hoverable(.item).onTapGesture { onSelect?(i) }
                 }
             }
             .frame(height: height, alignment: .bottom)

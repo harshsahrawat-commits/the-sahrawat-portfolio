@@ -92,7 +92,7 @@ struct BanksView: View {
         .card(selected == a.id ? .paper : .paper, padding: 16)
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.ink, lineWidth: selected == a.id ? 3 : 0))
         .contentShape(Rectangle())
-        .onTapGesture { selected = a.id }
+        .hoverable(.tile).onTapGesture { selected = a.id }
     }
 }
 
@@ -150,6 +150,7 @@ struct CategoryMenu: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        .hoverable(.tile)
         .fixedSize()
     }
 }
@@ -186,7 +187,7 @@ struct DepositsView: View {
                         timeLeft(f).frame(width: 190, alignment: .leading)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { editing = EditTarget(recordId: f.id, values: EditValues.from(f)) }
+                    .hoverable().onTapGesture { editing = EditTarget(recordId: f.id, values: EditValues.from(f)) }
                 }
             }.tile()
         }
@@ -207,41 +208,184 @@ struct DepositsView: View {
 
 // MARK: - PPF
 
+/// PPF, laid out the way every page will fill the screen (Harsh, 2026-11-12: "utilize all the white space ... with a mix of
+/// diagrams, icons, and written content"): headline numbers, one picture that explains the page, what it means in plain
+/// words, the details, and each person.
 struct PPFView: View {
     @EnvironmentObject var app: AppState
     @State private var accounts: [PPFAccount] = []
     @State private var editing: EditTarget?
 
+    static let yearlyLimit = 150_000.0
+
     var body: some View {
+        let total = accounts.map(\.balance).reduce(0, +)
+        let putIn = accounts.compactMap(\.depositedThisYear).reduce(0, +)
+        let room = max(Self.yearlyLimit * Double(max(accounts.count, 1)) - putIn, 0)
+        let soonest = accounts.compactMap(\.maturityDate).min()
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "PPF") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app)) } }
-            Stat(label: "In all PPF accounts", value: Money.full(accounts.map(\.balance).reduce(0, +)), big: true).tile(.lime)
-            if accounts.isEmpty { EmptyState(icon: "ppf", title: "No PPF accounts yet", detail: "Add one by hand or upload its passbook.").tile() }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 20)], spacing: 20) {
-                ForEach(accounts) { a in
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            IconBox(name: "ppf")
-                            Text(a.institution).font(.bodyStrong)
-                            OwnerLabel(personId: a.personId)
-                            Spacer()
+            if accounts.isEmpty {
+                EmptyState(icon: "ppf", title: "No PPF accounts yet", detail: "Add one by hand or upload its passbook.").tile()
+            } else {
+                // 1. Headline numbers.
+                HStack(alignment: .top, spacing: 20) {
+                    Stat(label: "In all PPF accounts", value: Money.full(total), big: true).frame(maxWidth: .infinity, alignment: .leading).tile(.lime)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Stat(label: "Put in this year", value: Money.full(putIn), big: true)
+                        BlockMeter(fraction: min(putIn / (Self.yearlyLimit * Double(accounts.count)), 1), fill: .navy)
+                    }.frame(maxWidth: .infinity, alignment: .leading).tile()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Stat(label: "First to mature", value: soonest.map { Dates.short($0) } ?? "Not known", big: true)
+                        if let soonest { Chip(text: Self.until(soonest), fill: .lime, size: 12) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).tile()
+                }
+                // 2. The picture and 3. what it means.
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        TileHeader(icon: "cal", title: "Fifteen years, one block a year")
+                        ForEach(accounts) { a in YearBlocks(account: a) }
+                        HStack(spacing: 14) {
+                            Legend(fill: .navy, text: "Done")
+                            Legend(fill: .lime, text: "This year")
+                            Legend(fill: .paper, text: "To come")
                         }
-                        Text(Money.full(a.balance)).font(.cardNumber)
-                        HStack { AsOf(date: a.asOf); Spacer(); if let m = a.maturityDate { Chip(text: "Matures \(Dates.short(m))", size: 11) } }
-                        if let d = a.depositedThisYear {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Put in this year: \(Money.full(d)) of \(Money.full(150000))").font(.small)
-                                BlockMeter(fraction: min(d / 150000, 1), fill: .navy)
+                        Spacer(minLength: 0)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                    VStack(alignment: .leading, spacing: 14) {
+                        TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
+                        PlainLine(icon: "plus", text: room > 0
+                            ? "\(Money.full(room)) more can go in before \(Dates.short(Dates.financialYear().end)). The most allowed is \(Money.full(Self.yearlyLimit)) a year."
+                            : "This year's \(Money.full(Self.yearlyLimit)) has all gone in.")
+                        if let soonest {
+                            PlainLine(icon: "clock", text: "The first account matures on \(Dates.short(soonest)), \(Self.until(soonest)). Then the money can be taken out, or kept in for five more years at a time.")
+                        }
+                        PlainLine(icon: "lock", text: "Until then the money stays in. Part of it can be taken out from the seventh year.")
+                        PlainLine(icon: "shield", text: "What goes in, the interest and the money at the end are all free of income tax.")
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                // 4. The details.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 20)], spacing: 20) {
+                    ForEach(accounts) { a in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                IconBox(name: "ppf")
+                                Text(a.institution).font(.bodyStrong)
+                                OwnerLabel(personId: a.personId)
+                                Spacer()
+                            }
+                            Text(Money.full(a.balance)).font(.cardNumber)
+                            HStack { AsOf(date: a.asOf); Spacer(); if let m = a.maturityDate { Chip(text: "Matures \(Dates.short(m))", size: 11) } }
+                            if let d = a.depositedThisYear {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Put in this year: \(Money.full(d)) of \(Money.full(Self.yearlyLimit))").font(.small)
+                                    BlockMeter(fraction: min(d / Self.yearlyLimit, 1), fill: .navy)
+                                }
                             }
                         }
+                        .card(padding: 16)
+                        .hoverable().onTapGesture { editing = EditTarget(recordId: a.id, values: EditValues.from(a)) }
                     }
-                    .card(padding: 16)
-                    .onTapGesture { editing = EditTarget(recordId: a.id, values: EditValues.from(a)) }
+                }
+                // 5. Each person.
+                if app.person == nil && app.people.count > 1 {
+                    VStack(alignment: .leading, spacing: 12) {
+                        TileHeader(icon: "people", title: "Each person")
+                        HStack(spacing: 14) {
+                            ForEach(app.people) { p in
+                                let mine = accounts.filter { $0.personId == p.id }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 6) { Icon(name: "person", size: 15); Text(p.label).font(.bodyStrong) }
+                                    if mine.isEmpty {
+                                        Text("No PPF account").font(.small).foregroundStyle(Color.muted)
+                                    } else {
+                                        Text(Money.full(mine.map(\.balance).reduce(0, +))).font(.cardNumber)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .card(padding: 14)
+                            }
+                        }
+                    }.tile()
                 }
             }
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.ppf, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { accounts = (try? await app.store.ppfAccounts(person: app.person)) ?? [] }
+    }
+
+    /// "in 4 years 4 months", "in 3 months", "this month".
+    static func until(_ iso: String) -> String {
+        guard let end = Dates.parseISO(iso) else { return "" }
+        let c = Dates.calendar.dateComponents([.year, .month], from: Date(), to: end)
+        let y = c.year ?? 0, m = c.month ?? 0
+        if y <= 0 && m <= 0 { return end < Date() ? "already due" : "this month" }
+        var parts: [String] = []
+        if y > 0 { parts.append("\(y) year\(y == 1 ? "" : "s")") }
+        if m > 0 { parts.append("\(m) month\(m == 1 ? "" : "s")") }
+        return "in " + parts.joined(separator: " ")
+    }
+}
+
+/// One block per year of a PPF account's fifteen years: done, this year, to come.
+struct YearBlocks: View {
+    @EnvironmentObject var app: AppState
+    let account: PPFAccount
+
+    var body: some View {
+        let maturityYear = account.maturityDate.flatMap(Dates.parseISO).map { Dates.calendar.component(.year, from: $0) }
+        let thisFY = Dates.calendar.component(.year, from: Dates.parseISO(Dates.financialYear().start) ?? Date())
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(account.institution).font(.bodyStrong)
+                OwnerLabel(personId: account.personId)
+            }
+            if let maturityYear {
+                let firstFY = maturityYear - 15
+                HStack(spacing: 4) {
+                    ForEach(0..<15, id: \.self) { i in
+                        let fy = firstFY + i
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(fy < thisFY ? Color.navy : (fy == thisFY ? Color.lime : Color.paper))
+                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.ink, lineWidth: 2))
+                            .frame(height: 30)
+                            .help("\(fy)-\(String(fy + 1).suffix(2))")
+                    }
+                }
+                HStack {
+                    Text(String(firstFY)).font(.tsp(11.5, 700)).foregroundStyle(Color.muted)
+                    Spacer()
+                    Text("Matures " + String(maturityYear)).font(.tsp(11.5, 700)).foregroundStyle(Color.muted)
+                }
+            } else {
+                Text("Add the maturity date to see its fifteen years.").font(.small).foregroundStyle(Color.muted)
+            }
+        }
+    }
+}
+
+/// A small colour key.
+struct Legend: View {
+    let fill: Color
+    let text: String
+    var body: some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 4).fill(fill).overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.ink, lineWidth: 2)).frame(width: 16, height: 16)
+            Text(text).font(.small)
+        }
+    }
+}
+
+/// One plain-words line with its icon.
+struct PlainLine: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Icon(name: icon, size: 16).frame(width: 30, height: 30).outlined(9)
+            Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -277,7 +421,7 @@ struct MetalsView: View {
                         AsOf(date: m.valueDate).frame(width: 80, alignment: .trailing)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { editing = EditTarget(recordId: m.id, values: EditValues.from(m)) }
+                    .hoverable().onTapGesture { editing = EditTarget(recordId: m.id, values: EditValues.from(m)) }
                 }
             }.tile()
             VStack(alignment: .leading, spacing: 0) {
@@ -293,7 +437,7 @@ struct MetalsView: View {
                         AsOf(date: h.valueDate).frame(width: 80, alignment: .trailing)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { app.screen = h.kind == "mutual_fund" || h.kind == "etf" ? .funds : .stocks }
+                    .hoverable().onTapGesture { app.screen = h.kind == "mutual_fund" || h.kind == "etf" ? .funds : .stocks }
                 }
             }.tile()
         }
@@ -342,7 +486,7 @@ struct InsuranceView: View {
                         Text(Dates.short(p.endDate)).font(.tsp(13, 600)).frame(width: 100, alignment: .trailing)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { editing = EditTarget(recordId: p.id, values: EditValues.from(p)) }
+                    .hoverable().onTapGesture { editing = EditTarget(recordId: p.id, values: EditValues.from(p)) }
                 }
             }.tile()
         }
@@ -408,7 +552,7 @@ struct LoansView: View {
                         AsOf(date: l.asOf)
                     }
                     .card(padding: 16)
-                    .onTapGesture { editing = EditTarget(recordId: l.id, values: EditValues.from(l)) }
+                    .hoverable().onTapGesture { editing = EditTarget(recordId: l.id, values: EditValues.from(l)) }
                 }
             }
         }
