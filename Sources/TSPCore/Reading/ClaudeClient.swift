@@ -20,6 +20,8 @@ public enum ClaudeError: Error, LocalizedError, Equatable {
     case refused
     case tooLong
     case http(Int, String)
+    /// Busy or rate-limited (429, 529 and similar), with how long the server asked us to wait, if it said.
+    case busy(Int, String, Double?)
     case badOutput
     public var errorDescription: String? {
         switch self {
@@ -28,6 +30,7 @@ public enum ClaudeError: Error, LocalizedError, Equatable {
         case .refused: return "Claude declined to read this file."
         case .tooLong: return "This file is too long to read in one go."
         case .http(let code, let msg): return "Claude could not be reached (\(code)). \(msg)"
+        case .busy(let code, let msg, _): return "Claude is busy right now (\(code)). \(msg)"
         case .badOutput: return "Claude's answer could not be understood."
         }
     }
@@ -80,12 +83,19 @@ public struct ClaudeClient: ReadingModel {
                 guard let value = JSONValue.parse(answer.text) else { throw ClaudeError.badOutput }
                 let other = answer.model.flatMap { $0.hasPrefix(choice.id) ? nil : $0 }
                 return ReadResult(value: value, usage: answer.usage, answeredBy: other)
-            } catch ClaudeError.http(let code, let msg) where (code == 429 || code >= 500) && attempt < 4 {
-                _ = msg
-                try await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 4_000_000_000))
+            } catch ClaudeError.busy(_, _, let wait) where attempt < 4 {
+                // Wait as long as the server asked (Retry-After), or back off: 8, 16, 32 seconds.
+                let seconds = min(wait ?? pow(2.0, Double(attempt)) * 4, 120)
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            } catch let error as URLError where Self.retryable.contains(error.code) && attempt < 4 {
+                try await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 2_000_000_000))
             }
         }
     }
+
+    /// Network hiccups worth trying again.
+    static let retryable: Set<URLError.Code> = [.networkConnectionLost, .timedOut, .notConnectedToInternet, .cannotConnectToHost,
+                                                .cannotFindHost, .dnsLookupFailed]
 
     private func stream(body: JSONValue, key: String, fallbackBeta: Bool) async throws -> StreamCollector.Answer {
         var req = URLRequest(url: Self.endpoint)
@@ -103,6 +113,10 @@ public struct ClaudeClient: ReadingModel {
             for try await line in bytes.lines { errorText += line; if errorText.count > 2000 { break } }
             if status == 401 { throw ClaudeError.badKey }
             let message = JSONValue.parse(errorText)?["error"]?["message"]?.string ?? ""
+            if status == 429 || status >= 500 {
+                let wait = ((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after")).flatMap(Double.init)
+                throw ClaudeError.busy(status, message, wait)
+            }
             throw ClaudeError.http(status, message)
         }
 
@@ -138,7 +152,7 @@ struct StreamCollector {
         case "error":
             let msg = event["error"]?["message"]?.string ?? "stream error"
             let kind = event["error"]?["type"]?.string ?? ""
-            throw ClaudeError.http(kind == "overloaded_error" ? 529 : 500, msg)
+            throw ClaudeError.busy(kind == "overloaded_error" ? 529 : 500, msg, nil)
         default:
             break
         }

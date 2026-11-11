@@ -115,34 +115,39 @@ public final class DocumentReader: @unchecked Sendable {
         let redaction = redactor.redact(text)
         let guess = Classifier.guess(text: text, fileName: doc.fileName)
 
-        // 3. Claude reads the cleaned text (in parts if it is long): a quicker model first, and the stronger one again
-        // only if the app's own checks find a problem or the first read says it is unsure (see ModelMix).
+        // 3. Claude reads the text (in parts if it is long): a quicker model first, and the stronger one only when the
+        // ReReadRule says so (for statements: the numbers don't add up), or when the first model fails outright.
         let isEmail = doc.kind == "email"
         let source = doc.source == "email" ? "an email" : "an uploaded file"
+        let first = ModelMix.first(forEmail: isEmail), second = ModelMix.recheck(forEmail: isEmail)
         let raw: JSONValue
         var readBy: String
         var cost = 0.0
         do {
-            let first = ModelMix.first(forEmail: isEmail)
-            let one = try await readInChunks(redaction.text, guess: guess, source: source, with: first)
-            var best = one.value
-            readBy = one.answeredBy ?? first.name
-            cost += one.usage.map(first.cost) ?? 0
-            // Statements go to the stronger model only when their numbers don't add up; the first read's doubts go to
-            // "Needs you" instead (Harsh, 2026-11-12). Short emails are cheap to re-read, so a doubt is enough there.
-            let problems = isEmail ? ReadingCheck.problems(one.value) : ReadingCheck.numberProblems(one.value)
-            if !problems.isEmpty {
-                let second = ModelMix.recheck(forEmail: isEmail)
-                if let two = try? await readInChunks(redaction.text, guess: guess, source: source, with: second) {
-                    cost += two.usage.map(second.cost) ?? 0
-                    // The stronger read wins unless it has more problems than the first.
-                    let again = isEmail ? ReadingCheck.problems(two.value) : ReadingCheck.numberProblems(two.value)
-                    if again.count <= problems.count { best = two.value }
-                    let checker = two.answeredBy ?? second.name
-                    if checker != readBy { readBy += ", checked by " + checker }
+            do {
+                let one = try await readInChunks(redaction.text, guess: guess, source: source, with: first)
+                var best = one.value
+                readBy = one.answeredBy
+                cost += one.cost
+                if !ReReadRule.reasons(one.value, email: isEmail).isEmpty {
+                    do {
+                        let two = try await readInChunks(redaction.text, guess: guess, source: source, with: second)
+                        cost += two.cost
+                        if ReReadRule.keepSecond(first: one.value, second: two.value, email: isEmail) { best = two.value }
+                        if two.answeredBy != readBy { readBy += ", checked by " + two.answeredBy }
+                    } catch {
+                        readBy += ", \(second.name) couldn't check it"
+                    }
                 }
+                raw = best
+            } catch let firstError {
+                // The first model failed (an answer that couldn't be understood, or a refusal Haiku can't fall back
+                // from): the stronger one tries before the file is marked as failed.
+                guard let two = try? await readInChunks(redaction.text, guess: guess, source: source, with: second) else { throw firstError }
+                raw = two.value
+                cost += two.cost
+                readBy = two.answeredBy + " (\(first.name) couldn't read it)"
             }
-            raw = best
         } catch {
             await setStatus(id, "failed", note: error.localizedDescription)
             return .failed(error.localizedDescription)
@@ -188,30 +193,31 @@ public final class DocumentReader: @unchecked Sendable {
         return parts.joined(separator: " · ")
     }
 
-    struct ChunkedRead { var value: JSONValue; var usage: TokenUsage?; var answeredBy: String? }
+    struct ChunkedRead { var value: JSONValue; var cost: Double; var answeredBy: String }
 
-    /// Splits long text by pages so each part fits comfortably, then joins the answers and adds up the tokens.
+    /// Splits long text by pages so each part fits comfortably, then joins the answers. Each request is priced on
+    /// its own, at the rates of the model that actually answered it.
     func readInChunks(_ text: String, guess: Classifier.Guess, source: String, with choice: ModelChoice, limit: Int = 90_000) async throws -> ChunkedRead {
         let chunks = Self.chunk(text, limit: limit)
         var results: [JSONValue] = []
-        var usage: TokenUsage?
+        var cost = 0.0
         var answeredBy: String?
-        func add(_ u: TokenUsage?) { if let u { usage = (usage ?? TokenUsage()) + u } }
         for c in chunks {
             do {
                 let r = try await model.read(system: ReadingSchema.system, user: ReadingSchema.userMessage(text: c, guess: guess, source: source),
                                              schema: ReadingSchema.schema, with: choice)
                 results.append(Self.emptyToNull(r.value))
-                add(r.usage)
-                answeredBy = answeredBy ?? r.answeredBy
+                let who = ModelMix.answering(r.answeredBy, chosen: choice)
+                cost += r.usage.map(who.cost) ?? 0
+                answeredBy = answeredBy ?? (r.answeredBy == nil ? nil : who.name)
             } catch ClaudeError.tooLong where limit > 12_000 {
                 let part = try await readInChunks(c, guess: guess, source: source, with: choice, limit: limit / 2)
                 results.append(part.value)
-                add(part.usage)
-                answeredBy = answeredBy ?? part.answeredBy
+                cost += part.cost
+                if part.answeredBy != choice.name { answeredBy = answeredBy ?? part.answeredBy }
             }
         }
-        return ChunkedRead(value: ReadingSchema.expandOtherItems(Self.merge(results)), usage: usage, answeredBy: answeredBy)
+        return ChunkedRead(value: ReadingSchema.expandOtherItems(Self.merge(results)), cost: cost, answeredBy: answeredBy ?? choice.name)
     }
 
     /// The schema uses empty strings for "not shown"; the importer works with nulls.

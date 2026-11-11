@@ -75,6 +75,7 @@ public struct Importer {
         var accountIds: [String: Int] = [:]
         var accountPeople: [Int: Int?] = [:]
         var accountTotals: [Int: (opening: Double?, closing: Double?)] = [:]
+        var accountKinds: [Int: String] = [:]
         for a in x["accounts"]?.array ?? [] {
             let ref = a["ref"]?.string ?? ""
             let kind = a["kind"]?.string ?? "other"
@@ -85,6 +86,7 @@ public struct Importer {
                                                    currency: a["currency"]?.string ?? "INR", person: owner, summary: &summary)
             accountIds[ref] = id
             accountPeople[id] = owner
+            accountKinds[id] = kind
             accountTotals[id] = (a["opening_balance"]?.double, a["closing_balance"]?.double)
             if let closing = a["closing_balance"]?.double, ["bank", "wallet", "card"].contains(kind) {
                 try await tx.execute("""
@@ -144,7 +146,8 @@ public struct Importer {
         // Check that each statement adds up, on the Mac.
         for (accountId, rows) in byAccount {
             if let totals = accountTotals[accountId], let opening = totals.opening, let closing = totals.closing {
-                let net = rows.reduce(0.0) { $0 + ($1.direction == "in" ? $1.amount : -$1.amount) }
+                // Money owed (cards, loans) goes up with spending: ReadingCheck.signed, the same rule as before saving.
+                let net = rows.reduce(0.0) { $0 + ReadingCheck.signed($1.amount, direction: $1.direction, kind: accountKinds[accountId]) }
                 let off = (opening + net) - closing
                 if abs(off) > 1.0 {
                     try await review("The statement's totals don't add up: off by \(Money.full(abs(off))).", table: "accounts", id: accountId)
@@ -154,11 +157,9 @@ public struct Importer {
             var flagged = 0
             for i in 1..<max(rows.count, 1) where i < rows.count {
                 guard let prev = rows[i - 1].balance, let cur = rows[i].balance else { continue }
-                let expectedUp = prev + rows[i].amount, expectedDown = prev - rows[i].amount
-                let ok = rows[i].direction == "in" ? abs(expectedUp - cur) < 1 : abs(expectedDown - cur) < 1
-                // Some banks list newest first; accept the reverse order too.
-                let okReverse = rows[i - 1].direction == "in" ? abs(cur + rows[i - 1].amount - prev) < 1 : abs(cur - rows[i - 1].amount - prev) < 1
-                if !ok && !okReverse, let id = rows[i].id {
+                let follows = ReadingCheck.followsBalance(prevBalance: prev, balance: cur, amount: rows[i].amount, direction: rows[i].direction,
+                                                          prevAmount: rows[i - 1].amount, prevDirection: rows[i - 1].direction, kind: accountKinds[accountId])
+                if !follows, let id = rows[i].id {
                     try await tx.execute("update transactions set not_sure = true where id = $1", [.int(id)])
                     flagged += 1
                 }

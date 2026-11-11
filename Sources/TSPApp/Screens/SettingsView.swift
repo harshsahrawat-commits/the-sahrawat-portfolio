@@ -387,7 +387,7 @@ struct ModelTestCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button(progress == nil ? "Test the models on made-up files" : "Reading \(progress!.0) of \(progress!.1)…") { asking = true }
-                    .buttonStyle(.smallPlain).disabled(progress != nil || !app.engine.hasClaudeKey)
+                    .buttonStyle(.smallPlain).disabled(progress != nil || app.engine.isSample || !app.engine.hasClaudeKey)
                 if let reportFile { Button("Open the full report") { NSWorkspace.shared.open(reportFile) }.buttonStyle(.smallPlain) }
             }
             if asking {
@@ -409,19 +409,19 @@ struct ModelTestCard: View {
         problem = nil; lines = []; reportFile = nil; progress = (0, 26)
         Task {
             do {
-                let result = try await ModelCheck.runAll(reader: try ModelCheck.claudeReader()) { n, total in
+                // The engine's own keychain: the real one for the real app, an empty one in sample mode or a debug run.
+                let result = try await ModelCheck.runAll(reader: try ModelCheck.claudeReader(app.engine.secrets)) { n, total in
                     await MainActor.run { progress = (n, total) }
                 }
-                let url = ModelCheck.reportURL()
+                let url = ModelCheck.reportURL(app.engine.paths)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try result.report.write(to: url, atomically: true, encoding: .utf8)
                 reportFile = url
                 lines = [false, true].map { email in
                     let m = ModelCheck.mix(result.runs, email: email)
-                    let used = email ? m : ModelCheck.mix(result.runs, email: false, numbersOnly: true)
                     return String(format: "%@: %.0f%% of answers right, %d of %d fully right, about $%.3f each, %d read again.",
-                                  email ? "Emails" : "Statements", used.accuracy * 100, used.perfect, used.files,
-                                  used.files == 0 ? 0 : used.cost / Double(used.files), used.rereads.count)
+                                  email ? "Emails" : "Statements", m.accuracy * 100, m.perfect, m.files,
+                                  m.files == 0 ? 0 : m.cost / Double(m.files), m.rereads.count)
                 }
             } catch {
                 problem = error.localizedDescription

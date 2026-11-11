@@ -137,19 +137,65 @@ final class ModelMixTests: XCTestCase {
         XCTAssertTrue(cases.contains { $0.text.contains("Maturity value") }, "the scan was read by text recognition")
     }
 
-    func testAPerfectReaderScoresFullMarksAndTheMixReReadsOnlyWhenUnsure() async throws {
+    func testAPerfectReaderScoresFullMarksAndTheMixMatchesTheApp() async throws {
         let cases = try ModelCheck.cases(quick: true)
         let runs = await ModelCheck.run(cases, reader: try perfectReader())
         XCTAssertEqual(runs.count, 6 * 3 + 4 * 2)
         for r in runs { XCTAssertTrue(r.score?.perfect ?? false, "\(r.model.name) \(r.caseName): \(r.error ?? r.score!.misses.description)") }
+        // As the app does it: the scan's doubt alone doesn't send a statement to Fable.
         let statements = ModelCheck.mix(runs, email: false)
         XCTAssertEqual(statements.files, 6)
-        XCTAssertEqual(statements.rereads.count, 1, "only the smudged scan: \(statements.rereads)")
+        XCTAssertEqual(statements.rereads.count, 0, "\(statements.rereads)")
+        XCTAssertEqual(ModelCheck.mix(runs, email: false, doubts: true).rereads.count, 1, "the comparison row re-reads the smudged scan")
         XCTAssertEqual(ModelCheck.mix(runs, email: true).rereads.count, 0)
         let report = ModelCheck.report(runs)
-        XCTAssertTrue(report.contains("Mix: Sonnet 5.5, then Fable 5.2 when unsure or numbers don't add up"))
-        XCTAssertEqual(ModelCheck.mix(runs, email: false, numbersOnly: true).rereads.count, 0, "the scan's doubt alone doesn't send it to Fable")
+        XCTAssertTrue(report.contains("Mix: Sonnet 5.5, then Fable 5.2 when numbers don't add up (as the app does)"))
         XCTAssertTrue(report.contains("Nowhere: every read was fully right."))
+    }
+
+    /// A second read that left rows out is never kept, even though it "passes" the checks (review of #7).
+    func testASecondReadThatLeavesRowsOutIsNotKept() {
+        let first: JSONValue = ["accounts": [["ref": "A", "kind": "bank", "opening_balance": 100, "closing_balance": 999]],
+                                "transactions": [["account_ref": "A", "amount": 50, "direction": "in", "balance_after": 150]]]
+        let empty: JSONValue = ["accounts": [["ref": "A", "kind": "bank", "opening_balance": 100, "closing_balance": 150]], "transactions": []]
+        XCTAssertFalse(ReReadRule.reasons(first, email: false).isEmpty)
+        XCTAssertFalse(ReReadRule.keepSecond(first: first, second: empty, email: false))
+        let fixed: JSONValue = ["accounts": [["ref": "A", "kind": "bank", "opening_balance": 100, "closing_balance": 150]],
+                                "transactions": [["account_ref": "A", "amount": 50, "direction": "in", "balance_after": 150]]]
+        XCTAssertTrue(ReReadRule.keepSecond(first: first, second: fixed, email: false))
+    }
+
+    /// On a card, spending raises what is owed and a payment lowers it, so a correct card statement passes the checks.
+    func testCardStatementsAddUpTheOtherWayRound() {
+        let card: JSONValue = ["accounts": [["ref": "C", "kind": "card", "opening_balance": 10_000, "closing_balance": 5_000]],
+                               "transactions": [["account_ref": "C", "amount": 5_000, "direction": "out", "balance_after": 15_000],
+                                                ["account_ref": "C", "amount": 10_000, "direction": "in", "balance_after": 5_000]]]
+        XCTAssertEqual(ReadingCheck.problems(card), [])
+        var asBank = card.object!
+        asBank["accounts"] = [["ref": "C", "kind": "bank", "opening_balance": 10_000, "closing_balance": 5_000]]
+        XCTAssertFalse(ReadingCheck.problems(.object(asBank)).isEmpty, "the bank rule would flag it")
+    }
+
+    /// Values the format no longer asks for are worked out on the Mac; free-text kinds are tidied.
+    func testDerivedValuesAndTidyKinds() {
+        let x = ReadingSchema.expandOtherItems([
+            "holdings": [["name": "Example Corp", "units": 4, "invested": 800]],
+            "investment_transactions": [["name": "INFY", "units": 10, "amount": 11_540.3]],
+            "other_items": [["kind": "fd", "institution": "Test Bank", "type": "Cumulative (reinvested)", "amount": "1000"],
+                            ["kind": "insurance", "institution": "Test Life", "type": "Term", "frequency": "Half Yearly", "amount": "100000"]],
+        ])
+        XCTAssertEqual(x["holdings"]?.array?.first?["avg_cost"]?.double, 200)
+        XCTAssertEqual(x["investment_transactions"]?.array?.first?["price"]?.double ?? 0, 1_154.03, accuracy: 0.001)
+        XCTAssertEqual(x["fixed_deposits"]?.array?.first?["payout"]?.string, "cumulative")
+        XCTAssertEqual(x["insurance_policies"]?.array?.first?["kind"]?.string, "term")
+        XCTAssertEqual(x["insurance_policies"]?.array?.first?["frequency"]?.string, "half_yearly")
+    }
+
+    /// Each request is priced on its own: two Haiku parts of 60,000 input tokens are not one 120,000-token request.
+    func testEachPartIsPricedOnItsOwn() {
+        let part = TokenUsage(input: 60_000, output: 0)
+        XCTAssertEqual(ModelMix.haiku.cost(part) * 2, 0.012, accuracy: 0.00001)
+        XCTAssertEqual(ModelMix.answering("claude-opus-4-8", chosen: ModelMix.fable).name, "Opus 4.8")
     }
 
     func testMistakesAreCounted() throws {
@@ -191,6 +237,38 @@ final class ModelMixTests: XCTestCase {
         XCTAssertEqual(model.asked, ["claude-sonnet-5-5"], "no second read for a doubt alone")
         let needs = await engine.needsYou()
         XCTAssertTrue(needs.contains { $0.kind == .notSure && $0.title.contains("Narration") }, "\(needs)")
+        await engine.stop()
+    }
+
+    /// If the first model fails outright (an answer it couldn't give, or a refusal Haiku can't fall back from), the stronger
+    /// model reads the file instead of the file failing.
+    func testAFirstReadErrorTriesTheStrongerModel() async throws {
+        final class FirstFails: ReadingModel, @unchecked Sendable {
+            var asked: [String] = []
+            func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue { [:] }
+            func read(system: String, user: String, schema: JSONValue, with choice: ModelChoice) async throws -> ReadResult {
+                asked.append(choice.id)
+                if choice == ModelMix.statementFirst { throw ClaudeError.badOutput }
+                return ReadResult(value: ["doc_type": "bank_statement", "institution": "Test Bank", "holder": "Rohan Testkumar",
+                                          "accounts": [["ref": "001234567890", "kind": "bank", "institution": "Test Bank", "opening_balance": 100,
+                                                        "closing_balance": 150, "currency": "INR"]],
+                                          "transactions": [["account_ref": "001234567890", "date": "2026-10-05", "description": "SALARY",
+                                                            "amount": 50, "direction": "in", "balance_after": 150, "ref": ""]]], usage: TokenUsage(input: 100, output: 50))
+            }
+        }
+        let model = FirstFails()
+        let root = URL(fileURLWithPath: "/tmp/tspf-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: model)
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "family")
+        let file = root.appendingPathComponent("statement.csv")
+        try Data("Date,Narration,Amount,Balance\n05/10/2026,SALARY,50.00,150.00\n".utf8).write(to: file)
+        let r = await engine.upload([file])
+        guard case .done? = r.first?.outcome else { return XCTFail("\(String(describing: r.first?.outcome))") }
+        XCTAssertEqual(model.asked, ["claude-sonnet-5-5", "claude-fable-5-2"])
+        let doc = try await engine.store.document(r.first!.documentId!)
+        XCTAssertEqual(doc?.readBy, "Fable 5.2 (Sonnet 5.5 couldn't read it)")
         await engine.stop()
     }
 

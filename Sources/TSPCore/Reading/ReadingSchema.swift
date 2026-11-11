@@ -102,12 +102,25 @@ public enum ReadingSchema {
     }
 
     /// Turns the shared other_items list back into the app's own lists (fixed_deposits, insurance_policies, loans,
-    /// ppf_accounts), and fills in what the app works out itself: a fund's plan and metal from its name.
+    /// ppf_accounts), and fills in what the app works out itself instead of asking for it (the format has no room):
+    /// a fund's plan from its name, a holding's average cost (invested ÷ units) and a purchase's price (amount ÷ units).
+    /// Free-text kinds are tidied to the app's own words ("Cumulative" → "cumulative", "Half yearly" → "half_yearly").
     public static func expandOtherItems(_ answer: JSONValue) -> JSONValue {
         guard var o = answer.object else { return answer }
         var lists: [String: [JSONValue]] = [:]
+        func word(_ v: JSONValue, payout: Bool = false) -> JSONValue {
+            guard var t = v.string?.lowercased().trimmingCharacters(in: .whitespaces), !t.isEmpty else { return v }
+            t = t.replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+            if payout && (t.contains("cumulat") || t.contains("reinvest")) { t = "cumulative" }
+            return .string(t)
+        }
         for item in o["other_items"]?.array ?? [] {
-            func f(_ k: String) -> JSONValue { item[k] ?? .null }
+            func f(_ k: String) -> JSONValue {
+                let v = item[k] ?? .null
+                if k == "frequency" { return word(v) }
+                if k == "type" { return word(v, payout: item["kind"]?.string == "fd") }
+                return v
+            }
             switch item["kind"]?.string {
             case "fd":
                 lists["fixed_deposits", default: []].append(["bank": f("institution"), "number_ref": f("number_ref"), "principal": f("amount"),
@@ -135,6 +148,18 @@ public enum ReadingSchema {
                 let name = (x["name"]?.string ?? "").lowercased()
                 if x["plan"] == nil || x["plan"]!.isNull {
                     if name.contains("direct") { x["plan"] = "direct" } else if name.contains("regular") { x["plan"] = "regular" }
+                }
+                if x["avg_cost"] == nil || x["avg_cost"]!.isNull, let inv = x["invested"]?.double, let u = x["units"]?.double, u > 0 {
+                    x["avg_cost"] = .number((inv / u * 10_000).rounded() / 10_000)
+                }
+                return .object(x)
+            })
+        }
+        if let txns = o["investment_transactions"]?.array {
+            o["investment_transactions"] = .array(txns.map { t in
+                guard var x = t.object else { return t }
+                if x["price"] == nil || x["price"]!.isNull, let a = x["amount"]?.double, let u = x["units"]?.double, u > 0 {
+                    x["price"] = .number((a / u * 10_000).rounded() / 10_000)
                 }
                 return .object(x)
             })

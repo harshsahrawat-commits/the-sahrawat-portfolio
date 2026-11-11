@@ -27,8 +27,9 @@ final class LiveClaudeSampleTests: XCTestCase {
             let raw = try await client.extract(system: ReadingSchema.system,
                                                user: ReadingSchema.userMessage(text: redaction.text, guess: guess, source: "an uploaded file"),
                                                schema: ReadingSchema.schema)
-            let got = redaction.restore(DocumentReader.emptyToNull(raw))
-            let want = DocumentReader.emptyToNull(book.answers[n]!)
+            // Both in the app's own shape: the format's shared other_items list expanded, as the app does before saving.
+            let got = ReadingSchema.expandOtherItems(redaction.restore(DocumentReader.emptyToNull(raw)))
+            let want = ReadingSchema.expandOtherItems(DocumentReader.emptyToNull(book.answers[n]!))
             let seconds = Int(Date().timeIntervalSince(started))
             compare(got, want, file: upload.fileName)
             print("LIVE \(upload.fileName): \(got["doc_type"]?.string ?? "?") in \(seconds)s, unsure: \(got["unsure"]?.array?.map { $0["what"]?.string ?? "" } ?? [])")

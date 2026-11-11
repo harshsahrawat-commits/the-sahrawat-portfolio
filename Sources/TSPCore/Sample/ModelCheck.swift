@@ -33,7 +33,9 @@ public enum ModelCheck {
         public var usage: TokenUsage?
         public var seconds: Double = 0
         public var error: String?
-        public var cost: Double { usage.map(model.cost) ?? 0 }
+        public var answeredBy: String?
+        /// Priced at the rates of the model that actually answered (a server-side fallback may have).
+        public var cost: Double { usage.map(ModelMix.answering(answeredBy, chosen: model).cost) ?? 0 }
     }
 
     /// The quick set: one of each kind of statement and the money emails, about 26 reads (a few dollars).
@@ -124,6 +126,7 @@ public enum ModelCheck {
             let answer = ReadingSchema.expandOtherItems(DocumentReader.emptyToNull(r.value))
             run.answer = answer
             run.usage = r.usage
+            run.answeredBy = r.answeredBy
             run.problems = ReadingCheck.problems(answer)
             run.score = score(answer, ReadingSchema.expandOtherItems(DocumentReader.emptyToNull(c.expected)))
         } catch {
@@ -296,25 +299,37 @@ public enum ModelCheck {
 
     /// The mix: the first model's read, replaced by the second model's when the app's checks found a problem
     /// (unless the second read has more problems). Its cost includes both reads.
-    public static func mix(_ runs: [Run], email: Bool, numbersOnly: Bool = false) -> Summary {
+    /// The mix, decided by ReReadRule exactly as the app decides it: the first model's read; the stronger model's read
+    /// when the first failed outright, or when the rule asks for a second read and the second read may be kept.
+    /// Its cost includes both reads. `doubts` overrides the rule for a comparison (nil = what the app does).
+    public static func mix(_ runs: [Run], email: Bool, doubts: Bool? = nil) -> Summary {
+        let withDoubts = doubts ?? email
         var s = Summary(name: (email ? "Mix: Haiku 5.5, then Sonnet 5.5" : "Mix: Sonnet 5.5, then Fable 5.2")
-                        + (numbersOnly ? " when numbers don't add up" : " when unsure or numbers don't add up"))
+                        + (withDoubts ? " when unsure or numbers don't add up" : " when numbers don't add up")
+                        + (doubts == nil ? " (as the app does)" : ""))
         let first = ModelMix.first(forEmail: email), second = ModelMix.recheck(forEmail: email)
         for name in Set(runs.filter { $0.email == email }.map(\.caseName)).sorted() {
             guard let a = runs.first(where: { $0.caseName == name && $0.model == first }) else { continue }
             let b = runs.first { $0.caseName == name && $0.model == second }
-            var pick = a
+            var pick: Run? = a
             s.cost += a.cost
             s.seconds += a.seconds
-            let trigger = numbersOnly ? a.problems.filter { !$0.hasPrefix("unsure:") } : a.problems
-            if a.error != nil || !trigger.isEmpty, let b {
-                s.cost += b.cost
-                s.seconds += b.seconds
-                s.rereads.append("\(name) (\(a.error ?? trigger.first ?? ""))")
-                if a.error != nil || (b.error == nil && b.problems.count <= a.problems.count) { pick = b }
+            if let answer = a.answer {
+                let reasons = ReReadRule.reasons(answer, email: email, doubts: doubts)
+                if !reasons.isEmpty, let b {
+                    s.cost += b.cost
+                    s.seconds += b.seconds
+                    s.rereads.append("\(name) (\(reasons[0]))")
+                    if let second = b.answer, ReReadRule.keepSecond(first: answer, second: second, email: email, doubts: doubts) { pick = b }
+                }
+            } else {
+                // The first model failed outright: the app tries the stronger one.
+                pick = b
+                if let b { s.cost += b.cost; s.seconds += b.seconds }
+                s.rereads.append("\(name) (\(first.name) failed)")
             }
             s.files += 1
-            if let sc = pick.score { s.fields += sc.fields; s.right += sc.right; if sc.perfect { s.perfect += 1 } } else { s.failed += 1 }
+            if let sc = pick?.score { s.fields += sc.fields; s.right += sc.right; if sc.perfect { s.perfect += 1 } } else { s.failed += 1 }
         }
         return s
     }
@@ -355,14 +370,15 @@ public enum ModelCheck {
             out += email ? "## Emails (\(files))\n\n" : "## Statements (\(files))\n\n"
             out += "| Reader | Right answers | Fully right files | Cost per file | Time per file |\n|---|---|---|---|---|\n"
             let m = mix(runs, email: email)
-            let lean = mix(runs, email: email, numbersOnly: true)
+            let other = mix(runs, email: email, doubts: !email)
             out += row(m)
-            out += row(lean)
+            out += row(other)
             for model in email ? [ModelMix.emailFirst, ModelMix.emailRecheck] : [ModelMix.haiku, ModelMix.statementFirst, ModelMix.statementRecheck] {
                 out += row(single(runs, model: model, email: email))
             }
-            out += "\nRe-read when unsure or numbers don't add up: \(m.rereads.count) of \(m.files)" + (m.rereads.isEmpty ? ".\n" : ": " + m.rereads.joined(separator: "; ") + ".\n")
-            out += "Re-read only when numbers don't add up: \(lean.rereads.count) of \(lean.files)" + (lean.rereads.isEmpty ? ".\n" : ": " + lean.rereads.joined(separator: "; ") + ".\n")
+            out += "\nRead again as the app does: \(m.rereads.count) of \(m.files)" + (m.rereads.isEmpty ? ".\n" : ": " + m.rereads.joined(separator: "; ") + ".\n")
+            out += "Read again \(email ? "only when numbers don't add up" : "also on doubts"): \(other.rereads.count) of \(other.files)"
+                + (other.rereads.isEmpty ? ".\n" : ": " + other.rereads.joined(separator: "; ") + ".\n")
             out += "\n"
         }
         out += "## Where answers were wrong\n\n"
