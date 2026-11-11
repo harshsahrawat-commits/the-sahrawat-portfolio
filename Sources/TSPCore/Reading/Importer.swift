@@ -38,6 +38,13 @@ public struct Importer {
 
     static func digits(_ s: String?) -> String { (s ?? "").filter(\.isNumber) }
 
+    /// A name for comparing institutions the app doesn't know: letters and digits only, without "Ltd" or "Limited".
+    static func institutionKey(_ s: String?) -> String {
+        var n = norm(s)
+        for suffix in ["limited", "ltd", "pvt", "private"] where n.hasSuffix(suffix) { n = String(n.dropLast(suffix.count)) }
+        return n
+    }
+
     static func r2(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "-" }
 
     /// Matches a holder name from the statement to a family member.
@@ -361,8 +368,11 @@ public struct Importer {
         let instKnown = Classifier.canonical(institution)
         func sameInstitution(_ a: Account) -> Bool {
             // "SBI" on an alert and "State Bank of India" on the statement are the same bank.
-            if let instKnown, let theirs = Classifier.canonical(a.institution) { return instKnown == theirs }
-            return Self.norm(a.institution).contains(instNorm.prefix(5)) || instNorm.contains(Self.norm(a.institution).prefix(5))
+            let theirs = Classifier.canonical(a.institution)
+            if let instKnown, let theirs { return instKnown == theirs }
+            if instKnown != nil || theirs != nil { return false }   // one known, the other not: different
+            // Neither is known: the full names must match (ignoring "Ltd"/"Limited"), never just their first letters.
+            return Self.institutionKey(a.institution) == Self.institutionKey(institution) && !instNorm.isEmpty
         }
         var match = candidates.first { a in
             let an = Self.digits(a.number)
