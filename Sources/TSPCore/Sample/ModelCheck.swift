@@ -182,9 +182,13 @@ public enum ModelCheck {
             check(same(g?["units"], h["units"], 0.001), "\(h["name"]?.string ?? "holding"): units")
             if h["value"]?.double != nil { check(same(g?["value"], h["value"], 0.5), "\(h["name"]?.string ?? "holding"): value") }
         }
-        // A purchase confirmation may also list the balance it leaves; that isn't a mistake.
-        let boughtKeys = Set((want["investment_transactions"]?.array ?? []).map(key))
-        let extras = gotHoldings.filter { g in !(want["holdings"]?.array ?? []).contains { key($0) == key(g) } && !boughtKeys.contains(key(g)) }
+        // A purchase confirmation may also list the balance it leaves; that isn't a mistake. Match by ISIN or by name.
+        let bought = want["investment_transactions"]?.array ?? []
+        func sameSecurity(_ a: JSONValue, _ b: JSONValue) -> Bool {
+            if let x = a["isin"]?.string, let y = b["isin"]?.string { return x.uppercased() == y.uppercased() }
+            return Importer.norm(a["name"]?.string) == Importer.norm(b["name"]?.string) || key(a) == key(b)
+        }
+        let extras = gotHoldings.filter { g in !(want["holdings"]?.array ?? []).contains { key($0) == key(g) } && !bought.contains { sameSecurity($0, g) } }
         if !extras.isEmpty { check(false, "\(extras.count) extra holdings") }
 
         let gotInv = got["investment_transactions"]?.array ?? []
@@ -246,8 +250,9 @@ public enum ModelCheck {
     /// Opens and cleans the made-up files, reads them with each model, and returns the reads and the report.
     public static func runAll(full: Bool = false, reader: ReadingModel, schema: JSONValue = ReadingSchema.schema,
                               progress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> (runs: [Run], report: String) {
-        let runs = await run(try cases(quick: !full), reader: reader, schema: schema, progress: progress)
-        return (runs, report(runs))
+        let all = try cases(quick: !full)
+        let runs = await run(all, reader: reader, schema: schema, progress: progress)
+        return (runs, report(runs, cases: all))
     }
 
     /// Whether Claude's API accepts an answer format (it compiles each format into a grammar and refuses ones that
@@ -335,7 +340,7 @@ public enum ModelCheck {
     }
 
     /// A short report in plain words, with the details underneath.
-    public static func report(_ runs: [Run], date: Date = Date()) -> String {
+    public static func report(_ runs: [Run], cases: [Case] = [], date: Date = Date()) -> String {
         func pct(_ v: Double) -> String { String(format: "%.1f%%", v * 100) }
         func dollars(_ v: Double) -> String { v < 0.01 ? String(format: "$%.4f", v) : String(format: "$%.3f", v) }
         func row(_ s: Summary) -> String {
@@ -372,7 +377,10 @@ public enum ModelCheck {
             let mine = runs.filter { $0.model == model && $0.answer != nil }
             guard !mine.isEmpty else { continue }
             let doubts = mine.flatMap { r in r.problems.filter { $0.hasPrefix("unsure:") }.map { (r, $0) } }
-            let needless = doubts.filter { $0.0.score?.perfect ?? false }
+            // Needless: raised on an answer that was fully right, about a file with nothing really unclear in it
+            // (the smudged scan's doubt is the right one to raise).
+            let unclear = Set(cases.filter { !($0.expected["unsure"]?.array ?? []).isEmpty }.map(\.name))
+            let needless = doubts.filter { ($0.0.score?.perfect ?? false) && !unclear.contains($0.0.caseName) }
             out += "- \(model.name): \(doubts.count) doubt\(doubts.count == 1 ? "" : "s") on \(mine.count) files, \(needless.count) of them on answers that were fully right.\n"
         }
         let total = runs.map(\.cost).reduce(0, +)
