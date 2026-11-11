@@ -366,6 +366,15 @@ public enum ModelCheck {
         for r in wrong {
             out += "- \(r.model.name), \(r.caseName): " + (r.error ?? r.score!.misses.joined(separator: "; ")) + "\n"
         }
+        // Doubts the readers raised on files they got fully right: the ones to make unnecessary over time.
+        out += "\n## Doubts\n\n"
+        for model in [ModelMix.haiku, ModelMix.sonnet, ModelMix.fable] {
+            let mine = runs.filter { $0.model == model && $0.answer != nil }
+            guard !mine.isEmpty else { continue }
+            let doubts = mine.flatMap { r in r.problems.filter { $0.hasPrefix("unsure:") }.map { (r, $0) } }
+            let needless = doubts.filter { $0.0.score?.perfect ?? false }
+            out += "- \(model.name): \(doubts.count) doubt\(doubts.count == 1 ? "" : "s") on \(mine.count) files, \(needless.count) of them on answers that were fully right.\n"
+        }
         let total = runs.map(\.cost).reduce(0, +)
         out += "\nThis test made \(runs.count) reads and cost about \(dollars(total)) at list prices.\n"
         return out

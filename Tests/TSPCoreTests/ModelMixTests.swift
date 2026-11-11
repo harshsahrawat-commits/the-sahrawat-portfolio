@@ -164,6 +164,36 @@ final class ModelMixTests: XCTestCase {
         XCTAssertEqual(score.misses, ["2 transactions missing or wrong", "1 extra transaction"])
     }
 
+    /// A statement whose numbers add up but whose first read has a doubt is not sent to Fable; the doubt goes to "Needs you".
+    func testADoubtAloneGoesToNeedsYouNotToFable() async throws {
+        final class Doubtful: ReadingModel, @unchecked Sendable {
+            var asked: [String] = []
+            func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue { [:] }
+            func read(system: String, user: String, schema: JSONValue, with choice: ModelChoice) async throws -> ReadResult {
+                asked.append(choice.id)
+                return ReadResult(value: ["doc_type": "bank_statement", "institution": "Test Bank", "holder": "Rohan Testkumar",
+                                          "accounts": [["ref": "001234567890", "kind": "bank", "institution": "Test Bank", "opening_balance": 100,
+                                                        "closing_balance": 150, "currency": "INR"]],
+                                          "transactions": [["account_ref": "001234567890", "date": "2026-10-05", "description": "SALARY",
+                                                            "amount": 50, "direction": "in", "balance_after": 150, "ref": ""]],
+                                          "unsure": [["what": "Narration", "why": "partly cut off"]]], usage: TokenUsage(input: 1000, output: 500))
+            }
+        }
+        let model = Doubtful()
+        let root = URL(fileURLWithPath: "/tmp/tspd-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: model)
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "family")
+        let file = root.appendingPathComponent("statement.csv")
+        try Data("Date,Narration,Amount,Balance\n05/10/2026,SALARY,50.00,150.00\n".utf8).write(to: file)
+        _ = await engine.upload([file])
+        XCTAssertEqual(model.asked, ["claude-sonnet-5-5"], "no second read for a doubt alone")
+        let needs = await engine.needsYou()
+        XCTAssertTrue(needs.contains { $0.kind == .notSure && $0.title.contains("Narration") }, "\(needs)")
+        await engine.stop()
+    }
+
     /// A file whose first read fails the app's checks is read again by the stronger model, and the document says so.
     func testAFailedCheckSendsTheFileToTheStrongerModel() async throws {
         final class TwoModels: ReadingModel, @unchecked Sendable {

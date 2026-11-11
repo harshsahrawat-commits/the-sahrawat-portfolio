@@ -42,8 +42,9 @@ public struct TokenUsage: Sendable, Equatable, Codable {
 /// Which Claude model reads what. The one place to change it.
 ///
 /// Harsh chose the recommended mix on 2026-11-12 ("Yes, I would like to go with the recommended model mix"):
-/// statements are read by Sonnet 5.5 first and re-read by Fable 5.2 when the app's own checks fail or the first
-/// read says it is unsure; short emails are read by Haiku 5.5 first and by Sonnet 5.5 when the same happens.
+/// statements are read by Sonnet 5.5 first and re-read by Fable 5.2 only when the app's number checks fail, with
+/// Sonnet's doubts shown in "Needs you" (Harsh, after the first model test: "I like your recommendation"); short emails
+/// are read by Haiku 5.5 first and by Sonnet 5.5 when a check fails or Haiku is unsure.
 /// Model ids and prices checked against Anthropic's models and pricing pages on 2026-11-11.
 public enum ModelMix {
     public static let haiku = ModelChoice(id: "claude-haiku-5-5", name: "Haiku 5.5", effort: "medium",

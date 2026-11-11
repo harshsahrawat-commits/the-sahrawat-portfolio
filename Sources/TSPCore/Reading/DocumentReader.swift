@@ -128,13 +128,16 @@ public final class DocumentReader: @unchecked Sendable {
             var best = one.value
             readBy = one.answeredBy ?? first.name
             cost += one.usage.map(first.cost) ?? 0
-            let problems = ReadingCheck.problems(one.value)
+            // Statements go to the stronger model only when their numbers don't add up; the first read's doubts go to
+            // "Needs you" instead (Harsh, 2026-11-12). Short emails are cheap to re-read, so a doubt is enough there.
+            let problems = isEmail ? ReadingCheck.problems(one.value) : ReadingCheck.numberProblems(one.value)
             if !problems.isEmpty {
                 let second = ModelMix.recheck(forEmail: isEmail)
                 if let two = try? await readInChunks(redaction.text, guess: guess, source: source, with: second) {
                     cost += two.usage.map(second.cost) ?? 0
                     // The stronger read wins unless it has more problems than the first.
-                    if ReadingCheck.problems(two.value).count <= problems.count { best = two.value }
+                    let again = isEmail ? ReadingCheck.problems(two.value) : ReadingCheck.numberProblems(two.value)
+                    if again.count <= problems.count { best = two.value }
                     let checker = two.answeredBy ?? second.name
                     if checker != readBy { readBy += ", checked by " + checker }
                 }

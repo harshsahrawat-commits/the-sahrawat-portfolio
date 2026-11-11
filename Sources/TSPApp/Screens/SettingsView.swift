@@ -173,7 +173,7 @@ struct SettingsView: View {
                 Text("security add-generic-password -a \"$USER\" -s \"finance-platform-claude-key\" -w")
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(8).outlined(8)
             }
-            Text("PAN, account, folio and card numbers, phone numbers, emails and addresses are removed on this Mac first. Statements are read by \(ModelMix.statementFirst.name), and again by \(ModelMix.statementRecheck.name) when the app's checks find a problem. Emails are read by \(ModelMix.emailFirst.name), then \(ModelMix.emailRecheck.name) when unsure.")
+            Text("PAN, account, folio and card numbers, phone numbers, emails and addresses are removed on this Mac first. Statements are read by \(ModelMix.statementFirst.name), and again by \(ModelMix.statementRecheck.name) when the numbers don't add up. Emails are read by \(ModelMix.emailFirst.name), then \(ModelMix.emailRecheck.name) when unsure.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
             ModelTestCard()
         }
@@ -418,9 +418,10 @@ struct ModelTestCard: View {
                 reportFile = url
                 lines = [false, true].map { email in
                     let m = ModelCheck.mix(result.runs, email: email)
+                    let used = email ? m : ModelCheck.mix(result.runs, email: false, numbersOnly: true)
                     return String(format: "%@: %.0f%% of answers right, %d of %d fully right, about $%.3f each, %d read again.",
-                                  email ? "Emails" : "Statements", m.accuracy * 100, m.perfect, m.files, m.files == 0 ? 0 : m.cost / Double(m.files),
-                                  m.rereads.count)
+                                  email ? "Emails" : "Statements", used.accuracy * 100, used.perfect, used.files,
+                                  used.files == 0 ? 0 : used.cost / Double(used.files), used.rereads.count)
                 }
             } catch {
                 problem = error.localizedDescription
