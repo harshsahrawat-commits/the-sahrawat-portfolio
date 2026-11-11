@@ -238,6 +238,14 @@ public enum ModelCheck {
         return (runs, report(runs))
     }
 
+    /// The real Claude reader for one test run: the key is read from the keychain once, before any reads start,
+    /// so macOS shows at most one box, and stays in memory only until the run ends.
+    public static func claudeReader(_ secrets: SecretStore = Keychain()) throws -> ReadingModel {
+        let once = OneKeyRead(secrets)
+        guard once.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false else { throw ClaudeError.noKey }
+        return ClaudeClient(secrets: once)
+    }
+
     // MARK: Report
 
     public struct Summary: Sendable {

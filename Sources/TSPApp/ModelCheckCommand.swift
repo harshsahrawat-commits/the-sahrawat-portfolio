@@ -17,7 +17,7 @@ enum ModelCheckCommand {
         let done = DispatchSemaphore(value: 0)
         Task.detached {
             do {
-                let result = try await ModelCheck.runAll(full: full, reader: ClaudeClient(secrets: Keychain())) { n, total in
+                let result = try await ModelCheck.runAll(full: full, reader: try ModelCheck.claudeReader()) { n, total in
                     print("read \(n) of \(total)")
                 }
                 try FileManager.default.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)

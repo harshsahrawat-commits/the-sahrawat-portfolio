@@ -409,7 +409,7 @@ struct ModelTestCard: View {
         problem = nil; lines = []; reportFile = nil; progress = (0, 26)
         Task {
             do {
-                let result = try await ModelCheck.runAll(reader: ClaudeClient(secrets: Keychain())) { n, total in
+                let result = try await ModelCheck.runAll(reader: try ModelCheck.claudeReader()) { n, total in
                     await MainActor.run { progress = (n, total) }
                 }
                 let url = ModelCheck.reportURL()

@@ -26,6 +26,27 @@ final class ModelMixTests: XCTestCase {
         XCTAssertEqual(ModelMix.haiku.cost(TokenUsage(input: 200_000, output: 0)), 0.10, accuracy: 0.0001)
     }
 
+    /// Many reads at once ask the keychain for the Claude key once, so macOS shows one box, not one per read.
+    func testTheKeyIsReadOnceForAWholeTestRun() async throws {
+        final class Counting: SecretStore, @unchecked Sendable {
+            let lock = NSLock(); var claudeReads = 0
+            func read(service: String, account: String?) -> String? {
+                if service == SecretService.claudeKey { lock.withLock { claudeReads += 1 }; Thread.sleep(forTimeInterval: 0.05); return "made-up-key" }
+                return nil
+            }
+            func write(service: String, account: String, value: String) throws {}
+            func delete(service: String, account: String) throws {}
+            func accounts(service: String) -> [String] { [] }
+        }
+        let keychain = Counting()
+        let once = OneKeyRead(keychain)
+        await withTaskGroup(of: Void.self) { g in for _ in 0..<8 { g.addTask { _ = once.read(service: SecretService.claudeKey, account: nil) } } }
+        XCTAssertEqual(keychain.claudeReads, 1)
+        _ = try ModelCheck.claudeReader(keychain)
+        XCTAssertEqual(keychain.claudeReads, 2, "a new run reads it once more")
+        XCTAssertThrowsError(try ModelCheck.claudeReader(MemorySecretStore()), "no key: the test doesn't start")
+    }
+
     func testTheStreamReportsTokensAndTheAnsweringModel() throws {
         var c = StreamCollector()
         for line in [
