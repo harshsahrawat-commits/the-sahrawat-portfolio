@@ -63,13 +63,18 @@ final class UPIDecisionTests: XCTestCase {
         com
         Registered email rohan.t@yahoo,co.in
         Contact meera.x@outlook for help
+        rohan.t@madeupcompany.
+        in
+        Contact rohan.t@madeupcompany io
+        rohan.t@madeupcompany.
+        co.uk
         05/10/2026 UPI/DR/412345678901/RAVI/YESB/9876543210@ybl/Milk 120.00
         06/10/2026 UPI/CR/412345678902/MEENA/HDFC/meena.k@oksbi/Return 500.00
         07/10/2026 UPI-ANAND KRISHNAN-ANANDK@OKAXIS-UTIB0001234-RENT 12,000.00
         08/10/2026 UPI-SHOP-paytm-9988776655@ptys-Groceries 340.00
         """
         let r = Redactor().redact(text)
-        for gone in ["rohan.t@gmail", "ROHAN.T@GMAILCOM", "rohan.t@yahoo", "meera.x@outlook"] {
+        for gone in ["rohan.t@gmail", "ROHAN.T@GMAILCOM", "rohan.t@yahoo", "meera.x@outlook", "rohan.t@madeupcompany"] {
             XCTAssertFalse(r.text.contains(gone), "\(gone) would be sent to Claude\n\(r.text)")
         }
         for kept in ["9876543210@ybl", "meena.k@oksbi", "ANANDK@OKAXIS", "paytm-9988776655@ptys"] {

@@ -105,8 +105,9 @@ public final class Redactor {
         var last = 0
         for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
             let original = ns.substring(with: m.range)
-            if Self.looksLikeBrokenEmail(original, after: ns.substring(from: m.range.location + m.range.length),
-                                         line: Self.line(around: m.range, in: ns)) {
+            let end = m.range.location + m.range.length
+            let after = ns.substring(with: NSRange(location: end, length: min(16, ns.length - end)))
+            if Self.looksLikeBrokenEmail(original, after: after, line: Self.line(around: m.range, in: ns)) {
                 out += ns.substring(with: NSRange(location: last, length: m.range.location - last)) + token("EMAIL", for: original)
                 last = m.range.location + m.range.length
                 continue
@@ -123,11 +124,16 @@ public final class Redactor {
     }
 
     /// An email address that the whole-address rule missed because line-wrapping or a scan broke it:
-    /// "rohan.t@gmail com", "ROHAN.T@GMAILCOM", "rohan.t@gmail.\ncom", "rohan.t@yahoo,co.in", or anything on a line labelled email.
+    /// "rohan.t@gmail com", "ROHAN.T@GMAILCOM", "rohan.t@madeup.\nin", "rohan.t@yahoo,co.in", "rohan.t@madeup io",
+    /// or anything on a line labelled email. Hiding a real UPI id by mistake is the safe side.
     static func looksLikeBrokenEmail(_ match: String, after: String, line: String) -> Bool {
         let domain = match.split(separator: "@").last.map { $0.lowercased() } ?? ""
         if mailProviders.contains(where: { domain.hasPrefix($0) }) { return true }
-        if after.range(of: #"^\s*[.,]?\s*(?:com|co\s*[.,]?\s*in|net|org)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+        // A dot, maybe a space or a line break, then letters: the rest of the domain, whatever it is.
+        if after.range(of: #"^[ \t]*\.[ \t]*\r?\n?[ \t]*[A-Za-z]{2,}"#, options: .regularExpression) != nil { return true }
+        // A comma or spaces, then a common ending.
+        if after.range(of: #"^[ \t]*[, \t]\s*(?:com|in|co\s*[.,]?\s*in|co\s*[.,]?\s*uk|io|net|org)\b"#,
+                       options: [.regularExpression, .caseInsensitive]) != nil { return true }
         let l = line.lowercased()
         return ["email", "e-mail", "e mail", "mail id", "mailid"].contains { l.contains($0) }
     }
