@@ -22,5 +22,5 @@ DerivedData/
 *.key
 .env
 .env.*
-secrets/
-data/
+/secrets/
+/data/
