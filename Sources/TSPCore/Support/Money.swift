@@ -1,0 +1,104 @@
+import Foundation
+
+/// Indian number formatting: ₹2,48,62,400 and short forms ₹1.84 L, ₹2.81 Cr.
+public enum Money {
+    /// Groups digits the Indian way: last three, then pairs.
+    public static func groupIndian(_ digits: String) -> String {
+        guard digits.count > 3 else { return digits }
+        let last3 = String(digits.suffix(3))
+        var rest = String(digits.dropLast(3))
+        var parts: [String] = []
+        while rest.count > 2 {
+            parts.insert(String(rest.suffix(2)), at: 0)
+            rest = String(rest.dropLast(2))
+        }
+        if !rest.isEmpty { parts.insert(rest, at: 0) }
+        return parts.joined(separator: ",") + "," + last3
+    }
+
+    /// Full rupee amount, rounded to whole rupees: ₹2,48,62,400. Negative values get a leading minus.
+    public static func full(_ value: Double, symbol: String = "₹", paise: Bool = false) -> String {
+        guard value.isFinite else { return "\(symbol)0" }
+        let negative = value < 0
+        let absValue = abs(value)
+        var text: String
+        if paise {
+            let whole = Int64(absValue)
+            let fraction = Int64(((absValue - Double(whole)) * 100).rounded())
+            let carry = fraction == 100
+            text = groupIndian(String(carry ? whole + 1 : whole)) + "." + String(format: "%02lld", carry ? 0 : fraction)
+        } else {
+            text = groupIndian(String(Int64(absValue.rounded())))
+        }
+        return (negative ? "-" : "") + symbol + text
+    }
+
+    /// Short form: ₹1.84 L, ₹2.81 Cr, ₹73,550 below one lakh.
+    public static func short(_ value: Double, symbol: String = "₹") -> String {
+        guard value.isFinite else { return "\(symbol)0" }
+        let negative = value < 0
+        let a = abs(value)
+        let sign = negative ? "-" : ""
+        if a >= 1_00_00_000 {
+            return sign + symbol + trim(a / 1_00_00_000) + " Cr"
+        } else if a >= 1_00_000 {
+            return sign + symbol + trim(a / 1_00_000) + " L"
+        } else {
+            return sign + full(a, symbol: symbol)
+        }
+    }
+
+    /// US dollars with western grouping.
+    public static func dollars(_ value: Double) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.minimumFractionDigits = 2
+        f.maximumFractionDigits = 2
+        f.usesGroupingSeparator = true
+        f.groupingSeparator = ","
+        f.decimalSeparator = "."
+        return (value < 0 ? "-$" : "$") + (f.string(from: NSNumber(value: abs(value))) ?? "0.00")
+    }
+
+    public static func units(_ value: Double) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.minimumFractionDigits = 0
+        f.maximumFractionDigits = 3
+        f.groupingSeparator = ","
+        f.decimalSeparator = "."
+        return f.string(from: NSNumber(value: value)) ?? String(value)
+    }
+
+    public static func percent(_ value: Double, digits: Int = 1) -> String {
+        guard value.isFinite else { return "0%" }
+        return String(format: "%.\(digits)f%%", value)
+    }
+
+    private static func trim(_ v: Double) -> String {
+        let s = String(format: "%.2f", v)
+        if s.hasSuffix(".00") { return String(s.dropLast(3)) }
+        if s.hasSuffix("0") { return String(s.dropLast(1)) }
+        return s
+    }
+
+    /// Parses Indian or western formatted amounts such as "1,23,456.78", "₹ 2,000", "(1,200.00)", "1,200.00 Dr".
+    public static func parse(_ text: String) -> Double? {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        var negative = false
+        if s.hasPrefix("(") && s.hasSuffix(")") { negative = true; s = String(s.dropFirst().dropLast()) }
+        let upper = s.uppercased()
+        if upper.hasSuffix("DR") { negative = true; s = String(s.dropLast(2)) }
+        if upper.hasSuffix("CR") { s = String(s.dropLast(2)) }
+        s = s.replacingOccurrences(of: "₹", with: "")
+            .replacingOccurrences(of: "INR", with: "")
+            .replacingOccurrences(of: "Rs.", with: "")
+            .replacingOccurrences(of: "Rs", with: "")
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        if s.hasPrefix("-") { negative = true; s.removeFirst() }
+        guard let v = Double(s) else { return nil }
+        return negative ? -v : v
+    }
+}

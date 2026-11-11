@@ -1,0 +1,53 @@
+import Foundation
+
+/// Where the app keeps its private files. Everything lives under one folder so a backup can take it whole.
+public struct AppPaths: Sendable {
+    public let root: URL
+
+    public init(root: URL) { self.root = root }
+
+    /// ~/Library/Application Support/TSP
+    public static func standard() -> AppPaths {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return AppPaths(root: base.appendingPathComponent("TSP", isDirectory: true))
+    }
+
+    public var database: URL { root.appendingPathComponent("db", isDirectory: true) }
+    public var socketDir: URL { root.appendingPathComponent("run", isDirectory: true) }
+    public var documents: URL { root.appendingPathComponent("documents", isDirectory: true) }
+    public var logs: URL { root.appendingPathComponent("logs", isDirectory: true) }
+    public var cache: URL { root.appendingPathComponent("cache", isDirectory: true) }
+
+    public func prepare() throws {
+        let fm = FileManager.default
+        for dir in [root, database, socketDir, documents, logs, cache] {
+            if !fm.fileExists(atPath: dir.path) {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+        }
+        // Only the owner may enter the socket folder, so only Harsh's Mac user can reach the database.
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: socketDir.path)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+    }
+}
+
+/// A tiny log that never receives secrets. Callers pass plain status words, never file contents or passwords.
+public final class AppLog: @unchecked Sendable {
+    public static let shared = AppLog()
+    private let queue = DispatchQueue(label: "tsp.log")
+    private var url: URL?
+
+    public func configure(_ paths: AppPaths) { url = paths.logs.appendingPathComponent("tsp.log") }
+
+    public func note(_ message: String) {
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        queue.async { [url] in
+            guard let url else { return }
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
+            } else {
+                try? line.data(using: .utf8)!.write(to: url)
+            }
+        }
+    }
+}
