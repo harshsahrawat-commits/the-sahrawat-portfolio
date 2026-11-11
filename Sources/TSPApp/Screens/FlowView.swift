@@ -25,7 +25,8 @@ struct FlowView: View {
                             .background(Circle().fill(Color.paper)).overlay(Circle().strokeBorder(Color.ink, lineWidth: 2))
                         Text(isIncome ? "Money in" : "Money out").font(.tsp(15, 800))
                         Spacer()
-                        Text("Last 12 months").font(.small)
+                        // The big number is the month picked below, so the label names that month.
+                        Text(months.indices.contains(selected) ? Dates.monthYearLabel(months[selected].month) : "").font(.small)
                     }
                     Text(Money.full(months.indices.contains(selected) ? months[selected].total : 0)).font(.hero).kerning(-1.2)
                     MonthBars(values: months.map(\.total), labels: months.map { String(Dates.monthLabel($0.month).prefix(3)) }, height: 90,

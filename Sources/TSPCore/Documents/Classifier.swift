@@ -35,7 +35,30 @@ public enum Classifier {
         .init(name: "Income Tax Department", keywords: ["income tax department", "annual information statement"], domains: ["incometax.gov.in"]),
         .init(name: "EPFO", keywords: ["employees' provident fund", "epfo"], domains: ["epfindia.gov.in"]),
         .init(name: "India Post", keywords: ["india post", "department of posts"], domains: ["indiapost.gov.in"]),
+        // Insurers, so their premium notices and receipts are picked as money mail.
+        .init(name: "HDFC Life", keywords: ["hdfc life"], domains: ["hdfclife.com"]),
+        .init(name: "ICICI Prudential Life", keywords: ["icici prudential life"], domains: ["iciciprulife.com"]),
+        .init(name: "SBI Life", keywords: ["sbi life"], domains: ["sbilife.co.in"]),
+        .init(name: "Axis Max Life", keywords: ["max life insurance", "axis max life"], domains: ["maxlifeinsurance.com", "axismaxlife.com"]),
+        .init(name: "Tata AIA Life", keywords: ["tata aia"], domains: ["tataaia.com"]),
+        .init(name: "Star Health", keywords: ["star health"], domains: ["starhealth.in"]),
+        .init(name: "HDFC ERGO", keywords: ["hdfc ergo"], domains: ["hdfcergo.com"]),
+        .init(name: "Niva Bupa", keywords: ["niva bupa"], domains: ["nivabupa.com"]),
+        .init(name: "Care Health", keywords: ["care health insurance"], domains: ["careinsurance.com"]),
+        .init(name: "ICICI Lombard", keywords: ["icici lombard"], domains: ["icicilombard.com"]),
     ]
+
+    /// The known name for an institution however a statement writes it: "State Bank of India" and "SBI" are both "SBI",
+    /// "Zerodha Broking Limited" is "Zerodha". Nil if it isn't one of the known institutions.
+    public static func canonical(_ name: String?) -> String? {
+        guard let name else { return nil }
+        let n = name.lowercased().filter { $0.isLetter || $0.isNumber }
+        guard !n.isEmpty else { return nil }
+        return institutions.first { inst in
+            n == inst.name.lowercased().filter { $0.isLetter || $0.isNumber }
+                || inst.keywords.contains { k in n.contains(k.lowercased().filter { $0.isLetter || $0.isNumber }) }
+        }?.name
+    }
 
     /// Words that suggest a fund house.
     static let fundHouseWords = ["mutual fund", "asset management", " amc", "amc ", "folio"]

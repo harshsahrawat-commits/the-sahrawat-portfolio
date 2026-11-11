@@ -358,13 +358,23 @@ public struct Importer {
         let last4 = String(digits.suffix(4))
         let candidates = try await tx.rows(Account.self, "select * from accounts where kind = $1", [.text(kind)])
         let instNorm = Self.norm(institution)
-        let match = candidates.first { a in
+        let instKnown = Classifier.canonical(institution)
+        func sameInstitution(_ a: Account) -> Bool {
+            // "SBI" on an alert and "State Bank of India" on the statement are the same bank.
+            if let instKnown, let theirs = Classifier.canonical(a.institution) { return instKnown == theirs }
+            return Self.norm(a.institution).contains(instNorm.prefix(5)) || instNorm.contains(Self.norm(a.institution).prefix(5))
+        }
+        var match = candidates.first { a in
             let an = Self.digits(a.number)
             if !digits.isEmpty && digits.count >= 6 && an == digits { return true }
-            let sameInstitution = Self.norm(a.institution).contains(instNorm.prefix(5)) || instNorm.contains(Self.norm(a.institution).prefix(5))
-            if !last4.isEmpty && last4.count == 4 && an.hasSuffix(last4) && sameInstitution { return true }
-            if digits.isEmpty && ref.isEmpty && sameInstitution && (person == nil || a.personId == person) { return true }
+            if !last4.isEmpty && last4.count == 4 && an.hasSuffix(last4) && sameInstitution(a) { return true }
+            if digits.isEmpty && ref.isEmpty && sameInstitution(a) && (person == nil || a.personId == person) { return true }
             return false
+        }
+        if match == nil, digits.count < 6, ["demat", "broker_us"].contains(kind), let person {
+            // A contract note shows the client code, not the demat number. A person's one account with that broker is it.
+            let theirs = candidates.filter { $0.personId == person && sameInstitution($0) }
+            if theirs.count == 1 { match = theirs.first }
         }
         if let match {
             if match.personId == nil, let person {

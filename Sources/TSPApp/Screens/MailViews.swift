@@ -28,7 +28,10 @@ struct AddMailboxSheet: View {
                     TSPPicker(options: [("gmail", "Gmail"), ("yahoo", "Yahoo Mail")], selection: $provider)
                 }
             }
-            if provider == "gmail" {
+            if app.sampleMode {
+                Text("The sample family's mailboxes are made up. Real mailboxes can be added after the sample data is removed in Settings.")
+                    .font(.small).fixedSize(horizontal: false, vertical: true).padding(8).outlined(10, fill: .lime)
+            } else if provider == "gmail" {
                 if googleReady {
                     Text("Your browser opens Google's own sign-in page. The person signs in, presses Advanced, then Go to TSP, and allows \"View your email messages and settings\". The app can only read.")
                         .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)

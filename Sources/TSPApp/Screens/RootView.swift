@@ -10,6 +10,8 @@ struct RootView: View {
             switch app.phase {
             case .starting:
                 LockScreen(starting: true)
+            case .working(let what):
+                LockScreen(starting: true, working: what)
             case .failed(let message):
                 FailedView(message: message)
             case .ready:
@@ -37,6 +39,7 @@ struct RootView: View {
 struct LockScreen: View {
     @EnvironmentObject var app: AppState
     let starting: Bool
+    var working: String? = nil
 
     var body: some View {
         VStack(spacing: 22) {
@@ -44,7 +47,7 @@ struct LockScreen: View {
                 .frame(width: 72, height: 72).background(RoundedRectangle(cornerRadius: 18).fill(Color.ink))
             Text("The Sahrawat Portfolio").font(.pageTitle)
             if starting {
-                Chip(text: "Opening", icon: "clock")
+                Chip(text: working ?? "Opening", icon: "clock")
             } else {
                 Button { app.unlock() } label: {
                     HStack(spacing: 8) { Icon(name: "lock", size: 18); Text("Unlock") }
@@ -78,6 +81,8 @@ struct FailedView: View {
 struct MainLayout: View {
     @EnvironmentObject var app: AppState
     @State private var showPanelPopover = false
+    /// The right-hand "Needs you" tile can be folded away with the bell and comes back with the bell in the top bar.
+    @AppStorage("tsp.needsOpen") private var needsOpen = true
 
     var body: some View {
         GeometryReader { g in
@@ -85,7 +90,12 @@ struct MainLayout: View {
             HStack(alignment: .top, spacing: 0) {
                 NavRail()
                 VStack(spacing: 0) {
-                    TopBar(wide: wide, showPanel: $showPanelPopover)
+                    if app.sampleMode {
+                        SampleBanner().padding(.horizontal, 24).padding(.top, 16)
+                    }
+                    TopBar(wide: wide, panelOpen: wide && needsOpen, showPanel: $showPanelPopover) {
+                        withAnimation(.easeOut(duration: 0.2)) { needsOpen = true }
+                    }
                         .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 14)
                     ScrollView {
                         content
@@ -94,10 +104,11 @@ struct MainLayout: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                if wide {
-                    NeedsYouPanel()
+                if wide && needsOpen {
+                    NeedsYouPanel(onClose: { withAnimation(.easeOut(duration: 0.2)) { needsOpen = false } })
                         .frame(width: 360)
                         .padding(.vertical, 16).padding(.trailing, 16)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
         }
@@ -138,54 +149,106 @@ struct MainLayout: View {
     }
 }
 
-/// Left menu: 92px, icon plus one word. Scrolls when the window is short.
+/// Left menu. Wide: a bigger icon and the full name of each page. Folded: icons only, names on hover.
+/// The choice is remembered. Control-Command-S folds and unfolds it, as in other Mac apps.
 struct NavRail: View {
     @EnvironmentObject var app: AppState
+    @AppStorage("tsp.navWide") private var wide = true
 
     var body: some View {
-        VStack(spacing: 0) {
-            Text("TSP").font(.tsp(15, 800)).foregroundStyle(Color.lime)
-                .frame(width: 44, height: 44).background(RoundedRectangle(cornerRadius: 12).fill(Color.ink))
-                .padding(.top, 30).padding(.bottom, 10)
+        VStack(alignment: wide ? .leading : .center, spacing: 0) {
+            HStack(spacing: 10) {
+                Text("TSP").font(.tsp(16, 800)).foregroundStyle(Color.lime)
+                    .frame(width: 46, height: 46).background(RoundedRectangle(cornerRadius: 12).fill(Color.ink))
+                if wide {
+                    Spacer(minLength: 0)
+                    toggle
+                }
+            }
+            .padding(.top, 28).padding(.horizontal, wide ? 16 : 0)
+            if !wide { toggle.padding(.top, 10) }
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 2) {
+                VStack(spacing: 4) {
                     ForEach(Screen.allCases) { s in item(s) }
                 }
-                .padding(.bottom, 12)
+                .padding(.top, 14).padding(.bottom, 14).padding(.horizontal, wide ? 12 : 0)
             }
         }
-        .frame(width: 92)
+        .frame(width: wide ? 212 : 88)
+        .frame(maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .trailing) { Rectangle().fill(Color.ink).frame(width: 2) }
+        .animation(.easeOut(duration: 0.18), value: wide)
+    }
+
+    var toggle: some View {
+        Button { wide.toggle() } label: {
+            Icon(name: wide ? "chevLeft" : "chevRight", size: 16, weight: 2.4).frame(width: 22, height: 22)
+        }
+        .buttonStyle(.smallPlain)
+        .keyboardShortcut("s", modifiers: [.command, .control])
+        .help(wide ? "Fold the menu" : "Show the menu names")
+        .accessibilityLabel(wide ? "Fold the menu" : "Show the menu names")
     }
 
     func item(_ s: Screen) -> some View {
         let on = app.screen == s
+        let shape = RoundedRectangle(cornerRadius: 12)
         return Button {
             app.screen = s
             app.openProperty = nil
         } label: {
-            VStack(spacing: 3) {
-                Icon(name: s.icon, size: 18)
-                    .frame(width: 42, height: 30)
-                    .background(RoundedRectangle(cornerRadius: 11).fill(on ? Color.lime : Color.clear)
-                        .background(RoundedRectangle(cornerRadius: 11).fill(on ? Color.ink : .clear).offset(x: 2, y: 2)))
-                    .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(on ? Color.ink : .clear, lineWidth: 2))
-                Text(s.navLabel).font(.tsp(11.5, on ? 800 : 600)).lineLimit(1).minimumScaleFactor(0.8)
+            HStack(spacing: 12) {
+                Icon(name: s.icon, size: 22)
+                    .frame(width: wide ? 26 : 50, height: 26)
+                if wide {
+                    Text(s.title).font(.tsp(15.5, on ? 800 : 650)).lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 0)
+                }
             }
-            .frame(width: 80)
+            .padding(.horizontal, wide ? 12 : 0).padding(.vertical, 9)
+            .frame(width: wide ? nil : 64)
+            .frame(maxWidth: wide ? .infinity : nil, alignment: .leading)
+            .background(shape.fill(on ? Color.lime : Color.clear)
+                .background(shape.fill(on ? Color.ink : .clear).offset(x: 2, y: 2)))
+            .overlay(shape.strokeBorder(on ? Color.ink : .clear, lineWidth: 2))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(wide ? "" : s.title)
         .accessibilityLabel(s.title)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
+}
 
+/// Shown across the top while the made-up family is loaded, so sample figures are never mistaken for real ones.
+struct SampleBanner: View {
+    @EnvironmentObject var app: AppState
+    @State private var confirming = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Chip(text: "SAMPLE", fill: .ink, textColor: .lime, icon: "eye")
+            Text("This is a made-up family. Nothing here is real.").font(.bodyStrong)
+            Spacer()
+            Button("Remove sample data") { confirming = true }.buttonStyle(.smallPlain)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .modifier(HardShadow(radius: 14, offset: 3, fill: .lime))
+        .confirmationDialog("Remove the sample data?", isPresented: $confirming) {
+            Button("Remove sample data", role: .destructive) { Task { await app.removeSample() } }
+            Button("Keep it", role: .cancel) {}
+        } message: {
+            Text("The made-up family and its files are deleted. Your own data is not touched.")
+        }
+    }
 }
 
 struct TopBar: View {
     @EnvironmentObject var app: AppState
     let wide: Bool
+    let panelOpen: Bool
     @Binding var showPanel: Bool
+    let openPanel: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -198,9 +261,11 @@ struct TopBar: View {
             if let busy = app.busy { Chip(text: busy, fill: .lime, icon: "refresh") }
             Spacer()
             if !app.people.isEmpty { PersonSwitch() }
-            if !wide {
-                IconButton(icon: "bell", label: "Needs you", badge: app.needs.count) { showPanel.toggle() }
-                    .popover(isPresented: $showPanel) { NeedsYouPanel().frame(width: 360, height: 560).padding(10).environmentObject(app) }
+            if !panelOpen {
+                IconButton(icon: "bell", label: "Needs you", badge: app.needs.count) { if wide { openPanel() } else { showPanel.toggle() } }
+                    .popover(isPresented: $showPanel) {
+                        NeedsYouPanel(onClose: { showPanel = false }).frame(width: 360, height: 560).padding(10).environmentObject(app)
+                    }
             }
             IconButton(icon: "hist", label: "History: undo any change") { app.sheet = .history }
             IconButton(icon: "gear", label: "Settings") { app.sheet = .settings }

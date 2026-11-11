@@ -87,6 +87,10 @@ struct UploadView: View {
                 Icon(name: "lock", size: 13)
                 Text("Account numbers, PAN, phones, UPI ids, emails and addresses are removed before Claude reads anything.").font(.small)
             }.foregroundStyle(Color.muted)
+            if app.sampleMode {
+                Text("Sample family showing: only the sample files can be read here. Remove the sample data in Settings to read your own files.")
+                    .font(.small).multilineTextAlignment(.center).padding(8).outlined(10, fill: .lime)
+            }
         }
         .frame(maxWidth: .infinity).padding(.vertical, 34)
         .modifier(HardShadow(radius: 20, offset: dropping ? 0 : 5, fill: dropping ? .lime : .paper, dashed: true))
