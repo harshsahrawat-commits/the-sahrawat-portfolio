@@ -38,9 +38,17 @@ public struct Importer {
 
     static func digits(_ s: String?) -> String { (s ?? "").filter(\.isNumber) }
 
-    /// An account reference compared without spaces or punctuation, so "0012 3456 7890" and "001234567890" written in
-    /// two parts of one long statement are one account.
-    static func refKey(_ s: String?) -> String { (s ?? "").uppercased().filter { $0.isLetter || $0.isNumber } }
+    /// A policy, loan, PPF or FD number compared by letters and digits only, so "P/161114/01/2026/003456" read one month
+    /// and "P161114012026003456" the next are one policy. Account references within a file are compared the same way (norm).
+    static func numberKey(_ s: String?) -> String? {
+        let k = (s ?? "").lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        return k.isEmpty ? nil : k
+    }
+
+    /// The SQL side of numberKey, for a saved number in column `number` against parameter `p` (a numberKey or null).
+    static func sameNumber(_ p: String) -> String {
+        "((\(p)::text is null and number is null) or (\(p)::text is not null and lower(regexp_replace(coalesce(number, ''), '[^A-Za-z0-9]', '', 'g')) = \(p)))"
+    }
 
     static func r2(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "-" }
 
@@ -87,7 +95,7 @@ public struct Importer {
             let owner = person(for: a["holder"]?.string) ?? holderPerson
             let id = try await findOrCreateAccount(ref: ref, kind: kind, institution: institution, name: a["name"]?.string,
                                                    currency: a["currency"]?.string ?? "INR", person: owner, summary: &summary)
-            accountIds[Self.refKey(ref)] = id
+            accountIds[Self.norm(ref)] = id
             accountPeople[id] = owner
             accountTotals[id] = (a["opening_balance"]?.double, a["closing_balance"]?.double)
             if let closing = a["closing_balance"]?.double, ["bank", "wallet", "card"].contains(kind) {
@@ -100,11 +108,11 @@ public struct Importer {
         }
 
         func account(for ref: String?, fallbackKind: String) async throws -> Int? {
-            if let ref, let id = accountIds[Self.refKey(ref)] { return id }
+            if let ref, let id = accountIds[Self.norm(ref)] { return id }
             if let ref, !ref.isEmpty {
                 let id = try await findOrCreateAccount(ref: ref, kind: fallbackKind, institution: summary.institution ?? "Unknown",
                                                        name: nil, currency: "INR", person: holderPerson, summary: &summary)
-                accountIds[Self.refKey(ref)] = id
+                accountIds[Self.norm(ref)] = id
                 accountPeople[id] = holderPerson
                 return id
             }
@@ -233,8 +241,10 @@ public struct Importer {
                 "maturity_amount": .from(f["maturity_amount"]?.double), "payout": .from(f["payout"]?.string), "source_doc_id": .from(documentId),
             ]
             let existing = try await tx.scalarInt("""
-            select id from fixed_deposits where lower(bank) = lower($1) and (($2::text is not null and number = $2) or (principal = $3 and start_date is not distinct from $4::date)) limit 1
-            """, [.text(bank), .opt(number), .double(principal), .opt(values["start_date"]?.string)])
+            select id from fixed_deposits where lower(bank) = lower($1)
+              and (($2::text is not null and lower(regexp_replace(coalesce(number, ''), '[^A-Za-z0-9]', '', 'g')) = $2)
+                   or (principal = $3 and start_date is not distinct from $4::date)) limit 1
+            """, [.text(bank), .opt(Self.numberKey(number)), .double(principal), .opt(values["start_date"]?.string)])
             if let existing { try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull }) } else { try await tx.insert("fixed_deposits", values) }
             summary.others += 1
         }
@@ -249,8 +259,8 @@ public struct Importer {
                 "end_date": .from(p["end_date"]?.string.flatMap(Dates.normalize)), "fund_value": .from(p["fund_value"]?.double),
                 "source_doc_id": .from(documentId),
             ]
-            let existing = try await tx.scalarInt("select id from insurance_policies where lower(insurer) = lower($1) and number is not distinct from $2 limit 1",
-                                                  [.text(insurer), .opt(number)])
+            let existing = try await tx.scalarInt("select id from insurance_policies where lower(insurer) = lower($1) and \(Self.sameNumber("$2")) limit 1",
+                                                  [.text(insurer), .opt(Self.numberKey(number))])
             if let existing { try await tx.update("insurance_policies", id: existing, values.filter { !$0.value.isNull }) } else { try await tx.insert("insurance_policies", values) }
             summary.others += 1
         }
@@ -265,8 +275,8 @@ public struct Importer {
                 "start_date": .from(l["start_date"]?.string.flatMap(Dates.normalize)), "end_date": .from(l["end_date"]?.string.flatMap(Dates.normalize)),
                 "source_doc_id": .from(documentId),
             ]
-            if let existing = try await tx.row(Loan.self, "select * from loans where lower(lender) = lower($1) and number is not distinct from $2 limit 1",
-                                               [.text(lender), .opt(number)]) {
+            if let existing = try await tx.row(Loan.self, "select * from loans where lower(lender) = lower($1) and \(Self.sameNumber("$2")) limit 1",
+                                               [.text(lender), .opt(Self.numberKey(number))]) {
                 if (existing.asOf ?? "") <= asOf { try await tx.update("loans", id: existing.id, values.filter { !$0.value.isNull }) }
             } else {
                 try await tx.insert("loans", values)
@@ -283,8 +293,8 @@ public struct Importer {
                 "maturity_date": .from(p["maturity_date"]?.string.flatMap(Dates.normalize)),
                 "deposited_this_year": .from(p["deposited_this_year"]?.double), "source_doc_id": .from(documentId),
             ]
-            if let existing = try await tx.row(PPFAccount.self, "select * from ppf_accounts where lower(institution) = lower($1) and number is not distinct from $2 limit 1",
-                                               [.text(inst), .opt(number)]) {
+            if let existing = try await tx.row(PPFAccount.self, "select * from ppf_accounts where lower(institution) = lower($1) and \(Self.sameNumber("$2")) limit 1",
+                                               [.text(inst), .opt(Self.numberKey(number))]) {
                 if (existing.asOf ?? "") <= asOf { try await tx.update("ppf_accounts", id: existing.id, values.filter { !$0.value.isNull }) }
             } else {
                 try await tx.insert("ppf_accounts", values)

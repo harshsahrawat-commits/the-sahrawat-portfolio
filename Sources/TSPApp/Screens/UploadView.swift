@@ -85,7 +85,7 @@ struct UploadView: View {
                 .buttonStyle(.primary).disabled(working)
             HStack(spacing: 6) {
                 Icon(name: "lock", size: 13)
-                Text("Files go to Claude as they are, to be read. Your passwords are never sent to Claude.").font(.small)
+                Text("Files go to Claude as they are, to be read. Your saved passwords are never sent to Claude.").font(.small)
             }.foregroundStyle(Color.muted)
             if app.sampleMode {
                 Text("Sample family showing: only the sample files can be read here. Remove the sample data in Settings to read your own files.")

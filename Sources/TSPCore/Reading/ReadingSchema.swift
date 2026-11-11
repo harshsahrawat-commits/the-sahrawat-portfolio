@@ -110,16 +110,9 @@ public enum ReadingSchema {
     }
 
     /// The instructions Claude reads with. They follow Redactor.hideBeforeReading, so the two can't disagree.
-    public static var system: String {
-        // SendAsIsTests checks that both phrases are in place, so switching hiding back on can't fail quietly.
-        guard Redactor.hideBeforeReading else { return baseSystem }
-        return baseSystem.replacingOccurrences(of: asPrintedNote, with: placeholderNote)
-            .replacingOccurrences(of: accountRefPlain, with: accountRefPlaceholder)
-    }
+    public static var system: String { systemPrompt(hiding: Redactor.hideBeforeReading) }
 
     static let asPrintedNote = "The text is exactly as printed: names, account numbers, numbers, dates and amounts."
-    static let accountRefPlain = "ref is the account number (or masked number) shown"
-    static let accountRefPlaceholder = "ref is the placeholder or masked number shown"
     static let placeholderNote = """
     Before you got the text, PAN, account, folio and card numbers, Aadhaar, phone numbers, UPI ids, email addresses and postal
     addresses were replaced with placeholders in square brackets, such as [PAN_1], [ACCT_2], [UPI_1] or [ADDRESS_1]. Copy placeholders
@@ -127,17 +120,19 @@ public enum ReadingSchema {
     names, fund names, numbers, dates and amounts are as printed.
     """
 
-    static let baseSystem = """
+    /// Built from parts, not by find-and-replace, so the wording for hiding on can't silently fall out of step.
+    static func systemPrompt(hiding: Bool) -> String {
+        """
     You read Indian financial statements and emails for a private family finance app, and return their contents as JSON.
 
-    The text is exactly as printed: names, account numbers, numbers, dates and amounts.
+    \(hiding ? placeholderNote : asPrintedNote)
 
     Rules:
     - Copy numbers exactly as printed. Amounts are in rupees unless the statement says otherwise. Write numbers plainly, with no
       commas or currency signs, including numbers written in text fields.
     - Dates as YYYY-MM-DD. Indian statements write dates day first.
     - Transaction amounts are always positive; direction says money "in" (credit/deposit) or "out" (debit/withdrawal).
-    - accounts: one entry per account, demat, folio or policy in the statement. ref is the account number (or masked number) shown
+    - accounts: one entry per account, demat, folio or policy in the statement. \(hiding ? "ref is the placeholder or masked number shown" : "ref is the account number (or masked number) shown")
       for it. Every transaction and holding names its account with account_ref, using the same ref.
     - holdings: the units held on the statement date. kind stock_in for Indian shares, stock_us for US shares, mutual_fund for
       fund units, etf for exchange traded funds, gold_bond for sovereign gold bonds. metal is "gold" or "silver" for gold or
@@ -151,6 +146,7 @@ public enum ReadingSchema {
     - unsure: list anything you could not read clearly or that looks inconsistent, in plain words, e.g. what="closing balance",
       why="two different values are printed".
     """
+    }
 
     /// The user message: what the app already guessed, then the statement's text.
     public static func userMessage(text: String, guess: Classifier.Guess, source: String) -> String {

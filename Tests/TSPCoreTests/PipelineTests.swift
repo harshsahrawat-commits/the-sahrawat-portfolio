@@ -22,11 +22,6 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    static func placeholder(_ kind: String, in text: String) -> String? {
-        guard let r = text.range(of: "\\[\(kind)_\\d+\\]", options: .regularExpression) else { return nil }
-        return String(text[r])
-    }
-
     override func setUp() async throws {
         root = URL(fileURLWithPath: "/tmp/tspp-\(UUID().uuidString.prefix(6))", isDirectory: true)
         model = ScriptedModel { _ in [:] }
@@ -81,9 +76,8 @@ final class PipelineTests: XCTestCase {
     ]
 
     func bankAnswer(_ text: String) -> JSONValue {
-        // Statements go to Claude as they are (option A), so the stand-in copies the printed account number.
-        let acct = Self.placeholder("ACCT", in: text) ?? text.range(of: #"\b\d{12}\b"#, options: .regularExpression).map { String(text[$0]) } ?? "unknown"
-        // Names now go as they are (option b), so the stand-in reads the holder's name straight from the text.
+        // Statements go to Claude as they are (option A), so the stand-in copies the printed account number and names.
+        let acct = text.range(of: #"\b\d{12}\b"#, options: .regularExpression).map { String(text[$0]) } ?? "unknown"
         let holder: JSONValue = text.contains("ROHAN TESTKUMAR") ? "ROHAN TESTKUMAR" : .null
         let payee = text.contains("ANAND KRISHNAN") ? "ANAND KRISHNAN" : "someone"
         return [
@@ -116,7 +110,7 @@ final class PipelineTests: XCTestCase {
             XCTAssertTrue(sent.contains(printed), "\(printed) should go as printed")
         }
 
-        // Saved with the real values restored on the Mac.
+        // Saved as printed.
         let accounts = try await engine.store.accounts()
         XCTAssertEqual(accounts.count, 1)
         XCTAssertEqual(accounts.first?.number, "001234567890")
@@ -206,11 +200,38 @@ final class PipelineTests: XCTestCase {
     func testAPasswordPrintedInTheStatementGoesAsPrinted() async throws {
         model.script = bankAnswer
         let file = root.appendingPathComponent("pan-locked.pdf")
-        try Self.makePDF(Self.statementLines + ["PAN: ABCDE1234F"], to: file, password: "ABCDE1234F")
-        _ = try await engine.addPDFPassword(label: "SBI · Me", secret: "ABCDE1234F")
+        // A made-up customer id printed only in the added line, and also the file's password.
+        XCTAssertFalse(Self.statementLines.joined().contains("CUST778899"), "the number appears only in the added line")
+        try Self.makePDF(Self.statementLines + ["Customer ID: CUST778899"], to: file, password: "CUST778899")
+        _ = try await engine.addPDFPassword(label: "SBI · Me", secret: "CUST778899")
         let r = await engine.upload([file])
         guard case .done? = r.first?.outcome else { return XCTFail("\(String(describing: r.first?.outcome))") }
-        XCTAssertTrue(model.seen.joined().contains("PAN: ABCDE1234F"), "printed in the statement, so it goes as printed")
+        XCTAssertTrue(model.seen.joined().contains("Customer ID: CUST778899"), "printed in the statement, so it goes as printed")
+    }
+
+    /// A policy, loan, PPF or FD number written with slashes one month and without the next is one item, not two.
+    func testNumbersWrittenTwoWaysAreOneItem() async throws {
+        func answer(_ policy: String, _ loan: String, _ ppf: String, _ fd: String, _ date: String) -> JSONValue {
+            ["doc_type": "insurance", "institution": "Test Life", "holder": "Rohan Testkumar", "statement_date": .string(date),
+             "accounts": [], "holdings": [], "transactions": [], "investment_transactions": [], "unsure": [],
+             "insurance_policies": [["insurer": "Test Life", "kind": "term", "number_ref": .string(policy), "sum_assured": 5000000]],
+             "loans": [["lender": "Test Bank", "kind": "home", "number_ref": .string(loan), "outstanding": 900000, "as_of": .string(date)]],
+             "ppf_accounts": [["institution": "Test Bank", "number_ref": .string(ppf), "balance": 150000, "as_of": .string(date)]],
+             "fixed_deposits": [["bank": "Test Bank", "number_ref": .string(fd), "principal": 100000, "start_date": "2026-01-15"]]]
+        }
+        let file1 = root.appendingPathComponent("september.txt"), file2 = root.appendingPathComponent("october.txt")
+        try Data("Made-up policy, loan, PPF and FD advice for September".utf8).write(to: file1)
+        try Data("Made-up policy, loan, PPF and FD advice for October".utf8).write(to: file2)
+        model.script = { _ in answer("P/161114/01/2026/003456", "HL-0042-77", "PPF 1234 5678", "FD/99/01", "2026-09-30") }
+        _ = await engine.upload([file1])
+        model.script = { _ in answer("P161114012026003456", "HL004277", "PPF12345678", "fd9901", "2026-10-31") }
+        _ = await engine.upload([file2])
+        let policies = try await engine.db.scalarInt("select count(*)::int from insurance_policies")
+        let loans = try await engine.db.scalarInt("select count(*)::int from loans")
+        let ppf = try await engine.db.scalarInt("select count(*)::int from ppf_accounts")
+        let fds = try await engine.db.scalarInt("select count(*)::int from fixed_deposits")
+        XCTAssertEqual([policies, loans, ppf, fds], [1, 1, 1, 1])
+        XCTAssertNil(Importer.numberKey(" / "), "no letters or digits is no number")
     }
 
     func testCASThenPurchaseThenOlderCASIsChecked() async throws {

@@ -227,7 +227,7 @@ public final class DocumentReader: @unchecked Sendable {
                 } else if k == "accounts" {
                     var accounts = out[k]?.array ?? []
                     for a in v.array ?? [] {
-                        if let i = accounts.firstIndex(where: { Importer.refKey($0["ref"]?.string) == Importer.refKey(a["ref"]?.string) }), var existing = accounts[i].object {
+                        if let i = accounts.firstIndex(where: { Importer.norm($0["ref"]?.string) == Importer.norm(a["ref"]?.string) }), var existing = accounts[i].object {
                             if let c = a["closing_balance"], !c.isNull { existing["closing_balance"] = c }
                             if existing["opening_balance"]?.isNull ?? true, let o = a["opening_balance"] { existing["opening_balance"] = o }
                             accounts[i] = .object(existing)

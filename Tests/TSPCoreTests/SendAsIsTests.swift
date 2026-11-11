@@ -22,16 +22,22 @@ final class SendAsIsTests: XCTestCase {
         XCTAssertEqual(r.restore(r.text), "PAN: ABCDE1234F")
     }
 
-    /// Switching hiding back on swaps the prompt's wording; both phrases must be there so that can't fail quietly.
-    func testThePromptCanFollowTheSwitchBack() {
-        XCTAssertTrue(ReadingSchema.baseSystem.contains(ReadingSchema.asPrintedNote))
-        XCTAssertTrue(ReadingSchema.baseSystem.contains(ReadingSchema.accountRefPlain))
+    /// The prompt follows the switch: as printed today, placeholders if hiding is ever switched back on.
+    func testThePromptFollowsTheSwitch() {
+        XCTAssertEqual(ReadingSchema.system, ReadingSchema.systemPrompt(hiding: false))
+        let plain = ReadingSchema.systemPrompt(hiding: false), hidden = ReadingSchema.systemPrompt(hiding: true)
+        XCTAssertTrue(plain.contains(ReadingSchema.asPrintedNote))
+        XCTAssertTrue(plain.contains("ref is the account number (or masked number) shown"))
+        XCTAssertFalse(plain.contains("placeholder"))
+        XCTAssertTrue(hidden.contains("[ACCT_2]"))
+        XCTAssertTrue(hidden.contains("ref is the placeholder or masked number shown"))
+        XCTAssertFalse(hidden.contains(ReadingSchema.asPrintedNote))
     }
 
     /// One account written two ways in two parts of a long statement is one account.
     func testAccountNumbersWrittenTwoWaysMatch() {
-        XCTAssertEqual(Importer.refKey("0012 3456 7890"), Importer.refKey("001234567890"))
-        XCTAssertEqual(Importer.refKey("12345678/90"), Importer.refKey("1234567890"))
+        XCTAssertEqual(Importer.norm("0012 3456 7890"), Importer.norm("001234567890"))
+        XCTAssertEqual(Importer.norm("12345678/90"), Importer.norm("1234567890"))
         let merged = DocumentReader.merge([
             ["accounts": [["ref": "0012 3456 7890", "opening_balance": 100, "closing_balance": nil]], "transactions": [["amount": 1]]],
             ["accounts": [["ref": "001234567890", "opening_balance": nil, "closing_balance": 150]], "transactions": [["amount": 2]]],
