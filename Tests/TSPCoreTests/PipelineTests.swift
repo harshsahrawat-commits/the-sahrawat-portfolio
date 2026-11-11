@@ -211,20 +211,21 @@ final class PipelineTests: XCTestCase {
 
     /// A policy, loan, PPF or FD number written with slashes one month and without the next is one item, not two.
     func testNumbersWrittenTwoWaysAreOneItem() async throws {
-        func answer(_ policy: String, _ loan: String, _ ppf: String, _ fd: String, _ date: String) -> JSONValue {
+        func answer(_ policy: String, _ loan: String, _ ppf: String, _ fd: String, _ date: String, fdAmount: Double = 100000, fdStart: String = "2026-01-15") -> JSONValue {
             ["doc_type": "insurance", "institution": "Test Life", "holder": "Rohan Testkumar", "statement_date": .string(date),
              "accounts": [], "holdings": [], "transactions": [], "investment_transactions": [], "unsure": [],
              "insurance_policies": [["insurer": "Test Life", "kind": "term", "number_ref": .string(policy), "sum_assured": 5000000]],
              "loans": [["lender": "Test Bank", "kind": "home", "number_ref": .string(loan), "outstanding": 900000, "as_of": .string(date)]],
              "ppf_accounts": [["institution": "Test Bank", "number_ref": .string(ppf), "balance": 150000, "as_of": .string(date)]],
-             "fixed_deposits": [["bank": "Test Bank", "number_ref": .string(fd), "principal": 100000, "start_date": "2026-01-15"]]]
+             "fixed_deposits": [["bank": "Test Bank", "number_ref": .string(fd), "principal": .number(fdAmount), "start_date": .string(fdStart)]]]
         }
         let file1 = root.appendingPathComponent("september.txt"), file2 = root.appendingPathComponent("october.txt")
         try Data("Made-up policy, loan, PPF and FD advice for September".utf8).write(to: file1)
         try Data("Made-up policy, loan, PPF and FD advice for October".utf8).write(to: file2)
         model.script = { _ in answer("P/161114/01/2026/003456", "HL-0042-77", "PPF 1234 5678", "FD/99/01", "2026-09-30") }
         _ = await engine.upload([file1])
-        model.script = { _ in answer("P161114012026003456", "HL004277", "PPF12345678", "fd9901", "2026-10-31") }
+        // The FD's amount and start date differ too, so only the number can match it.
+        model.script = { _ in answer("P161114012026003456", "HL004277", "PPF12345678", "fd9901", "2026-10-31", fdAmount: 100750, fdStart: "2026-01-20") }
         _ = await engine.upload([file2])
         let policies = try await engine.db.scalarInt("select count(*)::int from insurance_policies")
         let loans = try await engine.db.scalarInt("select count(*)::int from loans")
@@ -232,6 +233,26 @@ final class PipelineTests: XCTestCase {
         let fds = try await engine.db.scalarInt("select count(*)::int from fixed_deposits")
         XCTAssertEqual([policies, loans, ppf, fds], [1, 1, 1, 1])
         XCTAssertNil(Importer.numberKey(" / "), "no letters or digits is no number")
+
+        // A "number" that is only punctuation is saved as no number, so the next read finds the same policy.
+        let file3 = root.appendingPathComponent("november.txt"), file4 = root.appendingPathComponent("december.txt")
+        try Data("Made-up policy advice for November".utf8).write(to: file3)
+        try Data("Made-up policy advice for December".utf8).write(to: file4)
+        model.script = { _ in answer("-", "HL004277", "PPF12345678", "fd9901", "2026-11-30") }
+        _ = await engine.upload([file3])
+        model.script = { _ in answer("//", "HL004277", "PPF12345678", "fd9901", "2026-12-31") }
+        _ = await engine.upload([file4])
+        let dashes = try await engine.db.scalarInt("select count(*)::int from insurance_policies where number is null")
+        XCTAssertEqual(dashes, 1)
+    }
+
+    /// Two accounts whose refs have no letters or digits ("", "-") are never merged into one.
+    func testBlankRefsDontMergeAccounts() {
+        let merged = DocumentReader.merge([
+            ["accounts": [["ref": "", "kind": "bank", "institution": "A Bank"]]],
+            ["accounts": [["ref": "-", "kind": "card", "institution": "B Bank"]]],
+        ])
+        XCTAssertEqual(merged["accounts"]?.array?.count, 2)
     }
 
     func testCASThenPurchaseThenOlderCASIsChecked() async throws {

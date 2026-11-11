@@ -45,10 +45,11 @@ public struct Importer {
         return k.isEmpty ? nil : k
     }
 
-    /// The SQL side of numberKey, for a saved number in column `number` against parameter `p` (a numberKey or null).
-    static func sameNumber(_ p: String) -> String {
-        "((\(p)::text is null and number is null) or (\(p)::text is not null and lower(regexp_replace(coalesce(number, ''), '[^A-Za-z0-9]', '', 'g')) = \(p)))"
-    }
+    /// The SQL side of numberKey: a saved number in column `number` equals parameter `p` (a numberKey).
+    static func numberIs(_ p: String) -> String { "lower(regexp_replace(coalesce(number, ''), '[^A-Za-z0-9]', '', 'g')) = \(p)" }
+
+    /// Same number, or both without one, against parameter `p` (a numberKey or null).
+    static func sameNumber(_ p: String) -> String { "((\(p)::text is null and number is null) or (\(p)::text is not null and \(numberIs(p))))" }
 
     static func r2(_ v: Double?) -> String { v.map { String(format: "%.2f", $0) } ?? "-" }
 
@@ -84,7 +85,8 @@ public struct Importer {
         var reviews = 0
 
         // Accounts
-        var accountIds: [String: Int] = [:]
+        var accountIds: [String: Int] = [:]   // by ref, letters and digits only; a ref with neither ("", "-") matches nothing
+        var statementAccounts: Set<Int> = []   // every account in this file, for rows that name none
         var accountPeople: [Int: Int?] = [:]
         var accountTotals: [Int: (opening: Double?, closing: Double?)] = [:]
         for a in x["accounts"]?.array ?? [] {
@@ -95,7 +97,8 @@ public struct Importer {
             let owner = person(for: a["holder"]?.string) ?? holderPerson
             let id = try await findOrCreateAccount(ref: ref, kind: kind, institution: institution, name: a["name"]?.string,
                                                    currency: a["currency"]?.string ?? "INR", person: owner, summary: &summary)
-            accountIds[Self.norm(ref)] = id
+            if !Self.norm(ref).isEmpty { accountIds[Self.norm(ref)] = id }
+            statementAccounts.insert(id)
             accountPeople[id] = owner
             accountTotals[id] = (a["opening_balance"]?.double, a["closing_balance"]?.double)
             if let closing = a["closing_balance"]?.double, ["bank", "wallet", "card"].contains(kind) {
@@ -108,16 +111,17 @@ public struct Importer {
         }
 
         func account(for ref: String?, fallbackKind: String) async throws -> Int? {
-            if let ref, let id = accountIds[Self.norm(ref)] { return id }
-            if let ref, !ref.isEmpty {
+            let key = Self.norm(ref)
+            if !key.isEmpty, let id = accountIds[key] { return id }
+            if let ref, !key.isEmpty {
                 let id = try await findOrCreateAccount(ref: ref, kind: fallbackKind, institution: summary.institution ?? "Unknown",
                                                        name: nil, currency: "INR", person: holderPerson, summary: &summary)
-                accountIds[Self.norm(ref)] = id
+                accountIds[key] = id
+                statementAccounts.insert(id)
                 accountPeople[id] = holderPerson
                 return id
             }
-            if accountIds.count == 1 { return accountIds.values.first }
-            return nil
+            return statementAccounts.count == 1 ? statementAccounts.first : nil
         }
 
         // Bank transactions
@@ -233,7 +237,7 @@ public struct Importer {
         // Fixed deposits, policies, loans, PPF
         for f in x["fixed_deposits"]?.array ?? [] {
             guard let bank = f["bank"]?.string, let principal = f["principal"]?.double else { continue }
-            let number = f["number_ref"]?.string
+            let number = f["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "bank": .string(bank), "number": .from(number), "principal": .number(principal),
                 "rate": .from(f["rate"]?.double), "start_date": .from(f["start_date"]?.string.flatMap(Dates.normalize)),
@@ -242,7 +246,7 @@ public struct Importer {
             ]
             let existing = try await tx.scalarInt("""
             select id from fixed_deposits where lower(bank) = lower($1)
-              and (($2::text is not null and lower(regexp_replace(coalesce(number, ''), '[^A-Za-z0-9]', '', 'g')) = $2)
+              and (($2::text is not null and \(Self.numberIs("$2")))
                    or (principal = $3 and start_date is not distinct from $4::date)) limit 1
             """, [.text(bank), .opt(Self.numberKey(number)), .double(principal), .opt(values["start_date"]?.string)])
             if let existing { try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull }) } else { try await tx.insert("fixed_deposits", values) }
@@ -250,7 +254,7 @@ public struct Importer {
         }
         for p in x["insurance_policies"]?.array ?? [] {
             guard let insurer = p["insurer"]?.string else { continue }
-            let number = p["number_ref"]?.string
+            let number = p["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "insurer": .string(insurer), "kind": .string(p["kind"]?.string ?? "other"),
                 "name": .from(p["name"]?.string), "number": .from(number), "sum_assured": .from(p["sum_assured"]?.double),
@@ -266,7 +270,7 @@ public struct Importer {
         }
         for l in x["loans"]?.array ?? [] {
             guard let lender = l["lender"]?.string, let outstanding = l["outstanding"]?.double else { continue }
-            let number = l["number_ref"]?.string
+            let number = l["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             let asOf = l["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "lender": .string(lender), "kind": .string(l["kind"]?.string ?? "other"),
@@ -285,7 +289,7 @@ public struct Importer {
         }
         for p in x["ppf_accounts"]?.array ?? [] {
             guard let inst = p["institution"]?.string, let balance = p["balance"]?.double else { continue }
-            let number = p["number_ref"]?.string
+            let number = p["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             let asOf = p["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "institution": .string(inst), "number": .from(number), "balance": .number(balance),

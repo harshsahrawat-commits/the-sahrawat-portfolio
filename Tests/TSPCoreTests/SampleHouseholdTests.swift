@@ -2,7 +2,7 @@ import XCTest
 @testable import TSPCore
 
 /// The whole app, end to end, on the made-up household: every sample file goes through opening (locked PDFs and a
-/// scan included), cleaning, reading, checking and saving; three made-up mailboxes go through sender picking and
+/// scan included), reading, checking and saving; three made-up mailboxes go through sender picking and
 /// reading; then every screen's numbers are checked. Only the reading step is scripted, so nothing is sent to Claude.
 final class SampleHouseholdTests: XCTestCase {
     var paths: AppPaths!
