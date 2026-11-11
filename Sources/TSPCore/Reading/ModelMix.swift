@@ -27,6 +27,21 @@ public struct ModelChoice: Sendable, Equatable, Hashable, Codable {
     }
 }
 
+public extension ModelMix {
+    /// What a set of attempts cost, each at its own model's rates.
+    static func cost(_ attempts: [ReadResult.Attempt], chosen: ModelChoice) -> Double {
+        attempts.map { answering($0.model, chosen: chosen).cost($0.usage) }.reduce(0, +)
+    }
+    /// What a read cost: by attempt when known, otherwise at the answering model's rates.
+    static func cost(of r: ReadResult, chosen: ModelChoice) -> Double {
+        r.attempts.isEmpty ? (r.usage.map(answering(r.answeredBy, chosen: chosen).cost) ?? 0) : cost(r.attempts, chosen: chosen)
+    }
+    /// What a failed read spent, if anything.
+    static func cost(of error: Error, chosen: ModelChoice) -> Double {
+        (error as? PaidFailure).map { cost($0.attempts, chosen: chosen) } ?? 0
+    }
+}
+
 /// Tokens one answer used, from the Messages API's "usage".
 public struct TokenUsage: Sendable, Equatable, Codable {
     public var input = 0
@@ -57,15 +72,25 @@ public enum ModelMix {
                                           inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.20, serverFallback: true)
     /// Models a server-side fallback can answer with, so a read they answer is named and priced right.
     static let fallbacks = [
+        ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5", effort: "medium", inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.20, serverFallback: false),
         ModelChoice(id: "claude-sonnet-5", name: "Sonnet 5", effort: "medium", inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.20, serverFallback: false),
         ModelChoice(id: "claude-opus-5", name: "Opus 5", effort: "high", inputPerMillion: 5, outputPerMillion: 25, cacheReadPerMillion: 0.50, serverFallback: false),
         ModelChoice(id: "claude-opus-4-8", name: "Opus 4.8", effort: "high", inputPerMillion: 5, outputPerMillion: 25, cacheReadPerMillion: 0.50, serverFallback: false),
     ]
 
+    /// The same model: the exact id, or the id with a date after it ("claude-opus-5-20261001"). "claude-opus-5-5" is not
+    /// "claude-opus-5".
+    public static func sameModel(_ id: String, _ base: String) -> Bool {
+        guard id != base else { return true }
+        guard id.hasPrefix(base + "-") else { return false }
+        let rest = id.dropFirst(base.count + 1)
+        return rest.count >= 8 && rest.allSatisfy(\.isNumber)
+    }
+
     /// The model that actually answered: the chosen one, or a known fallback (by its API id).
     public static func answering(_ answeredBy: String?, chosen: ModelChoice) -> ModelChoice {
         guard let id = answeredBy else { return chosen }
-        return ([haiku, sonnet, fable] + fallbacks).first { id.hasPrefix($0.id) }
+        return ([haiku, sonnet, fable] + fallbacks).first { sameModel(id, $0.id) }
             ?? ModelChoice(id: id, name: id, effort: chosen.effort, inputPerMillion: chosen.inputPerMillion, outputPerMillion: chosen.outputPerMillion,
                            cacheReadPerMillion: chosen.cacheReadPerMillion, serverFallback: false)
     }
@@ -81,12 +106,15 @@ public enum ModelMix {
 
 /// What one read returned: the answer, the tokens it used, and which model actually answered.
 public struct ReadResult: Sendable {
+    /// One model's turn at a request: the first try, or a server-side fallback that took over.
+    public struct Attempt: Sendable { public var model: String?; public var usage: TokenUsage }
     public var value: JSONValue
     public var usage: TokenUsage?
     /// Set when someone other than the chosen model answered: the sample script, or a server-side fallback model.
     public var answeredBy: String?
-    public init(value: JSONValue, usage: TokenUsage? = nil, answeredBy: String? = nil) {
-        self.value = value; self.usage = usage; self.answeredBy = answeredBy
+    public var attempts: [Attempt]
+    public init(value: JSONValue, usage: TokenUsage? = nil, answeredBy: String? = nil, attempts: [Attempt] = []) {
+        self.value = value; self.usage = usage; self.answeredBy = answeredBy; self.attempts = attempts
     }
 }
 
@@ -120,9 +148,14 @@ public enum ReadingCheck {
             let ref = a["ref"]?.string
             let kind = a["kind"]?.string
             let rows = txns.filter { $0["account_ref"]?.string == ref || accounts.count == 1 }
-            if let opening = a["opening_balance"]?.double, let closing = a["closing_balance"]?.double, !rows.isEmpty {
-                let net = rows.reduce(0.0) { $0 + signed($1["amount"]?.double ?? 0, direction: $1["direction"]?.string, kind: kind) }
-                if abs(opening + net - closing) > 1 { out.append("\(ref ?? "account"): opening + money in − money out ≠ closing") }
+            if let opening = a["opening_balance"]?.double, let closing = a["closing_balance"]?.double {
+                if !rows.isEmpty {
+                    let net = rows.reduce(0.0) { $0 + signed($1["amount"]?.double ?? 0, direction: $1["direction"]?.string, kind: kind) }
+                    if abs(opening + net - closing) > 1 { out.append("\(ref ?? "account"): opening + money in − money out ≠ closing") }
+                } else if abs(opening - closing) > 1, ["bank", "card", "wallet"].contains((kind ?? "").lowercased()) {
+                    // The balance moved, so there were rows: a read that left them all out must not pass.
+                    out.append("\(ref ?? "account"): the balance changed but no rows were read")
+                }
             }
             var broken = 0
             for i in 1..<max(rows.count, 1) where i < rows.count {
@@ -164,9 +197,45 @@ public enum ReReadRule {
                         "fixed_deposits", "insurance_policies", "loans", "ppf_accounts"]
 
     /// The second read is kept only if it has no more problems and leaves out nothing the first read had: a read that
-    /// skipped the rows would otherwise "pass" the checks.
+    /// skipped the rows would otherwise "pass" the checks. One exception: it may leave out a few rows when those rows are
+    /// exactly what made the first read's totals wrong (an opening balance read as a payment, a row read twice).
     public static func keepSecond(first: JSONValue, second: JSONValue, email: Bool, doubts: Bool? = nil) -> Bool {
         guard reasons(second, email: email, doubts: doubts).count <= reasons(first, email: email, doubts: doubts).count else { return false }
-        return lists.allSatisfy { (second[$0]?.array?.count ?? 0) >= (first[$0]?.array?.count ?? 0) }
+        let shrunk = lists.filter { (second[$0]?.array?.count ?? 0) < (first[$0]?.array?.count ?? 0) }
+        if shrunk.isEmpty { return true }
+        return shrunk == ["transactions"] && droppedRowsWereTheMistake(first: first, second: second)
+    }
+
+    /// The rows the second read left out are few, and in every account they touch they add up to exactly how far the
+    /// first read's totals were off. The second read must also have fewer number problems and still have rows.
+    static func droppedRowsWereTheMistake(first: JSONValue, second: JSONValue) -> Bool {
+        guard ReadingCheck.numberProblems(second).count < ReadingCheck.numberProblems(first).count else { return false }
+        let before = first["transactions"]?.array ?? [], after = second["transactions"]?.array ?? []
+        guard !after.isEmpty else { return false }
+        func key(_ r: JSONValue) -> String {
+            let cents = Int(((r["amount"]?.double ?? 0) * 100).rounded())
+            return "\(r["account_ref"]?.string ?? "")|\(r["date"]?.string ?? "")|\(abs(cents))|\(r["direction"]?.string ?? "")"
+        }
+        var left = after.map(key)
+        var dropped: [JSONValue] = []
+        for r in before {
+            if let i = left.firstIndex(of: key(r)) { left.remove(at: i) } else { dropped.append(r) }
+        }
+        guard !dropped.isEmpty, dropped.count <= max(2, before.count / 10) else { return false }
+        let accounts = first["accounts"]?.array ?? []
+        var explained = 0
+        for a in accounts {
+            let ref = a["ref"]?.string, kind = a["kind"]?.string
+            let mine: (JSONValue) -> Bool = { $0["account_ref"]?.string == ref || accounts.count == 1 }
+            let gone = dropped.filter(mine)
+            guard !gone.isEmpty else { continue }
+            guard let opening = a["opening_balance"]?.double, let closing = a["closing_balance"]?.double else { return false }
+            let net = before.filter(mine).reduce(0.0) { $0 + ReadingCheck.signed($1["amount"]?.double ?? 0, direction: $1["direction"]?.string, kind: kind) }
+            let goneNet = gone.reduce(0.0) { $0 + ReadingCheck.signed($1["amount"]?.double ?? 0, direction: $1["direction"]?.string, kind: kind) }
+            guard abs((opening + net - closing) - goneNet) <= 1 else { return false }
+            explained += gone.count
+        }
+        // Every dropped row must belong to an account whose totals it explains.
+        return explained == dropped.count
     }
 }

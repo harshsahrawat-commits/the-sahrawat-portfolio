@@ -382,17 +382,19 @@ struct ModelTestCard: View {
     @State private var lines: [String] = []
     @State private var reportFile: URL?
     @State private var problem: String?
+    @State private var planned: [ModelCheck.Case]?
+    private var plannedReads: Int? { planned.map(ModelCheck.readCount) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Button(progress == nil ? "Test the models on made-up files" : "Reading \(progress!.0) of \(progress!.1)…") { asking = true }
+                Button(progress == nil ? "Test the models on made-up files" : progress!.1 == 0 ? "Getting the files ready…" : "Reading \(progress!.0) of \(progress!.1)…") { asking = true }
                     .buttonStyle(.smallPlain).disabled(progress != nil || app.engine.isSample || !app.engine.hasClaudeKey)
                 if let reportFile { Button("Open the full report") { NSWorkspace.shared.open(reportFile) }.buttonStyle(.smallPlain) }
             }
             if asking {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("About 26 reads of made-up statements and emails, costing about $3 on your Claude key. Only made-up files are sent.")
+                    Text("\(plannedReads.map { "About \($0) reads" } ?? "A few dozen reads") of made-up statements and emails, costing about $2 to $3 on your Claude key. Only made-up files are sent.")
                         .font(.small).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Button("Run the test") { asking = false; start() }.buttonStyle(.smallInk)
@@ -403,14 +405,20 @@ struct ModelTestCard: View {
             ForEach(lines, id: \.self) { Text($0).font(.small).fixedSize(horizontal: false, vertical: true) }
             if let problem { Text(problem).font(.small).padding(8).outlined(10, fill: .coral) }
         }
+        .task(id: asking) {
+            // Counted from the made-up files themselves, off the main thread (it builds the files to count them).
+            guard asking, planned == nil else { return }
+            planned = await Task.detached { try? ModelCheck.cases(quick: true) }.value
+        }
     }
 
     func start() {
-        problem = nil; lines = []; reportFile = nil; progress = (0, 26)
+        problem = nil; lines = []; reportFile = nil; progress = (0, plannedReads ?? 0)
+        let cases = planned
         Task {
             do {
                 // The engine's own keychain: the real one for the real app, an empty one in sample mode or a debug run.
-                let result = try await ModelCheck.runAll(reader: try ModelCheck.claudeReader(app.engine.secrets)) { n, total in
+                let result = try await ModelCheck.runAll(cases: cases, reader: try ModelCheck.claudeReader(app.engine.secrets)) { n, total in
                     await MainActor.run { progress = (n, total) }
                 }
                 let url = ModelCheck.reportURL(app.engine.paths)

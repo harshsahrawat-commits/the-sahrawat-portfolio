@@ -101,25 +101,60 @@ public enum ReadingSchema {
         ])
     }
 
+    /// The app's own words for each free-text kind (the same choices as the edit forms).
+    static let tidyWords: [String: [String]] = [
+        "insurance": ["life", "term", "health", "vehicle", "home", "other"],
+        "loan": ["home", "car", "personal", "education", "gold", "card", "other"],
+        "fd": ["cumulative", "monthly", "quarterly", "yearly"],
+        "frequency": ["yearly", "half_yearly", "quarterly", "monthly", "single"],
+    ]
+    /// What models write instead, checked in order (so "term life" is term, and "half yearly" is not yearly).
+    static let tidyHints: [String: [(String, [String])]] = [
+        "insurance": [("term", ["term"]), ("health", ["health", "medical", "mediclaim"]),
+                      ("vehicle", ["vehicle", "motor", "car", "bike", "two_wheeler"]), ("home", ["home", "house", "property"]),
+                      ("life", ["life", "endowment", "ulip", "money_back", "pension", "savings"])],
+        "loan": [("home", ["home", "housing", "mortgage"]), ("car", ["car", "auto", "vehicle"]), ("education", ["education", "student"]),
+                 ("gold", ["gold"]), ("card", ["card", "credit"]), ("personal", ["personal"])],
+        "fd": [("cumulative", ["cumulat", "reinvest", "maturity", "at_the_end", "end_of_term"]), ("monthly", ["month"]),
+               ("quarterly", ["quarter"]), ("yearly", ["year", "annual"])],
+        "frequency": [("half_yearly", ["half", "semi", "six_month", "6_month"]), ("single", ["single", "one_time", "once", "lump"]),
+                      ("monthly", ["month"]), ("quarterly", ["quarter"]), ("yearly", ["year", "annual"])],
+    ]
+    /// The app's word for what a model wrote, or nil when it can't tell.
+    static func tidy(_ raw: String, _ list: String) -> String? {
+        let t = raw.lowercased().trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+        if tidyWords[list]?.contains(t) == true { return t }
+        // Whole words, so "car" doesn't match "card" or "care"; a hint of 4 letters or more may start a word ("monthly").
+        let words = t.split(separator: "_").map(String.init)
+        func has(_ h: String) -> Bool {
+            h.contains("_") ? t.contains(h) : words.contains { $0 == h || (h.count >= 4 && $0.hasPrefix(h)) }
+        }
+        return tidyHints[list]?.first { _, hints in hints.contains(where: has) }?.0
+    }
+
     /// Turns the shared other_items list back into the app's own lists (fixed_deposits, insurance_policies, loans,
     /// ppf_accounts), and fills in what the app works out itself instead of asking for it (the format has no room):
     /// a fund's plan from its name, a holding's average cost (invested ÷ units) and a purchase's price (amount ÷ units).
-    /// Free-text kinds are tidied to the app's own words ("Cumulative" → "cumulative", "Half yearly" → "half_yearly").
+    /// Free-text kinds are tidied to the app's own words ("Term life" → "term", "On maturity" → "cumulative", "Half
+    /// yearly" → "half_yearly"). A word the app doesn't know is saved as "other" (or left empty) and listed as "not sure".
     public static func expandOtherItems(_ answer: JSONValue) -> JSONValue {
         guard var o = answer.object else { return answer }
         var lists: [String: [JSONValue]] = [:]
-        func word(_ v: JSONValue, payout: Bool = false) -> JSONValue {
-            guard var t = v.string?.lowercased().trimmingCharacters(in: .whitespaces), !t.isEmpty else { return v }
-            t = t.replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
-            if payout && (t.contains("cumulat") || t.contains("reinvest")) { t = "cumulative" }
-            return .string(t)
-        }
+        var unsure = o["unsure"]?.array ?? []
         for item in o["other_items"]?.array ?? [] {
+            let kind = item["kind"]?.string ?? ""
             func f(_ k: String) -> JSONValue {
                 let v = item[k] ?? .null
-                if k == "frequency" { return word(v) }
-                if k == "type" { return word(v, payout: item["kind"]?.string == "fd") }
-                return v
+                let list = k == "frequency" ? "frequency" : k == "type" ? kind : nil
+                guard let list, let raw = v.string?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
+                      let words = tidyWords[list] else { return v }
+                if let w = tidy(raw, list) { return .string(w) }
+                let label = ["fd": "fixed deposit", "insurance": "policy", "loan": "loan", "frequency": "policy"][list] ?? list
+                let what = k == "frequency" ? "how often the premium is paid" : list == "fd" ? "how interest is paid" : "the kind of \(label)"
+                unsure.append(["what": .string("\(item["institution"]?.string ?? "An item") \(label): \(what)"),
+                               "why": .string("it says \"\(raw)\", which isn't one of \(words.joined(separator: ", "))")])
+                return words.contains("other") ? "other" : .null
             }
             switch item["kind"]?.string {
             case "fd":
@@ -142,6 +177,7 @@ public enum ReadingSchema {
         }
         for (k, v) in lists { o[k] = .array((o[k]?.array ?? []) + v) }
         o.removeValue(forKey: "other_items")
+        if !unsure.isEmpty { o["unsure"] = .array(unsure) }
         if let holdings = o["holdings"]?.array {
             o["holdings"] = .array(holdings.map { h in
                 guard var x = h.object else { return h }

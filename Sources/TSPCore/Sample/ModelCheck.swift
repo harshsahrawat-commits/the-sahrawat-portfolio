@@ -33,12 +33,18 @@ public enum ModelCheck {
         public var usage: TokenUsage?
         public var seconds: Double = 0
         public var error: String?
+        /// Whether the app would hand a failed read to the stronger model (DocumentReader.worthAStrongerTry).
+        public var strongerMayTry = false
         public var answeredBy: String?
-        /// Priced at the rates of the model that actually answered (a server-side fallback may have).
-        public var cost: Double { usage.map(ModelMix.answering(answeredBy, chosen: model).cost) ?? 0 }
+        /// Priced at the rates of the model that actually answered (a server-side fallback may have). A failed read
+        /// that still used tokens (cut off, declined, not understood) counts too.
+        public var cost: Double = 0
     }
 
-    /// The quick set: one of each kind of statement and the money emails, about 26 reads (a few dollars).
+    /// How many reads a run makes: each statement on three models, each email on two.
+    public static func readCount(_ cases: [Case]) -> Int { cases.reduce(0) { $0 + ($1.email ? 2 : 3) } }
+
+    /// The quick set: one of each kind of statement and the money emails (readCount says how many reads).
     public static let quickStatements: Set<Int> = [1, 2, 3, 4, 6, 22]
 
     // MARK: Cases
@@ -127,10 +133,13 @@ public enum ModelCheck {
             run.answer = answer
             run.usage = r.usage
             run.answeredBy = r.answeredBy
+            run.cost = ModelMix.cost(of: r, chosen: m)
             run.problems = ReadingCheck.problems(answer)
             run.score = score(answer, ReadingSchema.expandOtherItems(DocumentReader.emptyToNull(c.expected)))
         } catch {
             run.error = error.localizedDescription
+            run.strongerMayTry = DocumentReader.worthAStrongerTry(error)
+            run.cost = ModelMix.cost(of: error, chosen: m)
         }
         run.seconds = Date().timeIntervalSince(started)
         return run
@@ -251,9 +260,9 @@ public enum ModelCheck {
     }
 
     /// Opens and cleans the made-up files, reads them with each model, and returns the reads and the report.
-    public static func runAll(full: Bool = false, reader: ReadingModel, schema: JSONValue = ReadingSchema.schema,
+    public static func runAll(full: Bool = false, cases built: [Case]? = nil, reader: ReadingModel, schema: JSONValue = ReadingSchema.schema,
                               progress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> (runs: [Run], report: String) {
-        let all = try cases(quick: !full)
+        let all = try built ?? cases(quick: !full)
         let runs = await run(all, reader: reader, schema: schema, progress: progress)
         return (runs, report(runs, cases: all))
     }
@@ -267,19 +276,19 @@ public enum ModelCheck {
             _ = try await reader.read(system: "Return an answer with every list empty and every text empty.", user: "A made-up test with nothing in it.",
                                       schema: schema, with: probe)
             return "accepted"
-        } catch ClaudeError.tooLong {
+        } catch let e where e.claudeError == .tooLong {
             return "accepted (answer cut short, which is fine for this check)"
         } catch {
             return "refused: \(error.localizedDescription)"
         }
     }
 
-    /// The real Claude reader for one test run: the key is read from the keychain once, before any reads start,
-    /// so macOS shows at most one box, and stays in memory only until the run ends.
+    /// The real Claude reader for one test run. Up front it only checks that the key is there, without reading it;
+    /// the first read takes the key from the keychain once for the whole run (so macOS shows at most one box), and it
+    /// stays in memory only until the run ends.
     public static func claudeReader(_ secrets: SecretStore = Keychain()) throws -> ReadingModel {
-        let once = OneKeyRead(secrets)
-        guard once.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false else { throw ClaudeError.noKey }
-        return ClaudeClient(secrets: once)
+        guard Engine.hasClaudeKey(secrets) else { throw ClaudeError.noKey }
+        return ClaudeClient(secrets: OneKeyRead(secrets))
     }
 
     // MARK: Report
@@ -297,8 +306,6 @@ public enum ModelCheck {
         public var accuracy: Double { fields == 0 ? 0 : Double(right) / Double(fields) }
     }
 
-    /// The mix: the first model's read, replaced by the second model's when the app's checks found a problem
-    /// (unless the second read has more problems). Its cost includes both reads.
     /// The mix, decided by ReReadRule exactly as the app decides it: the first model's read; the stronger model's read
     /// when the first failed outright, or when the rule asks for a second read and the second read may be kept.
     /// Its cost includes both reads. `doubts` overrides the rule for a comparison (nil = what the app does).
@@ -322,11 +329,13 @@ public enum ModelCheck {
                     s.rereads.append("\(name) (\(reasons[0]))")
                     if let second = b.answer, ReReadRule.keepSecond(first: answer, second: second, email: email, doubts: doubts) { pick = b }
                 }
-            } else {
-                // The first model failed outright: the app tries the stronger one.
+            } else if a.strongerMayTry {
+                // The first model's answer couldn't be used: the app tries the stronger one.
                 pick = b
                 if let b { s.cost += b.cost; s.seconds += b.seconds }
                 s.rereads.append("\(name) (\(first.name) failed)")
+            } else {
+                pick = nil   // no key, a network failure or a cancel: the app marks the file failed
             }
             s.files += 1
             if let sc = pick?.score { s.fields += sc.fields; s.right += sc.right; if sc.perfect { s.perfect += 1 } } else { s.failed += 1 }

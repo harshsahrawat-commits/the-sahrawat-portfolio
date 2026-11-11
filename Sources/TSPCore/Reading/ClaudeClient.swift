@@ -14,6 +14,19 @@ public extension ReadingModel {
     }
 }
 
+/// A read that failed after tokens were spent (an answer that couldn't be understood, a refusal, or one cut off at the
+/// length limit), with what was spent, so the cost still counts.
+public struct PaidFailure: Error, LocalizedError {
+    public let error: ClaudeError
+    public let attempts: [ReadResult.Attempt]
+    public var errorDescription: String? { error.errorDescription }
+}
+
+public extension Error {
+    /// The Claude error behind this error, whether it came plain or with its cost.
+    var claudeError: ClaudeError? { (self as? ClaudeError) ?? (self as? PaidFailure)?.error }
+}
+
 public enum ClaudeError: Error, LocalizedError, Equatable {
     case noKey
     case badKey
@@ -80,12 +93,23 @@ public struct ClaudeClient: ReadingModel {
             attempt += 1
             do {
                 let answer = try await stream(body: .object(body), key: key, fallbackBeta: choice.serverFallback)
-                guard let value = JSONValue.parse(answer.text) else { throw ClaudeError.badOutput }
-                let other = answer.model.flatMap { $0.hasPrefix(choice.id) ? nil : $0 }
-                return ReadResult(value: value, usage: answer.usage, answeredBy: other)
+                // Who answered: a mid-stream fallback block names the model that took over; otherwise message_start.
+                let served = answer.fallbackTo ?? answer.model
+                let attempts: [ReadResult.Attempt] = answer.iterations.isEmpty
+                    ? [.init(model: served ?? choice.id, usage: answer.usage)]
+                    : answer.iterations.enumerated().map { i, it in .init(model: it.model ?? (i == 0 ? choice.id : served ?? choice.id), usage: it.usage) }
+                switch answer.stopReason {
+                case "refusal": throw PaidFailure(error: .refused, attempts: attempts)
+                case "max_tokens": throw PaidFailure(error: .tooLong, attempts: attempts)
+                default: break
+                }
+                guard let value = JSONValue.parse(answer.text) else { throw PaidFailure(error: .badOutput, attempts: attempts) }
+                let other = served.flatMap { ModelMix.sameModel($0, choice.id) ? nil : $0 }
+                let total = attempts.map(\.usage).reduce(TokenUsage(), +)
+                return ReadResult(value: value, usage: total, answeredBy: other, attempts: attempts)
             } catch ClaudeError.busy(_, _, let wait) where attempt < 4 {
                 // Wait as long as the server asked (Retry-After), or back off: 8, 16, 32 seconds.
-                let seconds = min(wait ?? pow(2.0, Double(attempt)) * 4, 120)
+                let seconds = max(0, min(wait ?? pow(2.0, Double(attempt)) * 4, 120))
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             } catch let error as URLError where Self.retryable.contains(error.code) && attempt < 4 {
                 try await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 2_000_000_000))
@@ -122,17 +146,25 @@ public struct ClaudeClient: ReadingModel {
 
         var collector = StreamCollector()
         for try await line in bytes.lines { try collector.take(line) }
-        return try collector.finish()
+        return collector.answer
     }
 }
 
 /// Gathers the answer text, the tokens used and the answering model from the Messages API's server-sent events.
 struct StreamCollector {
-    struct Answer { var text: String; var usage: TokenUsage; var model: String? }
+    struct Iteration { var model: String?; var usage: TokenUsage }
+    struct Answer {
+        var text: String; var usage: TokenUsage; var model: String?
+        var stopReason: String? = nil; var fallbackTo: String? = nil; var iterations: [Iteration] = []
+    }
     var text = ""
     var stopReason: String?
     var usage = TokenUsage()
     var model: String?
+    var fallbackTo: String?
+    var iterations: [Iteration] = []
+
+    var answer: Answer { Answer(text: text, usage: usage, model: model, stopReason: stopReason, fallbackTo: fallbackTo, iterations: iterations) }
 
     mutating func take(_ line: String) throws {
         guard line.hasPrefix("data:") else { return }
@@ -143,12 +175,24 @@ struct StreamCollector {
         // stream, so the text keeps accumulating across the "fallback" block.
         case "content_block_delta":
             if event["delta"]?["type"]?.string == "text_delta", let t = event["delta"]?["text"]?.string { text += t }
+        case "content_block_start":
+            // A server-side fallback marks the switch with a "fallback" block naming the model that took over.
+            if event["content_block"]?["type"]?.string == "fallback", let to = event["content_block"]?["to"]?["model"]?.string { fallbackTo = to }
         case "message_start":
             model = event["message"]?["model"]?.string
             if let u = event["message"]?["usage"] { take(usage: u) }
         case "message_delta":
             if let r = event["delta"]?["stop_reason"]?.string { stopReason = r }
-            if let u = event["usage"] { take(usage: u) }
+            if let u = event["usage"] {
+                take(usage: u)
+                // Each attempt (the declined one and the fallback) is billed at its own model's rates.
+                if let its = u["iterations"]?.array, !its.isEmpty {
+                    iterations = its.map { it in
+                        var x = StreamCollector(); x.take(usage: it)
+                        return Iteration(model: it["model"]?.string, usage: x.usage)
+                    }
+                }
+            }
         case "error":
             let msg = event["error"]?["message"]?.string ?? "stream error"
             let kind = event["error"]?["type"]?.string ?? ""
@@ -166,11 +210,4 @@ struct StreamCollector {
         if let v = u["cache_creation_input_tokens"]?.double { usage.cacheWrite = Int(v) }
     }
 
-    func finish() throws -> Answer {
-        switch stopReason {
-        case "refusal": throw ClaudeError.refused
-        case "max_tokens": throw ClaudeError.tooLong
-        default: return Answer(text: text, usage: usage, model: model)
-        }
-    }
 }

@@ -76,10 +76,12 @@ public struct Importer {
         var accountPeople: [Int: Int?] = [:]
         var accountTotals: [Int: (opening: Double?, closing: Double?)] = [:]
         var accountKinds: [Int: String] = [:]
+        // Loans and PPF are saved from their own items below; their rows (EMIs, deposits) are not bank spending.
+        var notBankRefs: Set<String> = []
         for a in x["accounts"]?.array ?? [] {
             let ref = a["ref"]?.string ?? ""
             let kind = a["kind"]?.string ?? "other"
-            guard !["loan", "ppf"].contains(kind) else { continue }
+            guard !["loan", "ppf"].contains(kind) else { if !Self.norm(ref).isEmpty { notBankRefs.insert(Self.norm(ref)) }; continue }
             let institution = a["institution"]?.string ?? summary.institution ?? "Unknown"
             let owner = person(for: a["holder"]?.string) ?? holderPerson
             let id = try await findOrCreateAccount(ref: ref, kind: kind, institution: institution, name: a["name"]?.string,
@@ -113,6 +115,8 @@ public struct Importer {
         // Bank transactions
         var byAccount: [Int: [(id: Int?, amount: Double, direction: String, balance: Double?)]] = [:]
         for t in x["transactions"]?.array ?? [] {
+            let tref = Self.norm(t["account_ref"]?.string)
+            if notBankRefs.contains(tref) || (tref.isEmpty && accountIds.isEmpty && x["accounts"]?.array?.isEmpty == false) { continue }
             guard let accountId = try await account(for: t["account_ref"]?.string, fallbackKind: "bank"),
                   let date = t["date"]?.string.flatMap(Dates.normalize),
                   let amount = t["amount"]?.double.map(abs), amount > 0 else { continue }
@@ -222,9 +226,10 @@ public struct Importer {
         // Fixed deposits, policies, loans, PPF
         for f in x["fixed_deposits"]?.array ?? [] {
             // An item whose amount couldn't be read is still saved, at 0, and marked "not sure" rather than left out.
+            // A later statement whose amount can't be read never wipes the amount already saved.
             guard let bank = f["bank"]?.string else { try await review("A fixed deposit without a bank name was left out."); reviews += 1; continue }
-            let principal = f["principal"]?.double ?? 0
-            if f["principal"]?.double == nil { try await review("\(bank) fixed deposit: the amount couldn't be read."); reviews += 1 }
+            let read = f["principal"]?.double
+            let principal = read ?? 0
             let number = f["number_ref"]?.string
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "bank": .string(bank), "number": .from(number), "principal": .number(principal),
@@ -233,9 +238,17 @@ public struct Importer {
                 "maturity_amount": .from(f["maturity_amount"]?.double), "payout": .from(f["payout"]?.string), "source_doc_id": .from(documentId),
             ]
             let existing = try await tx.scalarInt("""
-            select id from fixed_deposits where lower(bank) = lower($1) and (($2::text is not null and number = $2) or (principal = $3 and start_date is not distinct from $4::date)) limit 1
-            """, [.text(bank), .opt(number), .double(principal), .opt(values["start_date"]?.string)])
-            if let existing { try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull }) } else { try await tx.insert("fixed_deposits", values) }
+            select id from fixed_deposits where lower(bank) = lower($1) and (($2::text is not null and number = $2)
+              or ($2::text is null and $5 and principal = $3 and start_date is not distinct from $4::date)
+              or ($2::text is null and not $5 and (($4::date is not null and start_date = $4::date)
+                                                   or ($4::date is null and number is null and start_date is null and principal = 0)))) limit 1
+            """, [.text(bank), .opt(number), .double(principal), .opt(values["start_date"]?.string), .bool(read != nil)])
+            let id: Int
+            if let existing {
+                try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull && (read != nil || $0.key != "principal") })
+                id = existing
+            } else { id = try await tx.insert("fixed_deposits", values) }
+            if read == nil { try await review("\(bank) fixed deposit: the amount couldn't be read.", table: "fixed_deposits", id: id); reviews += 1 }
             summary.others += 1
         }
         for p in x["insurance_policies"]?.array ?? [] {
@@ -256,8 +269,8 @@ public struct Importer {
         }
         for l in x["loans"]?.array ?? [] {
             guard let lender = l["lender"]?.string else { try await review("A loan without a lender's name was left out."); reviews += 1; continue }
-            let outstanding = l["outstanding"]?.double ?? 0
-            if l["outstanding"]?.double == nil { try await review("\(lender) loan: the amount still owed couldn't be read."); reviews += 1 }
+            let read = l["outstanding"]?.double
+            let outstanding = read ?? 0
             let number = l["number_ref"]?.string
             let asOf = l["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [
@@ -267,18 +280,25 @@ public struct Importer {
                 "start_date": .from(l["start_date"]?.string.flatMap(Dates.normalize)), "end_date": .from(l["end_date"]?.string.flatMap(Dates.normalize)),
                 "source_doc_id": .from(documentId),
             ]
+            var id: Int?
             if let existing = try await tx.row(Loan.self, "select * from loans where lower(lender) = lower($1) and number is not distinct from $2 limit 1",
                                                [.text(lender), .opt(number)]) {
-                if (existing.asOf ?? "") <= asOf { try await tx.update("loans", id: existing.id, values.filter { !$0.value.isNull }) }
+                // Without a readable amount, the date stays too: the saved amount is still "as of" its own date.
+                // An older statement changes nothing, so it has nothing to flag either.
+                if (existing.asOf ?? "") <= asOf {
+                    try await tx.update("loans", id: existing.id, values.filter { !$0.value.isNull && (read != nil || !["outstanding", "as_of"].contains($0.key)) })
+                    id = existing.id
+                }
             } else {
-                try await tx.insert("loans", values)
+                id = try await tx.insert("loans", values)
             }
+            if read == nil, let id { try await review("\(lender) loan: the amount still owed couldn't be read.", table: "loans", id: id); reviews += 1 }
             summary.others += 1
         }
         for p in x["ppf_accounts"]?.array ?? [] {
             guard let inst = p["institution"]?.string else { try await review("A PPF account without a bank name was left out."); reviews += 1; continue }
-            let balance = p["balance"]?.double ?? 0
-            if p["balance"]?.double == nil { try await review("\(inst) PPF: the balance couldn't be read."); reviews += 1 }
+            let read = p["balance"]?.double
+            let balance = read ?? 0
             let number = p["number_ref"]?.string
             let asOf = p["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [
@@ -287,12 +307,17 @@ public struct Importer {
                 "maturity_date": .from(p["maturity_date"]?.string.flatMap(Dates.normalize)),
                 "deposited_this_year": .from(p["deposited_this_year"]?.double), "source_doc_id": .from(documentId),
             ]
+            var id: Int?
             if let existing = try await tx.row(PPFAccount.self, "select * from ppf_accounts where lower(institution) = lower($1) and number is not distinct from $2 limit 1",
                                                [.text(inst), .opt(number)]) {
-                if (existing.asOf ?? "") <= asOf { try await tx.update("ppf_accounts", id: existing.id, values.filter { !$0.value.isNull }) }
+                if (existing.asOf ?? "") <= asOf {
+                    try await tx.update("ppf_accounts", id: existing.id, values.filter { !$0.value.isNull && (read != nil || !["balance", "as_of"].contains($0.key)) })
+                    id = existing.id
+                }
             } else {
-                try await tx.insert("ppf_accounts", values)
+                id = try await tx.insert("ppf_accounts", values)
             }
+            if read == nil, let id { try await review("\(inst) PPF: the balance couldn't be read.", table: "ppf_accounts", id: id); reviews += 1 }
             summary.others += 1
         }
 

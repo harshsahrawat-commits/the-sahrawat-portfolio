@@ -104,7 +104,7 @@ final class ModelMixTests: XCTestCase {
             #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"doc_type\":\"other\"}"}}"#,
             #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":340}}"#,
         ] { try c.take(line) }
-        let a = try c.finish()
+        let a = c.answer
         XCTAssertEqual(a.usage, TokenUsage(input: 1200, output: 340))
         XCTAssertEqual(a.model, "claude-sonnet-5-5")
     }

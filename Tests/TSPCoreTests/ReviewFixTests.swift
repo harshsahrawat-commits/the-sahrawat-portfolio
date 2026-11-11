@@ -163,11 +163,12 @@ final class ReviewFixTests: XCTestCase {
             #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
         ]
         for e in events { try c.take(e) }
-        XCTAssertEqual(JSONValue.parse(try c.finish().text)?["doc_type"]?.string, "bank_statement")
+        XCTAssertEqual(JSONValue.parse(c.answer.text)?["doc_type"]?.string, "bank_statement")
 
         var refused = StreamCollector()
         try refused.take(#"data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}"#)
-        XCTAssertThrowsError(try refused.finish())
+        XCTAssertEqual(refused.answer.stopReason, "refusal", "the client turns this into a paid failure")
+        XCTAssertEqual(c.answer.fallbackTo, "claude-opus-4-8", "a mid-stream fallback names the model that took over")
     }
 
     // MARK: Dollar rate
