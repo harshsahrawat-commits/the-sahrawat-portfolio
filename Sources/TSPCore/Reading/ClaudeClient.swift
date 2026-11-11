@@ -4,6 +4,14 @@ import Foundation
 /// tests use a made-up stand-in.
 public protocol ReadingModel: Sendable {
     func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue
+    /// Reads with a chosen model (see ModelMix) and reports the tokens used. Stand-ins answer the same either way.
+    func read(system: String, user: String, schema: JSONValue, with choice: ModelChoice) async throws -> ReadResult
+}
+
+public extension ReadingModel {
+    func read(system: String, user: String, schema: JSONValue, with choice: ModelChoice) async throws -> ReadResult {
+        ReadResult(value: try await extract(system: system, user: user, schema: schema))
+    }
 }
 
 public enum ClaudeError: Error, LocalizedError, Equatable {
@@ -28,7 +36,6 @@ public enum ClaudeError: Error, LocalizedError, Equatable {
 /// Calls the Claude Messages API over HTTPS. The key is read from the keychain for each call and
 /// is never stored, logged or shown.
 public struct ClaudeClient: ReadingModel {
-    public static let model = "claude-fable-5-2"
     static let endpoint = URL(string: "https://api.anthropic.com/v1/messages")!
     static let apiVersion = "2026-10-21"
     static let fallbackBeta = "server-side-fallback-2026-07-01"
@@ -47,25 +54,32 @@ public struct ClaudeClient: ReadingModel {
 
     public var hasKey: Bool { secrets.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false }
 
+    /// The first-read model for statements, for callers that don't choose.
     public func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue {
+        try await read(system: system, user: user, schema: schema, with: ModelMix.statementFirst).value
+    }
+
+    public func read(system: String, user: String, schema: JSONValue, with choice: ModelChoice) async throws -> ReadResult {
         guard let key = secrets.read(service: SecretService.claudeKey, account: nil)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !key.isEmpty else { throw ClaudeError.noKey }
-        let body: JSONValue = [
-            "model": .string(Self.model),
+        var body: [String: JSONValue] = [
+            "model": .string(choice.id),
             "max_tokens": 64000,
             "stream": true,
-            "fallbacks": "default",
             "system": .string(system),
-            "output_config": ["effort": "high", "format": ["type": "json_schema", "schema": schema]],
+            "output_config": ["effort": .string(choice.effort), "format": ["type": "json_schema", "schema": schema]],
             "messages": [["role": "user", "content": .string(user)]],
         ]
+        // A declined read is retried on the model Anthropic recommends. Haiku 5.5 has no such fallback.
+        if choice.serverFallback { body["fallbacks"] = "default" }
         var attempt = 0
         while true {
             attempt += 1
             do {
-                let text = try await stream(body: body, key: key)
-                guard let value = JSONValue.parse(text) else { throw ClaudeError.badOutput }
-                return value
+                let answer = try await stream(body: .object(body), key: key, fallbackBeta: choice.serverFallback)
+                guard let value = JSONValue.parse(answer.text) else { throw ClaudeError.badOutput }
+                let other = answer.model.flatMap { $0.hasPrefix(choice.id) ? nil : $0 }
+                return ReadResult(value: value, usage: answer.usage, answeredBy: other)
             } catch ClaudeError.http(let code, let msg) where (code == 429 || code >= 500) && attempt < 4 {
                 _ = msg
                 try await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 4_000_000_000))
@@ -73,13 +87,13 @@ public struct ClaudeClient: ReadingModel {
         }
     }
 
-    private func stream(body: JSONValue, key: String) async throws -> String {
+    private func stream(body: JSONValue, key: String, fallbackBeta: Bool) async throws -> StreamCollector.Answer {
         var req = URLRequest(url: Self.endpoint)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(key, forHTTPHeaderField: "x-api-key")
         req.setValue(Self.apiVersion, forHTTPHeaderField: "anthropic-version")
-        req.setValue(Self.fallbackBeta, forHTTPHeaderField: "anthropic-beta")
+        if fallbackBeta { req.setValue(Self.fallbackBeta, forHTTPHeaderField: "anthropic-beta") }
         req.httpBody = Data(body.encodedString().utf8)
 
         let (bytes, response) = try await session.bytes(for: req)
@@ -98,10 +112,13 @@ public struct ClaudeClient: ReadingModel {
     }
 }
 
-/// Gathers the answer text from the Messages API's server-sent events.
+/// Gathers the answer text, the tokens used and the answering model from the Messages API's server-sent events.
 struct StreamCollector {
+    struct Answer { var text: String; var usage: TokenUsage; var model: String? }
     var text = ""
     var stopReason: String?
+    var usage = TokenUsage()
+    var model: String?
 
     mutating func take(_ line: String) throws {
         guard line.hasPrefix("data:") else { return }
@@ -112,8 +129,12 @@ struct StreamCollector {
         // stream, so the text keeps accumulating across the "fallback" block.
         case "content_block_delta":
             if event["delta"]?["type"]?.string == "text_delta", let t = event["delta"]?["text"]?.string { text += t }
+        case "message_start":
+            model = event["message"]?["model"]?.string
+            if let u = event["message"]?["usage"] { take(usage: u) }
         case "message_delta":
             if let r = event["delta"]?["stop_reason"]?.string { stopReason = r }
+            if let u = event["usage"] { take(usage: u) }
         case "error":
             let msg = event["error"]?["message"]?.string ?? "stream error"
             let kind = event["error"]?["type"]?.string ?? ""
@@ -123,11 +144,19 @@ struct StreamCollector {
         }
     }
 
-    func finish() throws -> String {
+    /// Counts in "usage" are running totals for the message, so the latest value wins.
+    mutating func take(usage u: JSONValue) {
+        if let v = u["input_tokens"]?.double { usage.input = Int(v) }
+        if let v = u["output_tokens"]?.double { usage.output = Int(v) }
+        if let v = u["cache_read_input_tokens"]?.double { usage.cacheRead = Int(v) }
+        if let v = u["cache_creation_input_tokens"]?.double { usage.cacheWrite = Int(v) }
+    }
+
+    func finish() throws -> Answer {
         switch stopReason {
         case "refusal": throw ClaudeError.refused
         case "max_tokens": throw ClaudeError.tooLong
-        default: return text
+        default: return Answer(text: text, usage: usage, model: model)
         }
     }
 }

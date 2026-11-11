@@ -251,6 +251,8 @@ public struct DocumentRow: Codable, Identifiable, Hashable, Sendable {
     public var batchId: Int?
     public var addedAt: String
     public var readAt: String?
+    public var readBy: String?
+    public var readCost: Double?
 }
 
 public struct ReviewItem: Codable, Identifiable, Hashable, Sendable {

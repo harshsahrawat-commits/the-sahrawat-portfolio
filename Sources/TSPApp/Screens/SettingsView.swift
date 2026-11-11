@@ -173,8 +173,9 @@ struct SettingsView: View {
                 Text("security add-generic-password -a \"$USER\" -s \"finance-platform-claude-key\" -w")
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(8).outlined(8)
             }
-            Text("Files are read by Claude Fable 5.2 after PAN, account, folio and card numbers, phone numbers, emails and addresses are removed on this Mac.")
+            Text("PAN, account, folio and card numbers, phone numbers, emails and addresses are removed on this Mac first. Statements are read by \(ModelMix.statementFirst.name), and again by \(ModelMix.statementRecheck.name) when the app's checks find a problem. Emails are read by \(ModelMix.emailFirst.name), then \(ModelMix.emailRecheck.name) when unsure.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+            ModelTestCard()
         }
     }
 
@@ -369,6 +370,62 @@ struct PeopleSheet: View {
                 await app.afterChange("Saved")
                 dismiss()
             } catch { message = error.localizedDescription }
+        }
+    }
+}
+
+/// Runs the model test on made-up files and shows the result in plain words.
+struct ModelTestCard: View {
+    @EnvironmentObject var app: AppState
+    @State private var asking = false
+    @State private var progress: (Int, Int)?
+    @State private var lines: [String] = []
+    @State private var reportFile: URL?
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button(progress == nil ? "Test the models on made-up files" : "Reading \(progress!.0) of \(progress!.1)…") { asking = true }
+                    .buttonStyle(.smallPlain).disabled(progress != nil || !app.engine.hasClaudeKey)
+                if let reportFile { Button("Open the full report") { NSWorkspace.shared.open(reportFile) }.buttonStyle(.smallPlain) }
+            }
+            if asking {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("About 26 reads of made-up statements and emails, costing about $3 on your Claude key. Only made-up files are sent.")
+                        .font(.small).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Run the test") { asking = false; start() }.buttonStyle(.smallInk)
+                        Button("Not now") { asking = false }.buttonStyle(.smallPlain)
+                    }
+                }.card(dashed: true)
+            }
+            ForEach(lines, id: \.self) { Text($0).font(.small).fixedSize(horizontal: false, vertical: true) }
+            if let problem { Text(problem).font(.small).padding(8).outlined(10, fill: .coral) }
+        }
+    }
+
+    func start() {
+        problem = nil; lines = []; reportFile = nil; progress = (0, 26)
+        Task {
+            do {
+                let result = try await ModelCheck.runAll(reader: ClaudeClient(secrets: Keychain())) { n, total in
+                    await MainActor.run { progress = (n, total) }
+                }
+                let url = ModelCheck.reportURL()
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try result.report.write(to: url, atomically: true, encoding: .utf8)
+                reportFile = url
+                lines = [false, true].map { email in
+                    let m = ModelCheck.mix(result.runs, email: email)
+                    return String(format: "%@: %.0f%% of answers right, %d of %d fully right, about $%.3f each, %d read again.",
+                                  email ? "Emails" : "Statements", m.accuracy * 100, m.perfect, m.files, m.files == 0 ? 0 : m.cost / Double(m.files),
+                                  m.rereads.count)
+                }
+            } catch {
+                problem = error.localizedDescription
+            }
+            progress = nil
         }
     }
 }

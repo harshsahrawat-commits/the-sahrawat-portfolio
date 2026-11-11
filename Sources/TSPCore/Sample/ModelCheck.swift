@@ -1,0 +1,323 @@
+import Foundation
+
+/// A repeatable test of the model mix on the made-up household's files, whose right answers are known.
+///
+/// Each file is opened and cleaned exactly as the app does for real files, then read by each model. Every answer is
+/// scored field by field against the right answer (transactions, amounts, dates, balances, units, deposit and policy
+/// details), checked with the app's own checks (which decide a re-read), and costed from the tokens used.
+/// The mix's result is worked out from the single-model reads, so it costs no extra calls.
+public enum ModelCheck {
+    public struct Case: Sendable {
+        public var name: String
+        public var email: Bool
+        public var text: String        // cleaned text, as sent to Claude
+        public var guess: Classifier.Guess
+        public var expected: JSONValue
+    }
+
+    public struct Score: Sendable {
+        public var fields = 0
+        public var right = 0
+        public var misses: [String] = []
+        public var fraction: Double { fields == 0 ? 1 : Double(right) / Double(fields) }
+        public var perfect: Bool { right == fields }
+    }
+
+    public struct Run: Sendable {
+        public var caseName: String
+        public var email: Bool
+        public var model: ModelChoice
+        public var answer: JSONValue?
+        public var score: Score?
+        public var problems: [String] = []   // the app's own checks; any problem means the mix re-reads
+        public var usage: TokenUsage?
+        public var seconds: Double = 0
+        public var error: String?
+        public var cost: Double { usage.map(model.cost) ?? 0 }
+    }
+
+    /// The quick set: one of each kind of statement and the money emails, about 26 reads (a few dollars).
+    public static let quickStatements: Set<Int> = [1, 2, 3, 4, 6, 22]
+
+    // MARK: Cases
+
+    /// The made-up files and emails, opened and cleaned the way the app does it.
+    public static func cases(quick: Bool = true, today: Date = Date()) throws -> [Case] {
+        let book = try SampleBook(today: today)
+        let family = SampleHousehold.members.enumerated().map { Redactor.FamilyMember(personId: $0.offset + 1, name: $0.element.name) }
+        let passwords = SampleHousehold.savedPasswords + [("Canara · Mother", SampleHousehold.lockedFilePassword)]
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tsp-check-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func statement(_ name: String, _ data: Data, _ number: Int) throws -> Case? {
+            guard let expected = book.answers[number] else { return nil }
+            let url = dir.appendingPathComponent(name)
+            try data.write(to: url)
+            let text = try TextExtractor.extract(url, passwords: passwords).text
+            return Case(name: name, email: false, text: Redactor(family: family).redact(text).text,
+                        guess: Classifier.guess(text: text, fileName: name), expected: expected)
+        }
+
+        var out: [Case] = []
+        for u in book.uploads where !quick || quickStatements.contains(u.number) {
+            if let c = try statement(u.fileName, u.data, u.number) { out.append(c) }
+        }
+        for e in book.emails {
+            let mail = MIME.parse(e.data)
+            // Attachments are read like uploaded statements.
+            for a in mail.attachments where a.fileName.lowercased().hasSuffix(".pdf") {
+                let url = dir.appendingPathComponent(a.fileName)
+                try a.data.write(to: url)
+                let text = (try? TextExtractor.extract(url, passwords: passwords).text) ?? ""
+                guard let n = SampleReader.marker(in: text), !quick || quickStatements.contains(n),
+                      let c = try statement(a.fileName, a.data, n) else { continue }
+                out.append(c)
+            }
+            // Email text the app reads as an email (the same text MailService builds). Covering notes are left out.
+            guard mail.attachments.isEmpty, let n = SampleReader.marker(in: mail.text), let expected = book.answers[n] else { continue }
+            let content = "From: \(mail.from)\nSubject: \(mail.subject)\nDate: \(mail.date.map { Dates.iso($0) } ?? "")\n\n\(mail.text)"
+            out.append(Case(name: "Email: \(mail.subject)", email: true, text: Redactor(family: family).redact(content).text,
+                            guess: Classifier.guess(text: content, fileName: "email.txt"), expected: expected))
+        }
+        return out
+    }
+
+    // MARK: Reading
+
+    /// Reads every case with each model that matters for it: statements with Haiku, Sonnet and Fable; emails with
+    /// Haiku and Sonnet. Four reads at a time.
+    public static func run(_ cases: [Case], reader: ReadingModel, progress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) async -> [Run] {
+        let jobs: [(Case, ModelChoice)] = cases.flatMap { c in
+            (c.email ? [ModelMix.emailFirst, ModelMix.emailRecheck] : [ModelMix.haiku, ModelMix.statementFirst, ModelMix.statementRecheck])
+                .map { (c, $0) }
+        }
+        let total = jobs.count
+        var runs: [Run] = []
+        await withTaskGroup(of: Run.self) { group in
+            var next = 0
+            func add() {
+                guard next < jobs.count else { return }
+                let (c, m) = jobs[next]
+                next += 1
+                group.addTask { await read(c, with: m, reader: reader) }
+            }
+            for _ in 0..<min(4, jobs.count) { add() }
+            while let r = await group.next() {
+                runs.append(r)
+                await progress(runs.count, total)
+                add()
+            }
+        }
+        return runs
+    }
+
+    static func read(_ c: Case, with m: ModelChoice, reader: ReadingModel) async -> Run {
+        var run = Run(caseName: c.name, email: c.email, model: m)
+        let started = Date()
+        do {
+            let r = try await reader.read(system: ReadingSchema.system,
+                                          user: ReadingSchema.userMessage(text: c.text, guess: c.guess, source: c.email ? "an email" : "an uploaded file"),
+                                          schema: ReadingSchema.schema, with: m)
+            let answer = DocumentReader.emptyToNull(r.value)
+            run.answer = answer
+            run.usage = r.usage
+            run.problems = ReadingCheck.problems(answer)
+            run.score = score(answer, DocumentReader.emptyToNull(c.expected))
+        } catch {
+            run.error = error.localizedDescription
+        }
+        run.seconds = Date().timeIntervalSince(started)
+        return run
+    }
+
+    // MARK: Scoring
+
+    /// Field-by-field comparison with the right answer. Account references are not scored: the app matches them
+    /// by number, and Claude sees placeholders for them.
+    public static func score(_ got: JSONValue, _ want: JSONValue) -> Score {
+        var s = Score()
+        func check(_ ok: Bool, _ miss: @autoclosure () -> String) { s.fields += 1; if ok { s.right += 1 } else { s.misses.append(miss()) } }
+        func num(_ v: JSONValue?) -> Double? { v?.double }
+        func same(_ a: JSONValue?, _ b: JSONValue?, _ tol: Double = 0.01) -> Bool {
+            switch (num(a), num(b)) {
+            case (nil, nil): return true
+            case let (x?, y?): return abs(x - y) <= tol
+            default: return false
+            }
+        }
+        func day(_ v: JSONValue?) -> String? { v?.string.flatMap(Dates.normalize) }
+
+        check(got["doc_type"]?.string == want["doc_type"]?.string, "type: \(got["doc_type"]?.string ?? "none") instead of \(want["doc_type"]?.string ?? "")")
+
+        let gotAccounts = got["accounts"]?.array ?? []
+        for a in want["accounts"]?.array ?? [] where a["opening_balance"]?.double != nil || a["closing_balance"]?.double != nil {
+            let g = gotAccounts.first { same($0["closing_balance"], a["closing_balance"]) } ?? gotAccounts.first
+            check(same(g?["opening_balance"], a["opening_balance"]), "opening balance")
+            check(same(g?["closing_balance"], a["closing_balance"]), "closing balance")
+        }
+
+        // Transactions: each right one found once (same date, direction and amount); extra ones count as wrong.
+        var pool = got["transactions"]?.array ?? []
+        var missing = 0
+        for t in want["transactions"]?.array ?? [] {
+            if let i = pool.firstIndex(where: { day($0["date"]) == day(t["date"]) && $0["direction"]?.string == t["direction"]?.string && same($0["amount"], t["amount"]) }) {
+                pool.remove(at: i)
+                s.fields += 1; s.right += 1
+            } else {
+                s.fields += 1; missing += 1
+            }
+        }
+        if missing > 0 { s.misses.append("\(missing) transaction\(missing == 1 ? "" : "s") missing or wrong") }
+        if !pool.isEmpty { s.fields += pool.count; s.misses.append("\(pool.count) extra transaction\(pool.count == 1 ? "" : "s")") }
+
+        let gotHoldings = got["holdings"]?.array ?? []
+        func key(_ h: JSONValue) -> String {
+            (h["isin"]?.string ?? h["symbol"]?.string ?? h["name"]?.string ?? "").uppercased()
+        }
+        for h in want["holdings"]?.array ?? [] {
+            let g = gotHoldings.first { key($0) == key(h) }
+            check(same(g?["units"], h["units"], 0.001), "\(h["name"]?.string ?? "holding"): units")
+            if h["value"]?.double != nil { check(same(g?["value"], h["value"], 0.5), "\(h["name"]?.string ?? "holding"): value") }
+        }
+        if gotHoldings.count > (want["holdings"]?.array?.count ?? 0) { check(false, "\(gotHoldings.count - (want["holdings"]?.array?.count ?? 0)) extra holdings") }
+
+        let gotInv = got["investment_transactions"]?.array ?? []
+        for t in want["investment_transactions"]?.array ?? [] {
+            let ok = gotInv.contains { day($0["date"]) == day(t["date"]) && $0["type"]?.string == t["type"]?.string
+                && same($0["units"], t["units"], 0.001) && (t["amount"]?.double == nil || same($0["amount"], t["amount"])) }
+            check(ok, "\(t["name"]?.string ?? "purchase") on \(t["date"]?.string ?? "")")
+        }
+
+        func firstOf(_ list: String) -> JSONValue? { got[list]?.array?.first }
+        for f in want["fixed_deposits"]?.array ?? [] {
+            let g = firstOf("fixed_deposits")
+            check(same(g?["principal"], f["principal"]), "deposit amount")
+            check(same(g?["rate"], f["rate"]), "deposit rate")
+            check(day(g?["start_date"]) == day(f["start_date"]), "deposit start date")
+            check(day(g?["maturity_date"]) == day(f["maturity_date"]), "maturity date")
+            check(same(g?["maturity_amount"], f["maturity_amount"], 1), f["maturity_amount"]?.double == nil ? "guessed a maturity value it couldn't read" : "maturity value")
+        }
+        for p in want["insurance_policies"]?.array ?? [] {
+            let g = firstOf("insurance_policies")
+            check(g?["kind"]?.string == p["kind"]?.string, "policy kind")
+            check(same(g?["premium"], p["premium"]), "premium")
+            check(same(g?["sum_assured"], p["sum_assured"]), "sum assured")
+            check(day(g?["next_due"]) == day(p["next_due"]), "next premium date")
+        }
+        for l in want["loans"]?.array ?? [] {
+            let g = firstOf("loans")
+            check(same(g?["outstanding"], l["outstanding"]), "loan outstanding")
+            check(same(g?["emi"], l["emi"]), "EMI")
+            check(same(g?["rate"], l["rate"]), "loan rate")
+            check(day(g?["end_date"]) == day(l["end_date"]), "loan end date")
+        }
+        for p in want["ppf_accounts"]?.array ?? [] {
+            let g = firstOf("ppf_accounts")
+            check(same(g?["balance"], p["balance"]), "PPF balance")
+            check(day(g?["maturity_date"]) == day(p["maturity_date"]), "PPF maturity date")
+            check(same(g?["deposited_this_year"], p["deposited_this_year"]), "PPF deposits this year")
+        }
+        if want["statement_total"]?.double != nil { check(same(got["statement_total"], want["statement_total"], 0.5), "statement total") }
+        if !(want["unsure"]?.array ?? []).isEmpty { check(!(got["unsure"]?.array ?? []).isEmpty, "didn't flag what it couldn't read") }
+        return s
+    }
+
+    // MARK: Whole test
+
+    /// Where reports are kept: "model-tests" in the app's folder. They hold only made-up figures and costs.
+    public static func reportURL(_ paths: AppPaths = .standard(), date: Date = Date()) -> URL {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = Dates.india; f.dateFormat = "yyyy-MM-dd-HHmm"
+        return paths.root.appendingPathComponent("model-tests", isDirectory: true).appendingPathComponent("model-test-\(f.string(from: date)).md")
+    }
+
+    /// Opens and cleans the made-up files, reads them with each model, and returns the reads and the report.
+    public static func runAll(full: Bool = false, reader: ReadingModel,
+                              progress: @escaping @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> (runs: [Run], report: String) {
+        let runs = await run(try cases(quick: !full), reader: reader, progress: progress)
+        return (runs, report(runs))
+    }
+
+    // MARK: Report
+
+    public struct Summary: Sendable {
+        public var name: String
+        public var files = 0
+        public var fields = 0
+        public var right = 0
+        public var perfect = 0
+        public var failed = 0
+        public var cost = 0.0
+        public var seconds = 0.0
+        public var rereads: [String] = []
+        public var accuracy: Double { fields == 0 ? 0 : Double(right) / Double(fields) }
+    }
+
+    /// The mix: the first model's read, replaced by the second model's when the app's checks found a problem
+    /// (unless the second read has more problems). Its cost includes both reads.
+    public static func mix(_ runs: [Run], email: Bool) -> Summary {
+        var s = Summary(name: email ? "Mix: Haiku 5.5, Sonnet 5.5 when unsure" : "Mix: Sonnet 5.5, Fable 5.2 when unsure")
+        let first = ModelMix.first(forEmail: email), second = ModelMix.recheck(forEmail: email)
+        for name in Set(runs.filter { $0.email == email }.map(\.caseName)).sorted() {
+            guard let a = runs.first(where: { $0.caseName == name && $0.model == first }) else { continue }
+            let b = runs.first { $0.caseName == name && $0.model == second }
+            var pick = a
+            s.cost += a.cost
+            s.seconds += a.seconds
+            if a.error != nil || !a.problems.isEmpty, let b {
+                s.cost += b.cost
+                s.seconds += b.seconds
+                s.rereads.append("\(name) (\(a.error ?? a.problems.first ?? ""))")
+                if a.error != nil || (b.error == nil && b.problems.count <= a.problems.count) { pick = b }
+            }
+            s.files += 1
+            if let sc = pick.score { s.fields += sc.fields; s.right += sc.right; if sc.perfect { s.perfect += 1 } } else { s.failed += 1 }
+        }
+        return s
+    }
+
+    public static func single(_ runs: [Run], model: ModelChoice, email: Bool) -> Summary {
+        var s = Summary(name: "\(model.name) only")
+        for r in runs where r.email == email && r.model == model {
+            s.files += 1
+            s.cost += r.cost
+            s.seconds += r.seconds
+            if let sc = r.score { s.fields += sc.fields; s.right += sc.right; if sc.perfect { s.perfect += 1 } } else { s.failed += 1 }
+        }
+        return s
+    }
+
+    /// A short report in plain words, with the details underneath.
+    public static func report(_ runs: [Run], date: Date = Date()) -> String {
+        func pct(_ v: Double) -> String { String(format: "%.1f%%", v * 100) }
+        func dollars(_ v: Double) -> String { v < 0.01 ? String(format: "$%.4f", v) : String(format: "$%.3f", v) }
+        func row(_ s: Summary) -> String {
+            guard s.files > 0 else { return "" }
+            return "| \(s.name) | \(pct(s.accuracy)) | \(s.perfect) of \(s.files)\(s.failed > 0 ? " (\(s.failed) failed)" : "") | \(dollars(s.cost / Double(s.files))) | \(Int((s.seconds / Double(s.files)).rounded())) s |\n"
+        }
+        var out = "# Model test on the made-up household\n\n\(Dates.dayLabel(date)) \(Dates.iso(date).prefix(4)). Made-up files only, cleaned the same way as real ones.\n\n"
+        for email in [false, true] {
+            let mine = runs.filter { $0.email == email }
+            guard !mine.isEmpty else { continue }
+            let files = Set(mine.map(\.caseName)).count
+            out += email ? "## Emails (\(files))\n\n" : "## Statements (\(files))\n\n"
+            out += "| Reader | Right answers | Fully right files | Cost per file | Time per file |\n|---|---|---|---|---|\n"
+            let m = mix(runs, email: email)
+            out += row(m)
+            for model in email ? [ModelMix.emailFirst, ModelMix.emailRecheck] : [ModelMix.haiku, ModelMix.statementFirst, ModelMix.statementRecheck] {
+                out += row(single(runs, model: model, email: email))
+            }
+            out += "\nThe mix read again \(m.rereads.count) of \(m.files)" + (m.rereads.isEmpty ? ".\n" : ": " + m.rereads.joined(separator: "; ") + ".\n")
+            out += "\n"
+        }
+        out += "## Where answers were wrong\n\n"
+        let wrong = runs.filter { $0.error != nil || !($0.score?.perfect ?? true) }.sorted { ($0.caseName, $0.model.name) < ($1.caseName, $1.model.name) }
+        if wrong.isEmpty { out += "Nowhere: every read was fully right.\n" }
+        for r in wrong {
+            out += "- \(r.model.name), \(r.caseName): " + (r.error ?? r.score!.misses.joined(separator: "; ")) + "\n"
+        }
+        let total = runs.map(\.cost).reduce(0, +)
+        out += "\nThis test made \(runs.count) reads and cost about \(dollars(total)) at list prices.\n"
+        return out
+    }
+}

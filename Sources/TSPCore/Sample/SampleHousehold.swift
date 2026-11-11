@@ -148,6 +148,10 @@ final class SampleReader: ReadingModel, @unchecked Sendable {
 
     static let notSample = "In sample mode only the sample files can be read. Remove the sample data to read your own files."
 
+    func read(system: String, user: String, schema: JSONValue, with choice: ModelChoice) async throws -> ReadResult {
+        ReadResult(value: try await extract(system: system, user: user, schema: schema), answeredBy: "the sample script")
+    }
+
     func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue {
         let all: [String: JSONValue] = lock.withLock {
             seen.append(user)

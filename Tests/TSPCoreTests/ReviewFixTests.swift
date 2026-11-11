@@ -163,7 +163,7 @@ final class ReviewFixTests: XCTestCase {
             #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
         ]
         for e in events { try c.take(e) }
-        XCTAssertEqual(JSONValue.parse(try c.finish())?["doc_type"]?.string, "bank_statement")
+        XCTAssertEqual(JSONValue.parse(try c.finish().text)?["doc_type"]?.string, "bank_statement")
 
         var refused = StreamCollector()
         try refused.take(#"data: {"type":"message_delta","delta":{"stop_reason":"refusal"}}"#)

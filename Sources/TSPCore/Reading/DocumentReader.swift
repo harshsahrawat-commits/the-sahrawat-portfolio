@@ -115,10 +115,31 @@ public final class DocumentReader: @unchecked Sendable {
         let redaction = redactor.redact(text)
         let guess = Classifier.guess(text: text, fileName: doc.fileName)
 
-        // 3. Claude reads the cleaned text (in parts if it is long).
+        // 3. Claude reads the cleaned text (in parts if it is long): a quicker model first, and the stronger one again
+        // only if the app's own checks find a problem or the first read says it is unsure (see ModelMix).
+        let isEmail = doc.kind == "email"
+        let source = doc.source == "email" ? "an email" : "an uploaded file"
         let raw: JSONValue
+        var readBy: String
+        var cost = 0.0
         do {
-            raw = try await readInChunks(redaction.text, guess: guess, source: doc.source == "email" ? "an email" : "an uploaded file")
+            let first = ModelMix.first(forEmail: isEmail)
+            let one = try await readInChunks(redaction.text, guess: guess, source: source, with: first)
+            var best = one.value
+            readBy = one.answeredBy ?? first.name
+            cost += one.usage.map(first.cost) ?? 0
+            let problems = ReadingCheck.problems(one.value)
+            if !problems.isEmpty {
+                let second = ModelMix.recheck(forEmail: isEmail)
+                if let two = try? await readInChunks(redaction.text, guess: guess, source: source, with: second) {
+                    cost += two.usage.map(second.cost) ?? 0
+                    // The stronger read wins unless it has more problems than the first.
+                    if ReadingCheck.problems(two.value).count <= problems.count { best = two.value }
+                    let checker = two.answeredBy ?? second.name
+                    if checker != readBy { readBy += ", checked by " + checker }
+                }
+            }
+            raw = best
         } catch {
             await setStatus(id, "failed", note: error.localizedDescription)
             return .failed(error.localizedDescription)
@@ -138,11 +159,12 @@ public final class DocumentReader: @unchecked Sendable {
             try await db.execute("""
             update documents set status = $2, status_note = $3, doc_type = coalesce(doc_type, $4), institution = coalesce($5, institution),
                    pages = $6, password_label = $7, batch_id = $8, read_at = now(),
-                   period_start = $9::date, period_end = $10::date
+                   period_start = $9::date, period_end = $10::date, read_by = $11, read_cost = $12
             where id = $1
             """, [.int(id), .text(status), .text(note), .text(summary.docType), .opt(summary.institution ?? guess.institution),
                   .int(extracted.pages), .opt(extracted.passwordLabel), .int(batchId),
-                  .opt(restored["period_start"]?.string.flatMap(Dates.normalize)), .opt(restored["period_end"]?.string.flatMap(Dates.normalize))])
+                  .opt(restored["period_start"]?.string.flatMap(Dates.normalize)), .opt(restored["period_end"]?.string.flatMap(Dates.normalize)),
+                  .text(readBy), .double(cost)])
             AppLog.shared.note("read document \(id): \(status)")
             return .done(summary)
         } catch {
@@ -163,20 +185,30 @@ public final class DocumentReader: @unchecked Sendable {
         return parts.joined(separator: " · ")
     }
 
-    /// Splits long text by pages so each part fits comfortably, then joins the answers.
-    func readInChunks(_ text: String, guess: Classifier.Guess, source: String, limit: Int = 90_000) async throws -> JSONValue {
+    struct ChunkedRead { var value: JSONValue; var usage: TokenUsage?; var answeredBy: String? }
+
+    /// Splits long text by pages so each part fits comfortably, then joins the answers and adds up the tokens.
+    func readInChunks(_ text: String, guess: Classifier.Guess, source: String, with choice: ModelChoice, limit: Int = 90_000) async throws -> ChunkedRead {
         let chunks = Self.chunk(text, limit: limit)
         var results: [JSONValue] = []
+        var usage: TokenUsage?
+        var answeredBy: String?
+        func add(_ u: TokenUsage?) { if let u { usage = (usage ?? TokenUsage()) + u } }
         for c in chunks {
             do {
-                results.append(Self.emptyToNull(try await model.extract(system: ReadingSchema.system,
-                                                                        user: ReadingSchema.userMessage(text: c, guess: guess, source: source),
-                                                                        schema: ReadingSchema.schema)))
+                let r = try await model.read(system: ReadingSchema.system, user: ReadingSchema.userMessage(text: c, guess: guess, source: source),
+                                             schema: ReadingSchema.schema, with: choice)
+                results.append(Self.emptyToNull(r.value))
+                add(r.usage)
+                answeredBy = answeredBy ?? r.answeredBy
             } catch ClaudeError.tooLong where limit > 12_000 {
-                results.append(try await readInChunks(c, guess: guess, source: source, limit: limit / 2))
+                let part = try await readInChunks(c, guess: guess, source: source, with: choice, limit: limit / 2)
+                results.append(part.value)
+                add(part.usage)
+                answeredBy = answeredBy ?? part.answeredBy
             }
         }
-        return Self.merge(results)
+        return ChunkedRead(value: Self.merge(results), usage: usage, answeredBy: answeredBy)
     }
 
     /// The schema uses empty strings for "not shown"; the importer works with nulls.
