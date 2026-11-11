@@ -43,11 +43,14 @@ public struct Categorizer: Sendable {
 
     /// A stable key for "transactions like this one": letters only, no numbers or reference codes.
     public static func merchantKey(_ description: String) -> String {
-        let upper = description.uppercased()
-        let parts = upper.components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
+        let skip: Set<String> = ["UPI", "NEFT", "IMPS", "RTGS", "POS", "ECOM", "PAYMENT", "TRANSFER", "TO", "FROM", "BY", "DR", "CR", "INB",
+                                 "MB", "BIL", "INF", "ACH", "NACH", "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
+                                 "PAID", "SENT", "RECEIVED", "MMT", "REF", "TXN"]
+        let parts = description.uppercased().components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
+            .filter { $0.filter(\.isNumber).count < 3 }  // reference numbers and bank codes are not the merchant
             .map { $0.filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.count >= 3 && !["UPI", "NEFT", "IMPS", "RTGS", "POS", "ECOM", "PAYMENT", "TRANSFER", "TO", "FROM", "BY", "DR", "CR", "INB", "MB", "BIL", "INF", "ACH", "NACH", "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL"].contains($0) }
-        return parts.prefix(2).joined(separator: " ")
+            .filter { $0.count >= 3 && !skip.contains($0) }
+        return parts.first ?? ""
     }
 
     public func categorize(description: String, direction: String) -> (category: String, by: String) {

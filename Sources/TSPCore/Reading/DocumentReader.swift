@@ -40,7 +40,7 @@ public final class DocumentReader: @unchecked Sendable {
         let dest = paths.documents.appendingPathComponent(stored)
         try paths.prepare()
         if !FileManager.default.fileExists(atPath: dest.path) {
-            try data.write(to: dest, options: [.atomic, .completeFileProtection])
+            try data.write(to: dest, options: [.atomic])
         }
         let kind = FileKind.of(URL(fileURLWithPath: fileName)).rawValue
         let id = try await db.insert("documents", [
