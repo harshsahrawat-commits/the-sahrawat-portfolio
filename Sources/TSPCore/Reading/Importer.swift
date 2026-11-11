@@ -221,7 +221,10 @@ public struct Importer {
 
         // Fixed deposits, policies, loans, PPF
         for f in x["fixed_deposits"]?.array ?? [] {
-            guard let bank = f["bank"]?.string, let principal = f["principal"]?.double else { continue }
+            // An item whose amount couldn't be read is still saved, at 0, and marked "not sure" rather than left out.
+            guard let bank = f["bank"]?.string else { try await review("A fixed deposit without a bank name was left out."); reviews += 1; continue }
+            let principal = f["principal"]?.double ?? 0
+            if f["principal"]?.double == nil { try await review("\(bank) fixed deposit: the amount couldn't be read."); reviews += 1 }
             let number = f["number_ref"]?.string
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "bank": .string(bank), "number": .from(number), "principal": .number(principal),
@@ -236,7 +239,7 @@ public struct Importer {
             summary.others += 1
         }
         for p in x["insurance_policies"]?.array ?? [] {
-            guard let insurer = p["insurer"]?.string else { continue }
+            guard let insurer = p["insurer"]?.string else { try await review("An insurance policy without an insurer's name was left out."); reviews += 1; continue }
             let number = p["number_ref"]?.string
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "insurer": .string(insurer), "kind": .string(p["kind"]?.string ?? "other"),
@@ -252,7 +255,9 @@ public struct Importer {
             summary.others += 1
         }
         for l in x["loans"]?.array ?? [] {
-            guard let lender = l["lender"]?.string, let outstanding = l["outstanding"]?.double else { continue }
+            guard let lender = l["lender"]?.string else { try await review("A loan without a lender's name was left out."); reviews += 1; continue }
+            let outstanding = l["outstanding"]?.double ?? 0
+            if l["outstanding"]?.double == nil { try await review("\(lender) loan: the amount still owed couldn't be read."); reviews += 1 }
             let number = l["number_ref"]?.string
             let asOf = l["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [
@@ -271,7 +276,9 @@ public struct Importer {
             summary.others += 1
         }
         for p in x["ppf_accounts"]?.array ?? [] {
-            guard let inst = p["institution"]?.string, let balance = p["balance"]?.double else { continue }
+            guard let inst = p["institution"]?.string else { try await review("A PPF account without a bank name was left out."); reviews += 1; continue }
+            let balance = p["balance"]?.double ?? 0
+            if p["balance"]?.double == nil { try await review("\(inst) PPF: the balance couldn't be read."); reviews += 1 }
             let number = p["number_ref"]?.string
             let asOf = p["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [

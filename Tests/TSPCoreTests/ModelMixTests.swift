@@ -191,6 +191,36 @@ final class ModelMixTests: XCTestCase {
         XCTAssertEqual(x["insurance_policies"]?.array?.first?["frequency"]?.string, "half_yearly")
     }
 
+    /// An FD, loan or PPF whose amount was left empty is saved and marked "not sure", never silently dropped (review of #7).
+    func testAnEmptyAmountIsSavedAndFlaggedNotDropped() async throws {
+        let answer: JSONValue = ["doc_type": "fd", "institution": "Test Bank", "holder": "Rohan Testkumar", "statement_date": "2026-10-31",
+                                 "other_items": [
+                                    ["kind": "fd", "institution": "Test Bank", "number_ref": "FD1", "amount": "", "rate": "7.1", "start_date": "2026-01-15", "end_date": "2027-01-15"],
+                                    ["kind": "loan", "institution": "Test Bank", "number_ref": "L1", "type": "home", "amount": "", "payment": "31500"],
+                                    ["kind": "ppf", "institution": "Test Bank", "number_ref": "P1", "amount": ""],
+                                 ]]
+        let model = FakeModel(answer)
+        let root = URL(fileURLWithPath: "/tmp/tspe-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: model)
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "family")
+        let file = root.appendingPathComponent("fd.txt")
+        try Data("Fixed deposit advice, amount smudged, made up".utf8).write(to: file)
+        let r = await engine.upload([file])
+        guard case .done(let summary)? = r.first?.outcome else { return XCTFail("\(String(describing: r.first?.outcome))") }
+        XCTAssertEqual(summary.notSure, 3)
+        let fds = try await engine.store.fixedDeposits(person: nil)
+        XCTAssertEqual(fds.count, 1)
+        let loans = try await engine.store.loans(person: nil)
+        XCTAssertEqual(loans.count, 1)
+        let ppf = try await engine.store.ppfAccounts(person: nil)
+        XCTAssertEqual(ppf.count, 1)
+        let reviews = try await engine.store.openReviews().map(\.message)
+        XCTAssertTrue(reviews.contains { $0.contains("fixed deposit: the amount couldn't be read") }, "\(reviews)")
+        await engine.stop()
+    }
+
     /// Each request is priced on its own: two Haiku parts of 60,000 input tokens are not one 120,000-token request.
     func testEachPartIsPricedOnItsOwn() {
         let part = TokenUsage(input: 60_000, output: 0)
