@@ -27,8 +27,8 @@ final class ReviewFixTests: XCTestCase {
 
     // MARK: Privacy
 
-    /// Option (b): names go as they are, UPI ids stay hidden, nothing else in the narration changes.
-    func testWrappedAndNEFTNarrationsKeepNamesButHideUPIIds() {
+    /// Option (b) plus Harsh's UPI decision: names and UPI ids go as they are, nothing else in the narration changes.
+    func testWrappedAndNEFTNarrationsKeepNamesAndUPIIds() {
         let text = """
         12/10/2026 UPI/DR/412345678906/ANJALI
         KAPOOR/ICIC/anjali.k@okicici/Gift 1,000.00
@@ -37,10 +37,8 @@ final class ReviewFixTests: XCTestCase {
         15/10/2026 UPI/DR/412345678908/BLINKIT COMMERCE/YESB/blinkit@yesbank/Groceries 650.00
         """
         let out = Redactor(family: [.init(personId: 1, name: "Rohan Testkumar")]).redact(text).text
-        for leaked in ["anjali.k@okicici", "kiran98@ybl"] {
-            XCTAssertFalse(out.contains(leaked), "\(leaked) would be sent to Claude\n\(out)")
-        }
-        for kept in ["ANJALI", "KAPOOR", "VIKRAM MEHTA", "Kiran", "BLINKIT", "1,000.00", "15,000.00", "SBIN", "Groceries"] {
+        for kept in ["ANJALI", "KAPOOR", "VIKRAM MEHTA", "Kiran", "BLINKIT", "1,000.00", "15,000.00", "SBIN", "Groceries",
+                     "anjali.k@okicici", "kiran98@ybl", "blinkit@yesbank"] {
             XCTAssertTrue(out.contains(kept), "lost \(kept)\n\(out)")
         }
     }

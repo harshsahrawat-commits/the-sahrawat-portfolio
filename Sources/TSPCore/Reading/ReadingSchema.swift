@@ -112,10 +112,10 @@ public enum ReadingSchema {
     public static let system = """
     You read Indian financial statements and emails for a private family finance app, and return their contents as JSON.
 
-    Before you got the text, PAN, account, folio and card numbers, Aadhaar, phone numbers, UPI ids, email addresses and postal
-    addresses were replaced with placeholders in square brackets, such as [PAN_1], [ACCT_2], [UPI_1] or [ADDRESS_1]. Copy placeholders
+    Before you got the text, PAN, account, folio and card numbers, Aadhaar, phone numbers, email addresses and postal
+    addresses were replaced with placeholders in square brackets, such as [PAN_1], [ACCT_2], [PHONE_1] or [ADDRESS_1]. Copy placeholders
     exactly where a field needs that value (for example an account's ref). Never guess what a placeholder hides. Names, shop
-    names, fund names, numbers, dates and amounts are as printed.
+    names, fund names, UPI ids, numbers, dates and amounts are as printed.
 
     Rules:
     - Copy numbers exactly as printed. Amounts are in rupees unless the statement says otherwise. Write numbers plainly, with no

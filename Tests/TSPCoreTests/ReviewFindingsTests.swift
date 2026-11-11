@@ -84,8 +84,9 @@ final class ReviewFindingsTests: XCTestCase {
         XCTAssertEqual(n, 0, "an unrelated food payment and an unrelated credit were both marked as transfers")
     }
 
-    /// Payee names and personal UPI ids in bank narrations must not reach Claude.
-    func testPayeeNamesAndUPIIdsAreRemoved() {
+    /// Payee names and UPI ids in bank narrations go to Claude as they are (Harsh's decisions of 2026-11-11);
+    /// the long reference numbers beside them stay hidden.
+    func testPayeeNamesAndUPIIdsGoAsTheyAre() {
         let text = """
         06/10/2026 UPI/CR/412345678902/PRIYA/HDFC/priya.s@oksbi/dinner 800.00
         07/10/2026 UPI-SUNITA DEVI-sunita@ybl-SBIN0001234-412345678903-Payment 300.00
@@ -93,9 +94,11 @@ final class ReviewFindingsTests: XCTestCase {
         10/10/2026 UPI/DR/412345678905/SWIGGY/YESB/swiggy@ybl/food 450.00
         """
         let out = Redactor(family: [.init(personId: 1, name: "Rohan Testkumar")]).redact(text).text
-        // Names go as they are under Harsh's option (b) of 2026-11-11; UPI ids stay hidden.
-        for leaked in ["priya.s@oksbi", "sunita@ybl", "ramesh1@okhdfcbank"] {
-            XCTAssertFalse(out.contains(leaked), "\(leaked) would be sent to Claude")
+        for kept in ["priya.s@oksbi", "sunita@ybl", "ramesh1@okhdfcbank", "swiggy@ybl", "PRIYA", "SUNITA DEVI", "Ramesh"] {
+            XCTAssertTrue(out.contains(kept), "lost \(kept)\n\(out)")
+        }
+        for gone in ["412345678902", "412345678903", "412345678904", "412345678905"] {
+            XCTAssertFalse(out.contains(gone), "\(gone) would be sent to Claude\n\(out)")
         }
         XCTAssertTrue(out.contains("SWIGGY"), "merchant names should stay so spending can be categorised")
     }

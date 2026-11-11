@@ -85,7 +85,7 @@ struct UploadView: View {
                 .buttonStyle(.primary).disabled(working)
             HStack(spacing: 6) {
                 Icon(name: "lock", size: 13)
-                Text("Account numbers, PAN, phones, UPI ids, emails and addresses are removed before Claude reads anything.").font(.small)
+                Text("Account numbers, PAN, phones, emails and addresses are removed before Claude reads anything.").font(.small)
             }.foregroundStyle(Color.muted)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 34)

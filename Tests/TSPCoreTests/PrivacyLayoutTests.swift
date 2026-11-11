@@ -2,8 +2,8 @@ import XCTest
 @testable import TSPCore
 
 /// Feeds many made-up statement layouts through the cleaning step and checks that no made-up name, address,
-/// phone number, PAN, account number, email or UPI id survives, that every amount and date stays, and that
-/// everything comes back exactly on the Mac.
+/// address, phone number, PAN, account number or email survives, that names and UPI ids go as they are, that every
+/// amount and date stays, and that everything comes back exactly on the Mac.
 final class PrivacyLayoutTests: XCTestCase {
     let family: [Redactor.FamilyMember] = [.init(personId: 1, name: "Rohan Testkumar"), .init(personId: 2, name: "Meera Testkumar"),
                                            .init(personId: 3, name: "Isha Testkumar")]
@@ -11,13 +11,13 @@ final class PrivacyLayoutTests: XCTestCase {
     /// Made-up identifiers a fraudster could use: these must never leave the Mac (Harsh's option b, 2026-11-11).
     let secrets = ["PALM GROVE", "INDIRANAGAR", "Lotus", "LOTUS", "BANER", "Whitefield", "Sector 21", "Gurugram",
                    "ABCDE1234F", "abcde1234f", "PQRST6789K", "9876543210", "98765 43210", "87654 32109", "rohan.t@example.com",
-                   "meera.t@example.com", "rohan.t@oksbi", "priya99@ybl", "ANANDK@OKAXIS", "001234567890", "50100123456789",
+                   "meera.t@example.com", "001234567890", "50100123456789",
                    "1234567/89", "1208160000123456", "IN30000012345678", "77665544", "88776655443", "416021XXXXXX1234"]
 
-    /// Made-up names, shop names and fund names: these go as they are.
+    /// Made-up names, shop names, fund names and UPI ids: these go as they are (Harsh's decisions, 2026-11-11).
     let names = ["ROHAN TESTKUMAR", "SAMEER JOSHI", "ANAND KRISHNAN", "PRIYA", "SUNITA DEVI", "VIKRAM MEHTA", "KIRAN GUPTA",
                  "MEERA TESTKUMAR", "ISHA TESTKUMAR", "Rohan Testkumar", "Sameer Joshi", "SWIGGY", "HDFC Mid Cap Fund",
-                 "RELIANCE INDUSTRIES LTD", "Made Up Flexi Cap Fund"]
+                 "RELIANCE INDUSTRIES LTD", "Made Up Flexi Cap Fund", "rohan.t@oksbi", "priya99@ybl", "ANANDK@OKAXIS"]
 
     let layouts: [String] = [
         // SBI-style PDF header and rows

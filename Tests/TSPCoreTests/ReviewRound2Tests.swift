@@ -60,15 +60,17 @@ final class ReviewRound2Tests: XCTestCase {
         """)
     }
 
-    /// Under Harsh's option (b) of 2026-11-11 names go as they are; the identifiers in the same narrations stay hidden.
+    /// Under Harsh's decisions of 2026-11-11 names and UPI ids go as they are; the other identifiers in the same narrations stay hidden.
     func testNamesStayButIdentifiersInNarrationsAreHidden() {
         let text = """
         05/10/26 UPI-ANAND KRISHNAN-ANANDK@OKAXIS-UTIB0001234-412345678901-RENT 0000412345678901 05/10/26 12,000.00 23,000.00
         UPI/DR/412345678901/ADITYA SHARMA/HDFC/aditya.s@okhdfcbank/gift 1,000.00
         """
         let out = clean(text)
-        for kept in ["ANAND KRISHNAN", "ADITYA SHARMA", "12,000.00", "1,000.00"] { XCTAssertTrue(out.contains(kept), "lost \(kept):\n\(out)") }
-        for gone in ["ANANDK@OKAXIS", "aditya.s@okhdfcbank", "412345678901"] { XCTAssertFalse(out.contains(gone), "\(gone) would be sent:\n\(out)") }
+        for kept in ["ANAND KRISHNAN", "ADITYA SHARMA", "12,000.00", "1,000.00", "ANANDK@OKAXIS", "aditya.s@okhdfcbank"] {
+            XCTAssertTrue(out.contains(kept), "lost \(kept):\n\(out)")
+        }
+        XCTAssertFalse(out.contains("412345678901"), "412345678901 would be sent:\n\(out)")
     }
 
     /// Price requests go to Yahoo with the list of ISINs held; the request should not name the family.

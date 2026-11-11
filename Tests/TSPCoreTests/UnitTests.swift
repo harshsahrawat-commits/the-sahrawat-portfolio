@@ -43,12 +43,12 @@ final class UnitTests: XCTestCase {
         """
         let out = r.redact(text)
         for secret in ["001234567890", "ABCDE1234F", "rohan.test@example.com", "9876543210", "Made Up Apartments", "682001",
-                       "paytm-12345@ptys", "1234567/89"] {
+                       "1234567/89"] {
             XCTAssertFalse(out.text.contains(secret), "still contains \(secret)\n\(out.text)")
         }
         // What Claude needs to read the statement stays.
         for keep in ["1,200.00", "45,300.50", "05/11/2026", "SWIGGY", "INF179K01XQ0", "HDFC Mid Cap Fund", "123.456", "SBIN0000001",
-                     "ROHAN TESTKUMAR", "Meera Testkumar", "ANAND KRISHNAN"] {
+                     "ROHAN TESTKUMAR", "Meera Testkumar", "ANAND KRISHNAN", "paytm-12345@ptys"] {
             XCTAssertTrue(out.text.contains(keep), "lost \(keep)\n\(out.text)")
         }
         // Placeholders come back on the Mac.

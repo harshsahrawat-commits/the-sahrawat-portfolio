@@ -35,8 +35,9 @@ public struct Redaction: Sendable {
 }
 
 /// Hides what a fraudster could use before anything is sent to Claude: PAN, account, folio and card numbers,
-/// Aadhaar, phone numbers (and UPI ids built on them), email addresses and postal addresses.
+/// Aadhaar, phone numbers, email addresses and postal addresses.
 /// Names, shop names and fund names go as they are (Harsh's decision, 2026-11-11, option b).
+/// UPI ids go as they are too, even ones built on a phone number (Harsh, 2026-11-11: "I don't see any issue sharing UPI IDs with Claude").
 /// Cleaning only swaps text for placeholders; it never removes a line, and amounts and dates are never touched.
 public final class Redactor {
     public struct FamilyMember: Sendable {
@@ -48,14 +49,18 @@ public final class Redactor {
     private var map: [String: String] = [:]      // token -> original
     private var reverse: [String: String] = [:]  // kind + original -> token
     private var counters: [String: Int] = [:]
+    private var keptUPI: [String: String] = [:]  // UPI id -> stand-in used while the other rules run
     private let family: [FamilyMember]
 
     /// Names are not hidden; the family's names are used only to leave the holder's name line visible above an address.
     public init(family: [FamilyMember] = []) { self.family = family }
 
-    /// UPI ids are payment addresses and often contain a phone number, so for now every UPI id is hidden.
-    /// Set to false to hide only ids built on a phone or account number (8+ digits), if Harsh prefers that.
-    public static let hideAllUPIIds = true
+    /// UPI ids are shared with Claude as they are (Harsh's decision, 2026-11-11). Set to true to hide every UPI id again.
+    public static let hideUPIIds = false
+
+    /// A hyphen joins narration parts ("UPI-ANAND KRISHNAN-ANANDK@OKAXIS"), so it counts as part of a UPI id
+    /// only before digits ("paytm-12345@ptys").
+    static let upiPattern = #"\b[A-Za-z0-9._]{2,}(?:-\d+)?@[A-Za-z]{2,}\b"#
 
     static let idLabels = ["account number", "account no", "a/c no", "a/c number", "acct no", "account #", "folio number", "folio no",
                            "folio", "crn", "customer id", "cust id", "customer no", "cif no", "cif", "client id", "client code", "ucc",
@@ -66,11 +71,8 @@ public final class Redactor {
     public func redact(_ text: String) -> Redaction {
         var s = text
         s = replace(regex: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, in: s, kind: "EMAIL")
-        // A hyphen joins narration parts ("UPI-ANAND KRISHNAN-ANANDK@OKAXIS"), so it counts as part of a UPI id
-        // only before digits ("paytm-12345@ptys").
-        s = replace(regex: Self.hideAllUPIIds ? #"\b[A-Za-z0-9._]{2,}(?:-\d+)?@[A-Za-z]{2,}\b"#
-                                              : #"\b[A-Za-z0-9._]*\d{8,}[A-Za-z0-9._]*(?:-\d+)?@[A-Za-z]{2,}\b|\b[A-Za-z0-9._]+-\d{8,}@[A-Za-z]{2,}\b"#,
-                    in: s, kind: "UPI")
+        // UPI ids are set aside first, so the phone and number rules below leave the digits inside them alone.
+        s = Self.hideUPIIds ? replace(regex: Self.upiPattern, in: s, kind: "UPI") : setAsideUPIIds(s)
         s = replace(regex: #"(?i)\b[A-Z]{5}[0-9]{4}[A-Z]\b"#, in: s, kind: "PAN")
         s = replace(regex: #"\b(?:\d{4}[ \-]){3}\d{4}\b|\b[Xx*]{4}[ \-]?[Xx*]{4}[ \-]?[Xx*]{4}[ \-]?\d{4}\b"#, in: s, kind: "CARD")
         s = replace(regex: #"\b\d{4,6}[Xx*]{4,8}\d{4}\b"#, in: s, kind: "CARD")
@@ -82,7 +84,40 @@ public final class Redactor {
         s = replace(regex: #"(?<![\d.,])(?:\+?91[\s\-]?)?\b[6-9]\d{4}[\s\-]?\d{5}\b(?![.,]\d)"#, in: s, kind: "PHONE")
         s = replace(regex: #"(?<![\d.,])\b\d{9,18}\b(?![.,]\d)"#, in: s, kind: "NUM")
         s = replaceAddresses(s)
+        s = putBackUPIIds(s)
+        // A UPI id caught inside a hidden address block stays hidden there, written as it was.
+        for (t, original) in map where original.contains("[KEEPUPI_") { map[t] = putBackUPIIds(original) }
         return Redaction(text: s, map: map)
+    }
+
+    // MARK: - UPI ids that go as they are
+
+    /// Swaps each UPI id for a stand-in shaped like a placeholder, so the address rules treat the line just as before.
+    private func setAsideUPIIds(_ s: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: Self.upiPattern) else { return s }
+        let ns = s as NSString
+        var out = ""
+        var last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            let original = ns.substring(with: m.range)
+            let standIn: String
+            if let known = keptUPI[original] { standIn = known } else {
+                standIn = "[KEEPUPI_\(keptUPI.count + 1)]"
+                keptUPI[original] = standIn
+            }
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last)) + standIn
+            last = m.range.location + m.range.length
+        }
+        return out + ns.substring(from: last)
+    }
+
+    private func putBackUPIIds(_ s: String) -> String {
+        guard s.contains("[KEEPUPI_") else { return s }
+        var out = s
+        for (original, standIn) in keptUPI {
+            out = out.replacingOccurrences(of: standIn, with: original)
+        }
+        return out
     }
 
     // MARK: - Token registry
