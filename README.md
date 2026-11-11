@@ -43,9 +43,17 @@ scripts/build-app.sh
 
 This builds `The Sahrawat Portfolio.app` and copies it into `~/Applications`. If the "TSP Signing" certificate is on this
 Mac (made once in Keychain Access → Certificate Assistant → Create a Certificate, Certificate Type "Code Signing"), every
-build is signed with it, so macOS keeps "Always Allow" for the keychain across updates. The first build with it asks once
-to let codesign use the certificate, and the app asks once more for the Claude key; choose "Always Allow" both times.
-Without the certificate, the app is signed for this Mac only and macOS asks again after each update.
+build is signed with it, so macOS keeps "Always Allow" for the keychain across updates.
+
+The first build signed with it needs Harsh at the screen. macOS asks once to let codesign use the certificate, then the
+app asks once for each keychain item it opens: the Claude key, each mailbox, the PDF passwords, the backup passphrase and
+Google sign-in. Choose "Always Allow" each time; after that, updates open them without asking. A Claude session that runs
+this script must stop and tell Harsh first, and never click these boxes itself.
+
+The certificate lasts one year (Certificate Assistant's default). When it expires the script skips it and signs for this
+Mac only, so the boxes come back after each update until a new "TSP Signing" certificate is made; the first build with
+the new one asks once per item again. Without the certificate, the app is signed for this Mac only and macOS asks again
+after each update.
 
 ## For development
 

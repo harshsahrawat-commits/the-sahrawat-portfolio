@@ -47,15 +47,27 @@ PLIST
 
 # Sign every build with Harsh's own "TSP Signing" certificate when it is on this Mac (made once in Keychain Access →
 # Certificate Assistant → Create a Certificate, type Code Signing). macOS then sees each build as the same app, so
-# "Always Allow" for the keychain survives rebuilds. Only the certificate's name is looked up; no key is read or exported.
-# Without it, sign for this Mac only, as before (a new signature each build).
+# "Always Allow" for the keychain survives rebuilds. Only names and fingerprints are looked up; no key is read or exported.
+# A self-made certificate is listed as "not trusted", which is fine for signing on this Mac, so `-v` (which hides it) is
+# not used. An expired or revoked one is skipped. Signing by fingerprint means two certificates with the same name can't
+# make codesign stop as "ambiguous". If signing with it fails (keychain locked, access denied), or there is no
+# certificate, the app is signed for this Mac only, as before (a new signature each build).
 IDENTITY="TSP Signing"
-if security find-identity -p codesigning 2>/dev/null | grep -q "\"$IDENTITY\""; then
-  echo "Signing with \"$IDENTITY\"…"
-  codesign --force --deep --sign "$IDENTITY" "$OUT" >/dev/null
-else
-  echo "Signing (this Mac only)…"
+FINGERPRINT="$(security find-identity -p codesigning 2>/dev/null \
+  | awk -v name="\"$IDENTITY\"" 'index($0, name) && $0 !~ /EXPIRED|REVOKED/ { print $2; exit }' || true)"
+SIGN_WITH="-"
+if [[ -n "$FINGERPRINT" ]]; then
+  if codesign --force --deep --sign "$FINGERPRINT" "$OUT" >/dev/null 2>&1; then
+    SIGN_WITH="$FINGERPRINT"
+    echo "Signed with \"$IDENTITY\"."
+  else
+    echo "Couldn't sign with \"$IDENTITY\" (the keychain may be locked, or access was denied)."
+    echo "Signing for this Mac only instead: macOS will ask for keychain access again after this update."
+  fi
+fi
+if [[ "$SIGN_WITH" == "-" ]]; then
   codesign --force --deep --sign - "$OUT" >/dev/null
+  [[ -z "$FINGERPRINT" ]] && echo "Signed for this Mac only (no \"$IDENTITY\" certificate found)."
 fi
 
 if [[ "${1:-}" != "--no-install" ]]; then
