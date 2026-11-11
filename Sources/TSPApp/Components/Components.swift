@@ -87,13 +87,14 @@ struct DoneBadge: View {
 /// "as of" date chip.
 struct AsOf: View {
     let date: String?
+    var onDark = false
     var body: some View {
         if let date {
             HStack(spacing: 4) {
                 Icon(name: "clock", size: 12, weight: 2.4)
                 Text(Dates.short(date)).font(.tsp(11.5, 700))
             }
-            .foregroundStyle(Color.muted)
+            .foregroundStyle(onDark ? Color.paper : Color.muted)
         }
     }
 }
@@ -214,9 +215,10 @@ struct Stat: View {
     let label: String
     let value: String
     var big = false
+    var onDark = false
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.small).foregroundStyle(Color.muted)
+            Text(label).font(.small).foregroundStyle(onDark ? Color.paper : Color.muted)
             Text(value).font(big ? .tileNumber : .cardNumber).kerning(-0.4).lineLimit(1).minimumScaleFactor(0.6)
         }
     }

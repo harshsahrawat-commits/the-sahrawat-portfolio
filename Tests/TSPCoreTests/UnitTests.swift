@@ -162,6 +162,11 @@ final class UnitTests: XCTestCase {
             }
         }
         check(ReadingSchema.schema, "schema")
+        // Structured outputs allow at most 16 union-typed fields and 24 optional ones; this schema uses none.
+        let text = ReadingSchema.schema.encodedString()
+        XCTAssertFalse(text.contains("anyOf"))
+        XCTAssertFalse(text.contains("\"null\""))
+        XCTAssertEqual(DocumentReader.emptyToNull(["a": "", "b": ["c": " "], "d": "x"]), ["a": nil, "b": ["c": nil], "d": "x"])
     }
 
     func testSVGFreeTextHTMLStrip() {

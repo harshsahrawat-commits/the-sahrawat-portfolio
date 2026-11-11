@@ -145,8 +145,11 @@ struct CategoryMenu: View {
             .padding(.horizontal, 8).padding(.vertical, 2)
             .background(Capsule().fill(transaction.categoryBy == "you" ? Color.lime : Color.paper))
             .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+            .foregroundStyle(Color.ink)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
     }
 }

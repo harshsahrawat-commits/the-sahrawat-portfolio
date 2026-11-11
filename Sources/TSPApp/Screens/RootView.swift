@@ -146,18 +146,13 @@ struct NavRail: View {
         VStack(spacing: 0) {
             Text("TSP").font(.tsp(15, 800)).foregroundStyle(Color.lime)
                 .frame(width: 44, height: 44).background(RoundedRectangle(cornerRadius: 12).fill(Color.ink))
-                .padding(.top, 30).padding(.bottom, 12)
+                .padding(.top, 30).padding(.bottom, 10)
             ScrollView(showsIndicators: false) {
-                VStack(spacing: 4) {
+                VStack(spacing: 2) {
                     ForEach(Screen.allCases) { s in item(s) }
                 }
                 .padding(.bottom, 12)
             }
-            VStack(spacing: 4) {
-                railButton("hist", "History") { app.sheet = .history }
-                railButton("gear", "Settings") { app.sheet = .settings }
-            }
-            .padding(.bottom, 14)
         }
         .frame(width: 92)
         .overlay(alignment: .trailing) { Rectangle().fill(Color.ink).frame(width: 2) }
@@ -170,8 +165,8 @@ struct NavRail: View {
             app.openProperty = nil
         } label: {
             VStack(spacing: 3) {
-                Icon(name: s.icon, size: 19)
-                    .frame(width: 42, height: 34)
+                Icon(name: s.icon, size: 18)
+                    .frame(width: 42, height: 30)
                     .background(RoundedRectangle(cornerRadius: 11).fill(on ? Color.lime : Color.clear)
                         .background(RoundedRectangle(cornerRadius: 11).fill(on ? Color.ink : .clear).offset(x: 2, y: 2)))
                     .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(on ? Color.ink : .clear, lineWidth: 2))
@@ -185,16 +180,6 @@ struct NavRail: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    func railButton(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Icon(name: icon, size: 18).frame(width: 42, height: 30)
-                Text(label).font(.tsp(11, 600))
-            }
-            .frame(width: 80).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
 }
 
 struct TopBar: View {
@@ -217,6 +202,8 @@ struct TopBar: View {
                 IconButton(icon: "bell", label: "Needs you", badge: app.needs.count) { showPanel.toggle() }
                     .popover(isPresented: $showPanel) { NeedsYouPanel().frame(width: 360, height: 560).padding(10).environmentObject(app) }
             }
+            IconButton(icon: "hist", label: "History: undo any change") { app.sheet = .history }
+            IconButton(icon: "gear", label: "Settings") { app.sheet = .settings }
             Button { app.screen = .upload; app.openProperty = nil } label: {
                 HStack(spacing: 8) { Icon(name: "up", size: 18, weight: 2.4); Text("Upload") }
             }

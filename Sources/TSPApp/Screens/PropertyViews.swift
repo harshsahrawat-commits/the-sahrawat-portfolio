@@ -12,9 +12,9 @@ struct PropertiesView: View {
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "Properties") { AddButton { editing = EditTarget(recordId: nil, values: ["kind": "flat", "area_unit": "sqft"]) } }
             HStack(spacing: 20) {
-                Stat(label: "Worth now", value: Money.full(shown.map { ($0.value ?? $0.cost ?? 0) * $0.share(for: app.person) }.reduce(0, +)), big: true).tile(.navy)
+                Stat(label: "Worth now", value: Money.full(shown.map { ($0.value ?? $0.cost ?? 0) * $0.share(for: app.person) }.reduce(0, +)), big: true, onDark: true).tile(.navy)
                     .foregroundStyle(Color.paper)
-                Stat(label: "Rent a month", value: Money.full(shown.compactMap { $0.rentMonthly.map { r in r * 1 } }.reduce(0, +)), big: true).tile(.lime)
+                Stat(label: "Rent a month", value: Money.full(shown.compactMap(\.rentMonthly).reduce(0, +)), big: true).tile(.lime)
                 Stat(label: "Property tax a year", value: Money.full(shown.compactMap(\.propertyTaxYearly).reduce(0, +)), big: true).tile()
             }
             if shown.isEmpty {
@@ -89,10 +89,10 @@ struct PropertyDetailView: View {
             if let p = property {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack { IconBox(name: "prop", fill: .lime); Text("Worth now").font(.tileTitle); Spacer(); AsOf(date: p.valueDate) }
+                        HStack { IconBox(name: "prop", fill: .lime); Text("Worth now").font(.tileTitle); Spacer(); AsOf(date: p.valueDate, onDark: true) }
                         Text(Money.full(p.value ?? p.cost ?? 0)).font(.hero).kerning(-1.2).lineLimit(1).minimumScaleFactor(0.5)
                         HStack(spacing: 8) {
-                            if let c = p.cost { Chip(text: "Paid \(Money.short(c))", textColor: .paper, border: .paper) }
+                            if let c = p.cost { Chip(text: "Paid \(Money.short(c))", fill: .navy, textColor: .paper, border: .paper) }
                             if let v = p.value, let c = p.cost, c > 0 { ChangeChip(amount: v - c) }
                         }
                     }

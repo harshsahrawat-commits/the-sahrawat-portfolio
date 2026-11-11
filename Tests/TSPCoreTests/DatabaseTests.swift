@@ -37,3 +37,19 @@ final class DatabaseTests: XCTestCase {
         XCTAssertEqual(accounts.first?.name, "Savings")
     }
 }
+
+final class PoolTests: XCTestCase {
+    /// Many reads in a row must not use up the connection pool.
+    func testManyQueriesDoNotExhaustPool() async throws {
+        let t = try TestDatabase()
+        defer { t.close() }
+        try await Schema.migrate(t.db)
+        for i in 0..<60 {
+            _ = try await t.db.scalarInt("select \(i)")
+            _ = try await t.db.rows(Person.self, "select * from people")
+            try await t.db.execute("select generate_series(1, 5)")
+        }
+        let n = try await t.db.scalarInt("select 42")
+        XCTAssertEqual(n, 42)
+    }
+}

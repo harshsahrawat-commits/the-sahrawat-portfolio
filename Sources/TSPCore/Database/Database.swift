@@ -141,16 +141,20 @@ public final class DB: SQLRunner, @unchecked Sendable {
         return b
     }
 
+    // Every result is read to the end: the pool only gets a connection back when its stream finishes.
     public func execute(_ sql: String, _ args: [SQLValue]) async throws {
         let q = PostgresQuery(unsafeSQL: sql, binds: try DB.bindings(args))
-        try await client.query(q, logger: DB.logger)
+        let rows = try await client.query(q, logger: DB.logger)
+        for try await _ in rows {}
     }
 
     public func jsonText(_ sql: String, _ args: [SQLValue]) async throws -> String {
         let q = PostgresQuery(unsafeSQL: sql, binds: try DB.bindings(args))
         let rows = try await client.query(q, logger: DB.logger)
-        for try await value in rows.decode(String?.self) { return value ?? "null" }
-        throw DatabaseError.empty
+        var first: String??
+        for try await value in rows.decode(String?.self) where first == nil { first = .some(value) }
+        guard let value = first else { throw DatabaseError.empty }
+        return value ?? "null"
     }
 
     /// Runs `body` in one transaction tagged with a change batch, so every change it makes is logged
@@ -199,13 +203,16 @@ public struct Tx: SQLRunner, @unchecked Sendable {
 
     public func execute(_ sql: String, _ args: [SQLValue]) async throws {
         let q = PostgresQuery(unsafeSQL: sql, binds: try DB.bindings(args))
-        try await conn.query(q, logger: DB.logger)
+        let rows = try await conn.query(q, logger: DB.logger)
+        for try await _ in rows {}
     }
 
     public func jsonText(_ sql: String, _ args: [SQLValue]) async throws -> String {
         let q = PostgresQuery(unsafeSQL: sql, binds: try DB.bindings(args))
         let rows = try await conn.query(q, logger: DB.logger)
-        for try await value in rows.decode(String?.self) { return value ?? "null" }
-        throw DatabaseError.empty
+        var first: String??
+        for try await value in rows.decode(String?.self) where first == nil { first = .some(value) }
+        guard let value = first else { throw DatabaseError.empty }
+        return value ?? "null"
     }
 }

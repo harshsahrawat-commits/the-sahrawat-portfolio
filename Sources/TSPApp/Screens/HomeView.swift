@@ -36,7 +36,7 @@ struct HomeView: View {
 
             HStack(alignment: .top, spacing: 20) {
                 netWorthTile.frame(maxWidth: .infinity)
-                ownTile.frame(width: 320)
+                ownTile.frame(width: 380)
             }
             HStack(alignment: .top, spacing: 20) {
                 flowTile("Money in", icon: "moneyIn", fill: .lime, values: moneyIn)
@@ -45,7 +45,7 @@ struct HomeView: View {
             }
             HStack(alignment: .top, spacing: 20) {
                 upcomingTile.frame(maxWidth: .infinity)
-                if app.person == nil && app.people.count > 1 { peopleTile.frame(width: 320) } else { filesTile.frame(width: 320) }
+                if app.person == nil && app.people.count > 1 { peopleTile.frame(width: 380) } else { filesTile.frame(width: 380) }
             }
         }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { await load() }
@@ -140,7 +140,7 @@ struct HomeView: View {
                     Donut(parts: groups.enumerated().map { ($0.element.value, colors[$0.offset % colors.count]) })
                     Text(Money.short(snap?.assets ?? 0)).font(.tsp(16, 800))
                 }
-                .frame(width: 132, height: 132)
+                .frame(width: 124, height: 124)
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(groups.enumerated()), id: \.offset) { i, g in
                         HStack(spacing: 8) {

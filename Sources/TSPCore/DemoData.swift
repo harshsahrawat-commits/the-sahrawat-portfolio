@@ -96,12 +96,13 @@ public enum DemoData {
                                           "as_of": .string(today), "rate": 8.4, "emi": 31_500, "emi_day": 5, "end_date": "2031-05-05", "property_id": .from(flat)])
             try await tx.insert("review_items", ["message": "Closing balance: two different values are printed"])
         }
-        // A year of made-up net worth points for the chart.
+        // A year of made-up net worth points for the chart, ending at today's figure.
+        let now = try await Portfolio.snapshot(store: engine.store, prices: engine.prices, person: nil)
         try await db.transaction { tx in
-            for i in stride(from: 360, through: 0, by: -30) {
-                let base = 26_600_000.0 + Double(360 - i) * 7_500 + sin(Double(i) / 40) * 120_000
+            for i in stride(from: 360, through: 30, by: -30) {
+                let f = 0.86 + 0.14 * Double(360 - i) / 360 + sin(Double(i) / 45) * 0.012
                 try await tx.execute("insert into networth_daily(date, person_id, assets, liabilities) values (current_date - $1::int, 0, $2, $3) on conflict do nothing",
-                                     [.int(i), .double(base + 1_450_000), .double(1_450_000 - Double(360 - i) * 200)])
+                                     [.int(i), .double(now.assets * f), .double(now.loans * (1.08 - 0.08 * Double(360 - i) / 360))])
             }
         }
         await engine.recordNetWorth()

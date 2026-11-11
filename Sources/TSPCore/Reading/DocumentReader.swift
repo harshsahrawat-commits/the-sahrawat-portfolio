@@ -164,14 +164,24 @@ public final class DocumentReader: @unchecked Sendable {
         var results: [JSONValue] = []
         for c in chunks {
             do {
-                results.append(try await model.extract(system: ReadingSchema.system,
-                                                       user: ReadingSchema.userMessage(text: c, guess: guess, source: source),
-                                                       schema: ReadingSchema.schema))
+                results.append(Self.emptyToNull(try await model.extract(system: ReadingSchema.system,
+                                                                        user: ReadingSchema.userMessage(text: c, guess: guess, source: source),
+                                                                        schema: ReadingSchema.schema)))
             } catch ClaudeError.tooLong where limit > 12_000 {
                 results.append(try await readInChunks(c, guess: guess, source: source, limit: limit / 2))
             }
         }
         return Self.merge(results)
+    }
+
+    /// The schema uses empty strings for "not shown"; the importer works with nulls.
+    static func emptyToNull(_ v: JSONValue) -> JSONValue {
+        switch v {
+        case .string(let s): return s.trimmingCharacters(in: .whitespaces).isEmpty ? .null : v
+        case .array(let a): return .array(a.map(emptyToNull))
+        case .object(let o): return .object(o.mapValues(emptyToNull))
+        default: return v
+        }
     }
 
     static func chunk(_ text: String, limit: Int) -> [String] {
