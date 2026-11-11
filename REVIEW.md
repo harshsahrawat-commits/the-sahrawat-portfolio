@@ -9,6 +9,7 @@ Harsh, 2026-11-11: "I'm happy with your pick for 3".
 - Never the Claude that wrote the change. The review runs in a fresh session.
 - Routine change: `/code-review medium`, then `/security-review`.
 - Change that touches the "your go first" list: a separate review thread runs `/code-review high`, reads the change against this file, then runs `/security-review`.
+- Run `/security-review` from a separate checkout of the pull request's branch (a git worktree), never from main. It takes no target and reviews the current branch's changes against main, so first check that `git diff --stat origin/main...HEAD` is not empty.
 
 ## Report as Important
 
