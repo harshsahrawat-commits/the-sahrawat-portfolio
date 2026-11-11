@@ -18,3 +18,30 @@ Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude read
 - Before anything goes to Claude, PAN, account, folio and card numbers, Aadhaar, phone numbers, UPI ids, emails and postal addresses are replaced on the Mac. Names, shop names and fund names go as they are (Harsh, 2026-11-11: "yes lets go with b"). Only security names or codes go out for prices, never amounts.
 - Email access is read-only. Never sign in to, open or change a real mailbox.
 - App wording is simple, direct and jargon-free, and follows the final look (Friendly tiles, high contrast, Bricolage Grotesque).
+
+## Checking, reviewing and merging (Harsh, 2026-11-11)
+
+Before opening a pull request:
+
+1. Keep it to one goal, well under 1,000 changed lines.
+2. Run `swift build` and `swift test`. All tests must pass.
+3. For any screen change, photograph the screens on made-up data and look at each one:
+   `TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 TSP_SNAPSHOT_DIR=/tmp/tsp-shots "$(swift build --show-bin-path)/TSPApp"`
+4. Run `/code-review` on your own change and fix what it finds.
+5. Fill in the pull request template, with the test results pasted in.
+
+Reviewing and merging follow REVIEW.md. Read it before you review or merge.
+
+"Your go first" list. A pull request that touches any of these waits for Harsh's go:
+
+- Cleaning statements before Claude reads them: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`
+- Passwords and the keychain: `Sources/TSPCore/Secrets/`
+- Email reading: `Sources/TSPCore/Mail/`
+- How data is stored, the change history and undo: `Sources/TSPCore/Database/`, `Sources/TSPCore/Model/Store.swift`
+- Backups and restore: `Sources/TSPCore/Backup/`
+- Anything that deletes data, or talks to a new outside address (for example `Sources/TSPCore/Prices/`)
+- The build script and the rules files: `scripts/build-app.sh`, `CLAUDE.md`, `REVIEW.md`
+
+When unsure, treat a change as on the list. Ask for the go as REVIEW.md says (Harsh: "For any item on the list, whenever you need my go, ask for it along with explaining what needs it in simple terms."). Everything else is merged by the reviewer, never the builder, once the tests pass and every finding is closed.
+
+The list is on trial from 2026-11-11 (Harsh: "Let's have the "your go first" list stay for a couple of days. If we think anything needs to be changed, we'll change it. Otherwise, if everything goes smoothly, then we'll switch to automatic merge.").
