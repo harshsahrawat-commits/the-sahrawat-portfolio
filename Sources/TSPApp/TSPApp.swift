@@ -27,6 +27,9 @@ struct TSPApp: App {
                     delegate.state = state
                     await state.start()
                     state.unlock()
+                    #if DEBUG
+                    Snapshots.runIfRequested(state)
+                    #endif
                 }
         }
         .defaultSize(width: 1440, height: 900)

@@ -39,7 +39,15 @@ enum Screen: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     enum Phase: Equatable { case starting, ready, failed(String) }
 
-    let engine = Engine()
+    let engine: Engine = {
+        #if DEBUG
+        // Debug builds only: a separate data folder with made-up data, for trying the app and screenshots.
+        if let dir = ProcessInfo.processInfo.environment["TSP_DATA_DIR"] {
+            return Engine(paths: AppPaths(root: URL(fileURLWithPath: dir, isDirectory: true)))
+        }
+        #endif
+        return Engine()
+    }()
     @Published var phase: Phase = .starting
     @Published var locked = true
     @Published var unlockMessage: String?
@@ -69,6 +77,12 @@ final class AppState: ObservableObject {
     func start() async {
         do {
             try await engine.start()
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" {
+                try await DemoData.seed(engine)
+                locked = false
+            }
+            #endif
             phase = .ready
             await reloadPeople()
             await reloadNeeds()
@@ -86,6 +100,9 @@ final class AppState: ObservableObject {
 
     /// Touch ID when the lid is open; the Mac password otherwise. macOS chooses.
     func unlock() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false; return }
+        #endif
         let context = LAContext()
         context.localizedCancelTitle = "Not now"
         var error: NSError?

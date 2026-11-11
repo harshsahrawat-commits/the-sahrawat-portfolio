@@ -1,0 +1,61 @@
+#if DEBUG
+import SwiftUI
+import AppKit
+
+/// Debug builds only: with TSP_SNAPSHOT_DIR set, the app photographs each of its own screens and quits.
+/// The app captures only its own window, so no screen-recording permission is involved.
+@MainActor
+enum Snapshots {
+    static func runIfRequested(_ app: AppState) {
+        guard let dir = ProcessInfo.processInfo.environment["TSP_SNAPSHOT_DIR"] else { return }
+        let out = URL(fileURLWithPath: dir, isDirectory: true)
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if let w = NSApp.windows.first(where: { $0.isVisible }) {
+                w.setContentSize(NSSize(width: 1440, height: 900))
+                w.center()
+            }
+            for screen in Screen.allCases {
+                app.screen = screen
+                app.openProperty = nil
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("\(screen.rawValue).png"))
+            }
+            app.screen = .properties
+            if let first = try? await app.store.properties().first { app.openProperty = first.id }
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            capture(to: out.appendingPathComponent("property-detail.png"))
+            app.openProperty = nil
+            app.screen = .home
+            app.sheet = .settings
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            captureSheet(to: out.appendingPathComponent("settings.png"))
+            app.sheet = .history
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            captureSheet(to: out.appendingPathComponent("history.png"))
+            app.sheet = nil
+            app.locked = true
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            capture(to: out.appendingPathComponent("lock.png"))
+            NSApp.terminate(nil)
+        }
+    }
+
+    static func capture(to url: URL) {
+        guard let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }), let view = w.contentView else { return }
+        save(view, url)
+    }
+
+    static func captureSheet(to url: URL) {
+        guard let sheet = NSApp.windows.first(where: { $0.sheetParent != nil })?.contentView else { return }
+        save(sheet, url)
+    }
+
+    static func save(_ view: NSView, _ url: URL) {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+#endif
