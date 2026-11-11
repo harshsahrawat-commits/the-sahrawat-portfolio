@@ -312,11 +312,17 @@ public struct Importer {
     func samePayment(accountId: Int, date: String, amount: Double, direction: String, balance: Double?, ref: String?,
                      description: String) async throws -> Int? {
         struct Candidate: Decodable { let id: Int; let ref: String?; let balanceAfter: Double?; let description: String }
-        let candidates = try await tx.rows(Candidate.self, """
+        let allCandidates = try await tx.rows(Candidate.self, """
         select id, ref, balance_after::float8 as balance_after, description from transactions
         where account_id = $1 and direction = $2 and abs(amount - $3) < 0.005 and abs(date - $4::date) <= 1
         order by abs(date - $4::date), id
         """, [.int(accountId), .text(direction), .double(amount), .text(date)])
+        // Two statement rows with different running balances are two payments, even when their narrations share a
+        // long number (a mandate, a merchant id or the payee's account number).
+        let candidates = allCandidates.filter { c in
+            guard let b = balance, let cb = c.balanceAfter else { return true }
+            return abs(b - cb) < 0.005
+        }
         guard !candidates.isEmpty else { return nil }
         // References: the reference field plus any long number written in the description (UPI and bank references).
         func refs(_ r: String?, _ d: String) -> Set<String> {
