@@ -1,0 +1,26 @@
+# Build output
+.build/
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# Never commit personal data, statements, databases or secrets
+*.pdf
+*.xlsx
+*.xls
+*.csv
+!Tests/**/Fixtures/**/*.csv
+*.sqlite
+*.dump
+*.dmg
+*.p12
+*.key
+.env
+.env.*
+secrets/
+data/
