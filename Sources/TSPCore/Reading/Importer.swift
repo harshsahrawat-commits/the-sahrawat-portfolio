@@ -100,7 +100,10 @@ public struct Importer {
             if !Self.norm(ref).isEmpty { accountIds[Self.norm(ref)] = id }
             statementAccounts.insert(id)
             accountPeople[id] = owner
-            accountTotals[id] = (a["opening_balance"]?.double, a["closing_balance"]?.double)
+            // Two entries can be one account (parts of a long statement with no number printed, or a full number in one
+            // part and a masked one in the other): keep the first opening balance and the last closing balance.
+            let earlier = accountTotals[id]
+            accountTotals[id] = (earlier?.opening ?? a["opening_balance"]?.double, a["closing_balance"]?.double ?? earlier?.closing)
             if let closing = a["closing_balance"]?.double, ["bank", "wallet", "card"].contains(kind) {
                 try await tx.execute("""
                 insert into balances(account_id, as_of, amount, source_doc_id) values ($1, $2::date, $3, $4)

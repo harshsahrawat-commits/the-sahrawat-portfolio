@@ -246,6 +246,30 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(dashes, 1)
     }
 
+    /// A long statement with no account number printed, read in two parts, gives two half entries for one account; the
+    /// totals check still runs on the first opening and the last closing balance.
+    func testHalfEntriesForOneAccountKeepBothTotals() async throws {
+        func row(_ date: String, _ amount: Double, _ balance: Double) -> JSONValue {
+            ["account_ref": "", "date": .string(date), "description": "UPI made up", "amount": .number(amount), "direction": "out", "balance_after": .number(balance)]
+        }
+        func answer(closing: Double) -> JSONValue {
+            ["doc_type": "bank_statement", "institution": "Test Bank", "holder": "Rohan Testkumar", "statement_date": "2026-10-31",
+             "accounts": [["ref": "", "kind": "bank", "institution": "Test Bank", "opening_balance": 1000, "closing_balance": nil, "currency": "INR"],
+                          ["ref": "", "kind": "bank", "institution": "Test Bank", "opening_balance": nil, "closing_balance": .number(closing), "currency": "INR"]],
+             "holdings": [], "investment_transactions": [], "fixed_deposits": [], "insurance_policies": [], "loans": [], "ppf_accounts": [], "unsure": [],
+             "transactions": [row("2026-10-03", 100, 900), row("2026-10-20", 200, 700)]]
+        }
+        let ok = root.appendingPathComponent("long-ok.txt"), off = root.appendingPathComponent("long-off.txt")
+        try Data("A long made-up statement with no account number, adds up".utf8).write(to: ok)
+        try Data("A long made-up statement with no account number, doesn't add up".utf8).write(to: off)
+        model.script = { _ in answer(closing: 700) }
+        guard case .done(let good)? = await engine.upload([ok]).first?.outcome else { return XCTFail() }
+        XCTAssertEqual(good.notSure, 0, "first opening + rows = last closing")
+        model.script = { _ in answer(closing: 650) }
+        guard case .done(let bad)? = await engine.upload([off]).first?.outcome else { return XCTFail() }
+        XCTAssertGreaterThan(bad.notSure, 0, "the opening balance from the first part is kept, so the gap is caught")
+    }
+
     /// Two accounts whose refs have no letters or digits ("", "-") are never merged into one.
     func testBlankRefsDontMergeAccounts() {
         let merged = DocumentReader.merge([
