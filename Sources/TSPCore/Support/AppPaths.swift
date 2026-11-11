@@ -51,3 +51,20 @@ public final class AppLog: @unchecked Sendable {
         }
     }
 }
+
+/// Debug test runs of the app on made-up data. They must never open the real data folder, read the real keychain
+/// or skip the lock on real data.
+public enum ThrowawayRun {
+    /// The data folder a debug run asked for with TSP_DATA_DIR, but only if it is not the real one, inside it,
+    /// or the real sample folder. Nil means: treat this run as the real app.
+    public static func dataFolder(environment: [String: String], real: AppPaths = .standard()) -> AppPaths? {
+        guard let dir = environment["TSP_DATA_DIR"], !dir.isEmpty else { return nil }
+        let root = URL(fileURLWithPath: dir, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
+        let realRoot = real.root.standardizedFileURL.resolvingSymlinksInPath().path
+        let realSample = SampleHousehold.paths(beside: real).root.standardizedFileURL.resolvingSymlinksInPath().path
+        for protected in [realRoot, realSample] where root == protected || root.hasPrefix(protected + "/") || protected.hasPrefix(root + "/") {
+            return nil
+        }
+        return AppPaths(root: URL(fileURLWithPath: root, isDirectory: true))
+    }
+}

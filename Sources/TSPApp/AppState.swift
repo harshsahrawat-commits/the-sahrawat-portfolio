@@ -39,15 +39,18 @@ enum Screen: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     enum Phase: Equatable { case starting, working(String), ready, failed(String) }
 
-    /// Where the real data lives. Debug builds can point elsewhere for trying the app and screenshots.
-    static let realPaths: AppPaths = {
+    /// Debug builds only: a throwaway data folder (TSP_DATA_DIR, never the real one) for trying the app on made-up
+    /// data and for screenshots. Such a run uses an in-memory keychain and may skip the lock; nothing else may.
+    static let throwaway: AppPaths? = {
         #if DEBUG
-        if let dir = ProcessInfo.processInfo.environment["TSP_DATA_DIR"] {
-            return AppPaths(root: URL(fileURLWithPath: dir, isDirectory: true))
-        }
+        return ThrowawayRun.dataFolder(environment: ProcessInfo.processInfo.environment)
+        #else
+        return nil
         #endif
-        return .standard()
     }()
+
+    /// Where the data lives: the real folder, or a debug run's throwaway one.
+    static let realPaths: AppPaths = throwaway ?? .standard()
     static let samplePaths = SampleHousehold.paths(beside: realPaths)
     static let sampleKey = "tsp.sampleMode"
 
@@ -83,14 +86,16 @@ final class AppState: ObservableObject {
     init() {
         var sample = UserDefaults.standard.bool(forKey: Self.sampleKey)
         #if DEBUG
-        if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { sample = true }
+        if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { sample = true }
         #endif
         sampleMode = sample
         engine = Self.makeEngine(sample: sample)
     }
 
     static func makeEngine(sample: Bool) -> Engine {
-        sample ? SampleHousehold.engine(paths: samplePaths) : Engine(paths: realPaths)
+        if sample { return SampleHousehold.engine(paths: samplePaths) }
+        // A debug run on a throwaway folder never reads the real keychain.
+        return throwaway != nil ? Engine(paths: realPaths, secrets: MemorySecretStore()) : Engine(paths: realPaths)
     }
 
     func start() async {
@@ -98,7 +103,7 @@ final class AppState: ObservableObject {
             try await engine.start()
             if sampleMode { try await fillSampleIfEmpty() }
             #if DEBUG
-            if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false }
+            if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false }
             #endif
             phase = .ready
             await reloadPeople()
@@ -164,9 +169,9 @@ final class AppState: ObservableObject {
     /// Touch ID when the lid is open; the Mac password otherwise. macOS chooses.
     func unlock() {
         #if DEBUG
-        // Debug test runs on made-up data never ask for Touch ID.
+        // Debug test runs on a throwaway folder of made-up data never ask for Touch ID. The real data always does.
         let env = ProcessInfo.processInfo.environment
-        if env["TSP_DEMO"] == "1" || env["TSP_SNAPSHOT_DIR"] != nil { locked = false; startDailyWork(); return }
+        if Self.throwaway != nil && (env["TSP_DEMO"] == "1" || env["TSP_SNAPSHOT_DIR"] != nil) { locked = false; startDailyWork(); return }
         #endif
         let context = LAContext()
         context.localizedCancelTitle = "Not now"

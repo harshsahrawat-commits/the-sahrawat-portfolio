@@ -7,7 +7,8 @@ import AppKit
 @MainActor
 enum Snapshots {
     static func runIfRequested(_ app: AppState) {
-        guard let dir = ProcessInfo.processInfo.environment["TSP_SNAPSHOT_DIR"] else { return }
+        // Only ever photographs a throwaway folder of made-up data, never the real data.
+        guard let dir = ProcessInfo.processInfo.environment["TSP_SNAPSHOT_DIR"], AppState.throwaway != nil else { return }
         let out = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         Task { @MainActor in
