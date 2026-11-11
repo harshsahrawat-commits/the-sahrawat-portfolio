@@ -91,28 +91,38 @@ public struct ClaudeClient: ReadingModel {
             throw ClaudeError.http(status, message)
         }
 
-        var text = ""
-        var stopReason: String?
-        for try await line in bytes.lines {
-            guard line.hasPrefix("data:") else { continue }
-            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            guard let event = JSONValue.parse(payload), let type = event["type"]?.string else { continue }
-            switch type {
-            case "content_block_start":
-                // If the first model declined part-way, the fallback model starts the answer again.
-                if event["content_block"]?["type"]?.string == "fallback" { text = "" }
-            case "content_block_delta":
-                if event["delta"]?["type"]?.string == "text_delta", let t = event["delta"]?["text"]?.string { text += t }
-            case "message_delta":
-                if let r = event["delta"]?["stop_reason"]?.string { stopReason = r }
-            case "error":
-                let msg = event["error"]?["message"]?.string ?? "stream error"
-                let kind = event["error"]?["type"]?.string ?? ""
-                throw ClaudeError.http(kind == "overloaded_error" ? 529 : 500, msg)
-            default:
-                break
-            }
+        var collector = StreamCollector()
+        for try await line in bytes.lines { try collector.take(line) }
+        return try collector.finish()
+    }
+}
+
+/// Gathers the answer text from the Messages API's server-sent events.
+struct StreamCollector {
+    var text = ""
+    var stopReason: String?
+
+    mutating func take(_ line: String) throws {
+        guard line.hasPrefix("data:") else { return }
+        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        guard let event = JSONValue.parse(payload), let type = event["type"]?.string else { return }
+        switch type {
+        // After a mid-answer decline the fallback model continues from the partial text on the same
+        // stream, so the text keeps accumulating across the "fallback" block.
+        case "content_block_delta":
+            if event["delta"]?["type"]?.string == "text_delta", let t = event["delta"]?["text"]?.string { text += t }
+        case "message_delta":
+            if let r = event["delta"]?["stop_reason"]?.string { stopReason = r }
+        case "error":
+            let msg = event["error"]?["message"]?.string ?? "stream error"
+            let kind = event["error"]?["type"]?.string ?? ""
+            throw ClaudeError.http(kind == "overloaded_error" ? 529 : 500, msg)
+        default:
+            break
         }
+    }
+
+    func finish() throws -> String {
         switch stopReason {
         case "refusal": throw ClaudeError.refused
         case "max_tokens": throw ClaudeError.tooLong

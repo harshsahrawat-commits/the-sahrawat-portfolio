@@ -261,8 +261,13 @@ public final class MailService: @unchecked Sendable {
         }
     }
 
+    /// A sender ticked after the mailbox is already being read gets its earlier mail read on the next run too.
     public func setDecision(sender: Int, decision: String) async throws {
-        try await db.execute("update mail_senders set decision = $2 where id = $1", [.int(sender), .text(decision)])
+        try await db.execute("""
+        update mail_senders s set decision = $2,
+          backfill_pending = ($2 = 'keep' and s.decision <> 'keep' and exists (select 1 from mailboxes m where m.id = s.mailbox_id and m.last_sync_at is not null))
+        where s.id = $1
+        """, [.int(sender), .text(decision)])
     }
 
     public func confirmSenders(_ mailbox: Int) async throws {
@@ -310,10 +315,15 @@ public final class MailService: @unchecked Sendable {
         let syncStarted = Date()
 
         if !kept.isEmpty {
-            // Gmail searches can be long; ask in groups of 20 senders.
+            // Gmail searches can be long; ask in groups of 20 senders. Senders ticked after reading began
+            // go back as far as a new mailbox does.
+            let pending = Set(try await db.rows(MailSender.self, "select * from mail_senders where mailbox_id = $1 and decision = 'keep' and backfill_pending", [.int(m.id)]).map(\.address))
+            let backfillSince = Date().addingTimeInterval(-Double(backfillDays) * 86400)
             var headers: [MailHeader] = []
-            for group in stride(from: 0, to: kept.count, by: 20).map({ Array(kept[$0..<min($0 + 20, kept.count)]) }) {
-                headers += try await src.headers(since: since, from: group.map(\.address))
+            for (groupSince, senders) in [(since, kept.filter { !pending.contains($0.address) }), (min(since, backfillSince), kept.filter { pending.contains($0.address) })] where !senders.isEmpty {
+                for group in stride(from: 0, to: senders.count, by: 20).map({ Array(senders[$0..<min($0 + 20, senders.count)]) }) {
+                    headers += try await src.headers(since: groupSince, from: group.map(\.address))
+                }
             }
             let keptSet = Set(kept.map(\.address))
             for h in headers where keptSet.contains(h.address) {
@@ -330,6 +340,7 @@ public final class MailService: @unchecked Sendable {
             try await saveSenders(m.id, headers: fresh, decisionForNew: { $0 ? "ask" : "skip" })
             try await db.execute("update mailboxes set last_new_sender_check = now() where id = $1", [.int(m.id)])
         }
+        try await db.execute("update mail_senders set backfill_pending = false where mailbox_id = $1 and backfill_pending", [.int(m.id)])
         try await db.execute("update mailboxes set last_sync_at = $2::timestamptz, status_note = null where id = $1",
                              [.int(m.id), .text(ISO8601DateFormatter().string(from: syncStarted))])
         return result

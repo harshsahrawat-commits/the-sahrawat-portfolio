@@ -104,8 +104,13 @@ public final class DocumentReader: @unchecked Sendable {
             return .failed("No readable text found.")
         }
 
-        // 2. Personal details out, before anything leaves the Mac.
+        // 2. Personal details out, before anything leaves the Mac. Without the family's names there is
+        // nothing to remove them by, so nothing is sent.
         let people = (try? await db.rows(Person.self, "select * from people")) ?? []
+        guard !people.isEmpty else {
+            await setStatus(id, "failed", note: "Add the family's names first, then try again")
+            return .failed("Add the family's names first, so they can be removed before anything is read.")
+        }
         let redactor = Redactor(family: people.map { .init(personId: $0.id, name: $0.name) })
         let redaction = redactor.redact(text)
         let guess = Classifier.guess(text: text, fileName: doc.fileName)

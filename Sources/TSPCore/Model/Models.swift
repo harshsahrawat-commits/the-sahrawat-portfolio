@@ -290,6 +290,7 @@ public struct MailSender: Codable, Identifiable, Hashable, Sendable {
     public var decision: String
     public var firstSeen: String?
     public var lastSeen: String?
+    public var backfillPending: Bool?
 }
 
 public struct ChangeBatch: Codable, Identifiable, Hashable, Sendable {

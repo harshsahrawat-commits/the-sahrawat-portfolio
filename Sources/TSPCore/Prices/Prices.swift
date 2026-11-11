@@ -142,9 +142,16 @@ public final class PriceUpdater: @unchecked Sendable {
         return result
     }
 
+    /// The latest dollar rate. If none has been fetched yet, it is fetched now (the ECB rate; nothing personal is sent).
     public func latestFX() async -> (rate: Double, date: String)? {
         struct Row: Decodable { let rate: Double; let date: String }
-        guard let r = try? await db.row(Row.self, "select rate::float8 as rate, date::text as date from fx_rates where pair = 'USDINR' order by date desc limit 1") else { return nil }
-        return (r.rate, r.date)
+        if let r = try? await db.row(Row.self, "select rate::float8 as rate, date::text as date from fx_rates where pair = 'USDINR' order by date desc limit 1") {
+            return (r.rate, r.date)
+        }
+        guard let data = try? await get(Self.fxURL), let v = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let rate = v["rates"]?["INR"]?.double, let date = v["date"]?.string else { return nil }
+        try? await db.execute("insert into fx_rates(pair, date, rate, source) values ('USDINR', $1::date, $2, 'ECB via Frankfurter') on conflict (pair, date) do update set rate = excluded.rate",
+                              [.text(date), .double(rate)])
+        return (rate, date)
     }
 }

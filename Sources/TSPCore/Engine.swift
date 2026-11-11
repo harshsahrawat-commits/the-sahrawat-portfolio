@@ -132,15 +132,56 @@ public final class Engine: @unchecked Sendable {
         return count
     }
 
-    /// Money moved between two family accounts is a transfer, not income or spending.
+    /// Money moved between two family accounts is a transfer, not income or spending. A pair counts only when
+    /// the amounts match, the dates are within two days, and one side names the other: "self", the other
+    /// account's last four digits, or the other account owner's name. Ambiguous pairs are left alone.
+    /// The change is one undoable step in History.
     public func markTransfers() async throws {
-        try await db.execute("""
-        update transactions t set is_transfer = true, category = 'Transfer', category_by = 'rule'
-        from transactions o
-        where t.id <> o.id and t.account_id <> o.account_id and t.amount = o.amount and t.direction <> o.direction
-          and abs(t.date - o.date) <= 2 and not t.is_transfer and coalesce(t.category_by, '') <> 'you'
-          and (t.description ~* '(neft|imps|rtgs|upi|transfer|trf|self)')
+        struct Row: Decodable {
+            let id: Int; let accountId: Int; let date: String; let description: String; let amount: Double
+            let direction: String; let personId: Int?; let number: String?
+        }
+        let rows = try await db.rows(Row.self, """
+        select t.id, t.account_id, t.date::text as date, t.description, t.amount::float8 as amount, t.direction, a.person_id, a.number
+        from transactions t join accounts a on a.id = t.account_id
+        where not t.is_transfer and coalesce(t.category_by, '') <> 'you'
         """)
+        let people = try await store.people()
+
+        func names(_ personId: Int?) -> [[String]] {
+            guard let p = people.first(where: { $0.id == personId }) else { return [] }
+            return [p.name.uppercased().split(whereSeparator: { !$0.isLetter }).map(String.init).filter { $0.count >= 3 }]
+        }
+        func mentions(_ t: Row, _ other: Row) -> Bool {
+            let d = t.description.uppercased()
+            if d.contains("SELF") || d.contains("OWN ACCOUNT") || d.contains("OWN A/C") { return true }
+            let last4 = String((other.number ?? "").filter(\.isNumber).suffix(4))
+            if last4.count == 4 && d.contains(last4) { return true }
+            let words = Set(d.split(whereSeparator: { !$0.isLetter }).map(String.init))
+            return names(other.personId).contains { parts in
+                guard let first = parts.first, words.contains(first) else { return false }
+                return parts.count == 1 || parts.dropFirst().contains(where: words.contains)
+            }
+        }
+        func partners(_ t: Row) -> [Row] {
+            rows.filter { o in
+                o.id != t.id && o.accountId != t.accountId && o.direction != t.direction && abs(o.amount - t.amount) < 0.005 &&
+                abs(Dates.daysBetween(t.date, o.date) ?? 99) <= 2 && (mentions(t, o) || mentions(o, t))
+            }
+        }
+        var ids: Set<Int> = []
+        for t in rows where t.direction == "out" {
+            let ps = partners(t)
+            guard ps.count == 1, let o = ps.first, partners(o).map(\.id) == [t.id] else { continue }
+            ids.insert(t.id)
+            ids.insert(o.id)
+        }
+        guard !ids.isEmpty else { return }
+        _ = try await db.batch("Marked transfers between family accounts", source: "manual") { tx in
+            for id in ids {
+                try await tx.update("transactions", id: id, ["is_transfer": true, "category": "Transfer", "category_by": "rule"])
+            }
+        }
     }
 
     // MARK: - Daily work

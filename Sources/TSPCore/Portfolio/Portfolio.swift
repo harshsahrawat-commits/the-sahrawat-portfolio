@@ -46,12 +46,14 @@ public enum Portfolio {
     /// Value of a holding in rupees (US holdings converted at the day's rate).
     public static func rupees(_ h: Holding, fx: Double?) -> Double? {
         guard let v = h.value else { return nil }
-        return h.currency == "USD" ? v * (fx ?? 0) : v
+        if h.currency == "USD" { return fx.map { v * $0 } }
+        return v
     }
 
     public static func rupeeCost(_ h: Holding, fx: Double?) -> Double? {
         guard let c = h.cost else { return nil }
-        return h.currency == "USD" ? c * (fx ?? 0) : c
+        if h.currency == "USD" { return fx.map { c * $0 } }
+        return c
     }
 
     public static func snapshot(store: Store, prices: PriceUpdater, person: Int?) async throws -> PortfolioSnapshot {

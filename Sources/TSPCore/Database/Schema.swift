@@ -9,7 +9,68 @@ public enum Schema {
         "loans", "review_items", "category_rules",
     ]
 
-    public static let migrations: [String] = [migration1]
+    public static let migrations: [String] = [migration1, migration2]
+
+    /// Safer undo: only the columns a change touched are put back, and only if nothing changed them since.
+    /// Price refreshes are ignored. A later change in the way stops the undo and is named.
+    /// Also lets a newly ticked mail sender have its earlier mail read.
+    static let migration2 = """
+    alter table mail_senders add column if not exists backfill_pending boolean not null default false;
+
+    create or replace function tsp_undo_batch(target bigint) returns int language plpgsql as $$
+    declare
+      r record; cur jsonb; k text; n int := 0; blocker text; setlist text; changed text[];
+      -- Market prices and "which file it came from" pointers don't count as someone's change.
+      ignored text[] := array['last_price', 'last_price_date', 'price_source', 'updated_at', 'symbol', 'source_doc_id'];
+    begin
+      if exists (select 1 from batches where id = target and undone_at is not null) then
+        raise exception 'TSP_ALREADY_UNDONE';
+      end if;
+      for r in select * from change_log where batch_id = target order by id desc loop
+        execute format('select to_jsonb(t) from %I t where id = $1', r.table_name) into cur using r.row_id;
+        select coalesce(b.label, 'an automatic change') into blocker
+          from change_log c left join batches b on b.id = c.batch_id
+          where c.table_name = r.table_name and c.row_id = r.row_id and c.id > r.id and c.batch_id is distinct from target
+            and (b.id is null or b.undone_at is null)
+          order by c.id desc limit 1;
+        if r.action = 'insert' then
+          if cur is null then
+            n := n + 1;
+            continue;
+          end if;
+          if (cur - ignored) <> (r.after - ignored) then
+            raise exception 'TSP_BLOCKED:%', coalesce(blocker, 'a later change');
+          end if;
+          execute format('delete from %I where id = $1', r.table_name) using r.row_id;
+        elsif r.action = 'delete' then
+          if cur is not null then
+            raise exception 'TSP_BLOCKED:%', coalesce(blocker, 'a later change');
+          end if;
+          execute format('insert into %I select * from jsonb_populate_record(null::%I, $1)', r.table_name, r.table_name) using r.before;
+        else
+          if cur is null then
+            raise exception 'TSP_BLOCKED:%', coalesce(blocker, 'a later change');
+          end if;
+          changed := array(select e.key from jsonb_each(r.after) e
+                           where not (e.key = any(ignored)) and (r.before -> e.key) is distinct from e.value);
+          foreach k in array changed loop
+            if (cur -> k) is distinct from (r.after -> k) then
+              raise exception 'TSP_BLOCKED:%', coalesce(blocker, 'a later change');
+            end if;
+          end loop;
+          if coalesce(array_length(changed, 1), 0) > 0 then
+            select string_agg(format('%I = x.%I', c, c), ', ') into setlist from unnest(changed) c;
+            execute format('update %I t set %s from jsonb_populate_record(null::%I, $1) x where t.id = $2',
+                           r.table_name, setlist, r.table_name) using r.before, r.row_id;
+          end if;
+        end if;
+        n := n + 1;
+      end loop;
+      update batches set undone_at = now() where id = target;
+      update batches set undo_of = target where id = nullif(current_setting('tsp.batch', true), '')::bigint;
+      return n;
+    end $$;
+    """
 
     static let migration1 = """
     create table if not exists meta (key text primary key, value text not null);

@@ -90,6 +90,7 @@ public struct Importer {
                 try await tx.execute("""
                 insert into balances(account_id, as_of, amount, source_doc_id) values ($1, $2::date, $3, $4)
                 on conflict (account_id, as_of) do update set amount = excluded.amount, source_doc_id = excluded.source_doc_id
+                where balances.amount is distinct from excluded.amount
                 """, [.int(id), .text(statementDate), .double(closing), .opt(documentId)])
             }
         }
@@ -327,11 +328,16 @@ public struct Importer {
 
     // MARK: - Holdings
 
-    func findHolding(isin: String?, symbol: String?, name: String, accountId: Int?, kind: String) async throws -> Holding? {
+    /// Finds the same holding: in the same account, or (when the account isn't known) one that belongs to the
+    /// same person or to nobody yet. Another family member's holding is never matched.
+    func findHolding(isin: String?, symbol: String?, name: String, accountId: Int?, kind: String, person: Int?) async throws -> Holding? {
         let all = try await tx.rows(Holding.self, """
         select h.*, null as institution, null as account_number from holdings h
-        where ($1::int is null or h.account_id = $1 or h.account_id is null)
-        """, [.opt(accountId)])
+        where ($1::int is not null and h.account_id = $1)
+           or ((h.account_id is null or $1::int is null)
+               and (($2::int is not null and (h.person_id = $2 or h.person_id is null)) or ($2::int is null and h.person_id is null)))
+        order by (h.account_id is not distinct from $1::int) desc, (h.person_id is not distinct from $2::int) desc, h.id
+        """, [.opt(accountId), .opt(person)])
         if let isin, !isin.isEmpty, let h = all.first(where: { $0.isin?.uppercased() == isin.uppercased() }) { return h }
         if let symbol, !symbol.isEmpty, let h = all.first(where: { $0.symbol?.uppercased() == symbol.uppercased() && $0.kind == kind }) { return h }
         let n = Self.norm(name)
@@ -347,12 +353,12 @@ public struct Importer {
             "account_id": .from(accountId), "person_id": .from(person), "kind": .string(kind), "name": .string(name),
             "isin": .from(isin), "symbol": .from(symbol), "plan": .from(h["plan"]?.string), "metal": .from(h["metal"]?.string ?? Self.metalFromName(name)),
             "currency": .string(currency), "statement_value": .from(h["value"]?.double), "statement_date": .string(asOf),
-            "source_doc_id": .from(documentId), "updated_at": .string(ISO8601DateFormatter().string(from: Date())),
+            "source_doc_id": .from(documentId),
         ]
         if let invested = h["invested"]?.double { values["invested"] = .number(invested) }
         if let avg = h["avg_cost"]?.double { values["avg_cost"] = .number(avg) }
 
-        if let existing = try await findHolding(isin: isin, symbol: symbol, name: name, accountId: accountId, kind: kind) {
+        if let existing = try await findHolding(isin: isin, symbol: symbol, name: name, accountId: accountId, kind: kind, person: person) {
             if let existingAsOf = existing.asOf, existingAsOf > asOf {
                 // The app already knows newer purchases or sales. Compare what it expected on the statement date.
                 let later = try await tx.scalarDouble("""
@@ -409,24 +415,31 @@ public struct Importer {
         let units = t["units"]?.double
         let amount = t["amount"]?.double
         let accountId = try await accountFor(t["account_ref"]?.string, kind == "mutual_fund" ? "folio" : (kind == "stock_us" ? "broker_us" : "demat"))
-        let key = "\(Self.norm(isin ?? symbol ?? name))|\(date)|\(type)|\(Self.r2(units))|\(Self.r2(amount))|\(Self.norm(t["ref"]?.string))"
+        let owner: Int?
+        if let accountId { owner = try await tx.scalarInt("select person_id from accounts where id = $1", [.int(accountId)]) ?? holderPerson }
+        else { owner = holderPerson }
 
-        // Same purchase from a different source (email vs statement) may lack a reference: match on the rest.
-        let looseKey = "\(Self.norm(isin ?? symbol ?? name))|\(date)|\(type)|\(Self.r2(units))|\(Self.r2(amount))|"
-        if try await tx.scalarInt("select count(*) from investment_txns where dedup_key = $1 or dedup_key like $2 || '%'", [.text(key), .text(looseKey)]) ?? 0 > 0 {
-            return false
-        }
-
-        var holding = try await findHolding(isin: isin, symbol: symbol, name: name, accountId: accountId, kind: kind)
-        if holding == nil {
+        var holding = try await findHolding(isin: isin, symbol: symbol, name: name, accountId: accountId, kind: kind, person: owner)
+        if let h = holding {
+            // The same purchase seen twice (an email and a statement, one maybe without a reference) is one purchase,
+            // but only within the same holding: two people's identical SIPs are two purchases.
+            let seen = try await tx.scalarInt("""
+            select count(*) from investment_txns
+            where holding_id = $1 and date = $2::date and type = $3
+              and coalesce(round(units, 4), -1) = coalesce(round($4::numeric, 4), -1)
+              and coalesce(round(amount, 2), -1) = coalesce(round($5::numeric, 2), -1)
+            """, [.int(h.id), .text(date), .text(type), .opt(units), .opt(amount)]) ?? 0
+            if seen > 0 { return false }
+        } else {
             let id = try await tx.insert("holdings", [
-                "account_id": .from(accountId), "person_id": .from(holderPerson), "kind": .string(kind), "name": .string(name),
+                "account_id": .from(accountId), "person_id": .from(owner), "kind": .string(kind), "name": .string(name),
                 "isin": .from(isin), "symbol": .from(symbol), "metal": .from(Self.metalFromName(name)), "units": 0,
                 "currency": .string(kind == "stock_us" ? "USD" : "INR"), "as_of": .string(date), "source_doc_id": .from(documentId),
             ])
             holding = try await tx.row(Holding.self, "select h.*, null as institution, null as account_number from holdings h where id = $1", [.int(id)])
         }
         guard let h = holding else { return false }
+        let key = "\(h.id)|\(date)|\(type)|\(Self.r2(units))|\(Self.r2(amount))|\(Self.norm(t["ref"]?.string))"
         try await tx.insert("investment_txns", [
             "holding_id": .number(Double(h.id)), "date": .string(date), "type": .string(type), "units": .from(units),
             "price": .from(t["price"]?.double), "amount": .from(amount), "ref": .from(t["ref"]?.string),

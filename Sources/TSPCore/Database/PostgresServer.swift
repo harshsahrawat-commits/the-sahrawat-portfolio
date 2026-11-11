@@ -133,10 +133,25 @@ public final class PostgresServer: @unchecked Sendable {
         try run("pg_dump", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "-Fc", "-f", url.path, databaseName])
     }
 
-    /// Replaces the database with a dump. Used by Restore.
+    /// Replaces the database with a dump. The dump is first restored into a separate database; the live one is
+    /// swapped out only after that succeeds, so a failed restore leaves everything as it was.
     public func restore(from url: URL) throws {
-        try run("dropdb", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "--if-exists", "--force", databaseName])
-        try run("createdb", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, databaseName])
-        try run("pg_restore", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "-d", databaseName, "--no-owner", url.path])
+        let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
+        let staging = databaseName + "_restore"
+        let old = databaseName + "_before_restore"
+        try run("dropdb", host + ["--if-exists", "--force", staging])
+        try run("createdb", host + [staging])
+        do {
+            try run("pg_restore", host + ["-d", staging, "--no-owner", "--exit-on-error", url.path])
+        } catch {
+            _ = try? run("dropdb", host + ["--if-exists", "--force", staging], allowFailure: true)
+            throw error
+        }
+        try run("dropdb", host + ["--if-exists", "--force", old])
+        try run("psql", host + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+                                "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(databaseName)' and pid <> pg_backend_pid()",
+                                "-c", "alter database \(databaseName) rename to \(old)",
+                                "-c", "alter database \(staging) rename to \(databaseName)"])
+        _ = try? run("dropdb", host + ["--if-exists", "--force", old], allowFailure: true)
     }
 }

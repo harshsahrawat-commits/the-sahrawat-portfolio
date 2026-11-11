@@ -133,19 +133,45 @@ public final class Redactor {
 
     // MARK: - Rules
 
-    /// UPI handles that carry a phone number or a family name are personal; merchant handles stay.
+    /// Words that are safe to send: merchants, banks, payment words. Anything else in a payment narration
+    /// may be a person's name and is removed.
+    static let keepWords: Set<String> = {
+        var w = businessWords
+        for entry in Categorizer.builtIn { for phrase in entry.words { for part in phrase.split(separator: " ") { w.insert(String(part).uppercased()) } } }
+        w.formUnion(["CR", "DR", "UPI", "NEFT", "IMPS", "RTGS", "MMT", "BIL", "INF", "ACH", "NACH", "POS", "ECOM", "INB", "IB", "MB", "TO",
+                     "BY", "FROM", "PAYMENT", "BILL", "RECHARGE", "ORDER", "COLLECT", "REQUEST", "MANDATE", "AUTOPAY", "REF", "TXN",
+                     "SENT", "RECEIVED", "PAID", "TRF", "OWN", "REVERSAL", "MERCHANT", "ONLINE", "WALLET", "LOAD", "TOPUP"])
+        w.formUnion(bankCodes)
+        return w
+    }()
+
+    /// The first four letters of Indian bank IFSC codes, so bank names in narrations stay readable.
+    static let bankCodes: Set<String> = ["HDFC", "ICIC", "SBIN", "PUNB", "YESB", "UTIB", "KKBK", "CNRB", "BARB", "IDIB", "UBIN", "BKID",
+                                         "IOBA", "INDB", "FDRL", "IDFB", "AIRP", "PYTM", "MAHB", "CBIN", "PSIB", "UCBA", "JAKA", "KARB",
+                                         "SIBL", "CIUB", "DBSS", "HSBC", "SCBL", "CITI", "RATN", "AUBL", "ESFB", "KVBL", "TMBL", "DLXB",
+                                         "SRCB", "NKGS", "IBKL", "BDBL", "FINO", "JIOP", "UJVN", "SURY", "EQUB", "ICBK", "DEUT", "BOFA"]
+
+    /// UPI ids name the person behind them (phone numbers, names), so every id is replaced
+    /// unless it plainly belongs to a known merchant.
     private func replaceUPI(_ s: String) -> String {
-        replace(regex: #"\b[A-Za-z0-9._\-]{2,}@[A-Za-z]{2,}\b"#, in: s, kind: "UPI") { [family] handle in
-            let local = handle.split(separator: "@").first.map(String.init) ?? handle
-            let digits = local.filter(\.isNumber).count
-            if digits >= 4 { return false }
-            let lower = local.lowercased()
-            let personal = family.contains { m in
-                m.name.lowercased().split(separator: " ").contains { $0.count >= 3 && lower.contains($0) }
-            }
-            return !personal
+        replace(regex: #"\b[A-Za-z0-9._\-]{2,}@[A-Za-z]{2,}\b"#, in: s, kind: "UPI") { handle in
+            let raw = handle.split(separator: "@").first.map(String.init) ?? handle
+            // Ids with several digits carry phone or account numbers, even under a merchant's name.
+            guard raw.filter(\.isNumber).count < 4 else { return false }
+            let local = raw.uppercased().filter(\.isLetter)
+            guard local.count >= 4 else { return false }
+            return Self.merchantHandles.contains { local == $0 || (local.hasPrefix($0) && $0.count >= 5) }
         }
     }
+
+    static let merchantHandles: Set<String> = {
+        var m: Set<String> = []
+        for entry in Categorizer.builtIn { for phrase in entry.words { let w = phrase.uppercased().filter(\.isLetter); if w.count >= 4 { m.insert(w) } } }
+        m.formUnion(["AMAZON", "AMAZONPAY", "FLIPKART", "SWIGGY", "ZOMATO", "UBER", "OLACABS", "IRCTC", "AIRTEL", "JIO", "BESCOM",
+                     "BLINKIT", "ZEPTO", "BIGBASKET", "MYNTRA", "NETFLIX", "SPOTIFY", "GOOGLE", "PHONEPE", "PAYTM", "RAZORPAY",
+                     "CASHFREE", "BILLDESK", "ZERODHA", "GROWW", "KOTAKSEC", "CRED", "INDIANOIL", "BHARATGAS", "TATAPOWER"])
+        return m
+    }()
 
     private func replaceLabelledIDs(_ s: String) -> String {
         let labels = Self.idLabels.sorted { $0.count > $1.count }.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
@@ -276,22 +302,27 @@ public final class Redactor {
         return lines.joined(separator: "\n")
     }
 
-    /// Names of people paid or paying, inside UPI/NEFT/IMPS/RTGS descriptions.
+    /// Names of people paid or paying, inside UPI/NEFT/IMPS/RTGS narrations (and the line after, where
+    /// narrations often wrap). Any one- to four-word part made only of letters is removed unless one of
+    /// its words is a merchant, bank or payment word.
     private func replacePayees(_ s: String) -> String {
         var lines = s.components(separatedBy: "\n")
+        let markers = ["UPI", "NEFT", "IMPS", "RTGS", "MMT", "BIL/", "INF/", "TRANSFER", "TRF"]
+        var previousWasNarration = false
         for (i, line) in lines.enumerated() {
             let upper = line.uppercased()
-            guard ["UPI", "NEFT", "IMPS", "RTGS", "MMT", "BIL/", "INF/"].contains(where: { upper.contains($0) }) else { continue }
+            let isNarration = markers.contains(where: { upper.contains($0) })
+            defer { previousWasNarration = isNarration }
+            guard isNarration || previousWasNarration else { continue }
             var newLine = line
-            let segments = line.components(separatedBy: CharacterSet(charactersIn: "/|:-*"))
-            for raw in segments {
+            for raw in line.components(separatedBy: CharacterSet(charactersIn: "/|:-*")) {
                 let seg = raw.trimmingCharacters(in: .whitespaces)
-                let words = seg.split(separator: " ")
-                guard (2...4).contains(words.count), seg.count >= 5,
-                      words.allSatisfy({ $0.count >= 2 && $0.allSatisfy(\.isLetter) }),
-                      !words.contains(where: { Self.businessWords.contains($0.uppercased()) }),
-                      !seg.hasPrefix("[") else { continue }
-                newLine = newLine.replacingOccurrences(of: seg, with: token("PAYEE", for: seg))
+                guard !seg.isEmpty, !seg.hasPrefix("[") else { continue }
+                let words = seg.split(separator: " ").map(String.init)
+                guard (1...4).contains(words.count), words.allSatisfy({ $0.count >= 2 && $0.allSatisfy(\.isLetter) }) else { continue }
+                if words.count == 1 && words[0].count < 3 { continue }
+                if words.contains(where: { Self.keepWords.contains($0.uppercased()) }) { continue }
+                newLine = replaceWord(seg, in: newLine, with: token("PAYEE", for: seg))
             }
             lines[i] = newLine
         }

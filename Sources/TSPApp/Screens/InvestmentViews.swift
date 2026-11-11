@@ -47,6 +47,10 @@ struct HoldingsView: View {
                 if (snap?.lines ?? []).isEmpty {
                     EmptyState(icon: "hold", title: "Nothing yet", detail: "Upload a statement or add items on each page.")
                 }
+                if snap?.fx == nil, snap?.lines.contains(where: { $0.kind == "stock_us" }) == true {
+                    Text("US holdings are left out of the totals until the dollar rate is fetched.")
+                        .font(.small).foregroundStyle(Color.muted).padding(.top, 12)
+                }
                 if let fx = snap?.fx {
                     Text("US holdings shown in rupees at \(Money.full(fx, paise: true)) a dollar (\(Dates.short(snap?.fxDate))).")
                         .font(.small).foregroundStyle(Color.muted).padding(.top, 12)

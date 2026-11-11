@@ -1,4 +1,5 @@
 import Foundation
+import PostgresNIO
 
 /// Reads and writes for every screen. Every write goes through a change batch so it can be undone.
 public final class Store: @unchecked Sendable {
@@ -169,13 +170,31 @@ public final class Store: @unchecked Sendable {
         """, [.int(limit)])
     }
 
+    public enum UndoError: Error, LocalizedError {
+        case blocked(String), alreadyUndone
+        public var errorDescription: String? {
+            switch self {
+            case .blocked(let label): return "Undo \"\(label)\" first. It changed the same thing later."
+            case .alreadyUndone: return "This change was already undone."
+            }
+        }
+    }
+
+    /// Undoes one batch. Refuses, naming the change in the way, if something later touched the same items.
     public func undo(batch: Int) async throws -> Int {
         let label = try await db.scalarText("select label from batches where id = $1", [.int(batch)]) ?? "change"
-        let (count, _) = try await db.batch("Undo: \(label)", source: "undo") { tx in
-            try await tx.scalarInt("select tsp_undo_batch($1)", [.int(batch)]) ?? 0
+        do {
+            let (count, _) = try await db.batch("Undo: \(label)", source: "undo") { tx in
+                try await tx.scalarInt("select tsp_undo_batch($1)", [.int(batch)]) ?? 0
+            }
+            try await db.execute("update documents set status = 'undone' where batch_id = $1", [.int(batch)])
+            return count
+        } catch let error as PSQLError {
+            let message = error.serverInfo?[.message] ?? ""
+            if message.hasPrefix("TSP_BLOCKED:") { throw UndoError.blocked(String(message.dropFirst("TSP_BLOCKED:".count))) }
+            if message.hasPrefix("TSP_ALREADY_UNDONE") { throw UndoError.alreadyUndone }
+            throw error
         }
-        try await db.execute("update documents set status = 'undone' where batch_id = $1", [.int(batch)])
-        return count
     }
 
     // MARK: Mail
