@@ -37,17 +37,23 @@ enum Screen: String, CaseIterable, Identifiable {
 
 @MainActor
 final class AppState: ObservableObject {
-    enum Phase: Equatable { case starting, ready, failed(String) }
+    enum Phase: Equatable { case starting, working(String), ready, failed(String) }
 
-    let engine: Engine = {
+    /// Where the real data lives. Debug builds can point elsewhere for trying the app and screenshots.
+    static let realPaths: AppPaths = {
         #if DEBUG
-        // Debug builds only: a separate data folder with made-up data, for trying the app and screenshots.
         if let dir = ProcessInfo.processInfo.environment["TSP_DATA_DIR"] {
-            return Engine(paths: AppPaths(root: URL(fileURLWithPath: dir, isDirectory: true)))
+            return AppPaths(root: URL(fileURLWithPath: dir, isDirectory: true))
         }
         #endif
-        return Engine()
+        return .standard()
     }()
+    static let samplePaths = SampleHousehold.paths(beside: realPaths)
+    static let sampleKey = "tsp.sampleMode"
+
+    /// The made-up sample family is shown instead of the real data. They live in separate folders and never mix.
+    @Published private(set) var sampleMode: Bool
+    @Published private(set) var engine: Engine
     @Published var phase: Phase = .starting
     @Published var locked = true
     @Published var unlockMessage: String?
@@ -74,14 +80,25 @@ final class AppState: ObservableObject {
 
     var store: Store { engine.store }
 
+    init() {
+        var sample = UserDefaults.standard.bool(forKey: Self.sampleKey)
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { sample = true }
+        #endif
+        sampleMode = sample
+        engine = Self.makeEngine(sample: sample)
+    }
+
+    static func makeEngine(sample: Bool) -> Engine {
+        sample ? SampleHousehold.engine(paths: samplePaths) : Engine(paths: realPaths)
+    }
+
     func start() async {
         do {
             try await engine.start()
+            if sampleMode { try await fillSampleIfEmpty() }
             #if DEBUG
-            if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" {
-                try await DemoData.seed(engine)
-                locked = false
-            }
+            if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false }
             #endif
             phase = .ready
             await reloadPeople()
@@ -90,6 +107,52 @@ final class AppState: ObservableObject {
             phase = .failed(error.localizedDescription)
         }
         observeLocking()
+    }
+
+    private func fillSampleIfEmpty() async throws {
+        guard (try await engine.db.scalarInt("select count(*) from people") ?? 0) == 0 else { return }
+        phase = .working("Making the sample family")
+        try await SampleHousehold.load(into: engine)
+    }
+
+    // MARK: Sample data
+
+    /// Shows the made-up family. The real data is closed, not touched, and comes back when sample data is removed.
+    func showSample() async {
+        guard !sampleMode else { return }
+        await switchEngine(sample: true, working: "Making the sample family")
+        if phase == .ready { show("Sample family loaded. Nothing here is real.") }
+    }
+
+    /// Deletes the sample folder in one step and goes back to the real data.
+    func removeSample() async {
+        guard sampleMode else { return }
+        await switchEngine(sample: false, working: "Removing the sample data")
+        if phase == .ready { show("Sample data removed") }
+    }
+
+    private func switchEngine(sample: Bool, working: String) async {
+        sheet = nil
+        phase = .working(working)
+        await engine.stop()
+        do {
+            if !sample { try SampleHousehold.remove(Self.samplePaths) }
+            sampleMode = sample
+            UserDefaults.standard.set(sample, forKey: Self.sampleKey)
+            engine = Self.makeEngine(sample: sample)
+            try await engine.start()
+            if sample { try await fillSampleIfEmpty() }
+            screen = .home
+            openProperty = nil
+            person = nil
+            phase = .ready
+            await reloadPeople()
+            await afterChange()
+            // Fresh prices (and the sample mailboxes) for the data now showing.
+            Task { await runDaily(force: false) }
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
     }
 
     func label(for personId: Int?) -> String {
@@ -101,7 +164,7 @@ final class AppState: ObservableObject {
     /// Touch ID when the lid is open; the Mac password otherwise. macOS chooses.
     func unlock() {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false; return }
+        if ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false; startDailyWork(); return }
         #endif
         let context = LAContext()
         context.localizedCancelTitle = "Not now"

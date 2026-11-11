@@ -22,12 +22,16 @@ public final class Engine: @unchecked Sendable {
     public private(set) var prices: PriceUpdater!
     public private(set) var backup: BackupManager!
     let model: ReadingModel
+    /// Set only for the made-up sample family: its mailboxes are folders of made-up emails, never real ones.
+    public let sampleMail: URL?
+    public var isSample: Bool { sampleMail != nil }
 
-    public init(paths: AppPaths = .standard(), secrets: SecretStore = Keychain(), model: ReadingModel? = nil) {
+    public init(paths: AppPaths = .standard(), secrets: SecretStore = Keychain(), model: ReadingModel? = nil, sampleMail: URL? = nil) {
         self.paths = paths
         self.secrets = secrets
         self.server = PostgresServer(paths: paths)
         self.model = model ?? ClaudeClient(secrets: secrets)
+        self.sampleMail = sampleMail
     }
 
     public func start() async throws {
@@ -38,7 +42,7 @@ public final class Engine: @unchecked Sendable {
         try await Schema.migrate(db)
         store = Store(db: db)
         reader = DocumentReader(db: db, paths: paths, secrets: secrets, model: model)
-        mail = MailService(db: db, secrets: secrets, reader: reader)
+        mail = MailService(db: db, secrets: secrets, reader: reader, sampleMail: sampleMail)
         prices = PriceUpdater(db: db)
         backup = BackupManager(server: server, paths: paths, secrets: secrets)
         backup.clearLeftovers()
@@ -233,7 +237,7 @@ public final class Engine: @unchecked Sendable {
         if people.isEmpty {
             items.append(.init(id: "people", kind: .people, title: "Add the family", detail: "Names stay on this Mac", refId: nil))
         }
-        if !hasClaudeKey {
+        if !isSample && !hasClaudeKey {
             items.append(.init(id: "key", kind: .key, title: "Claude key missing", detail: "Files can't be read yet", refId: nil))
         }
         for d in (try? await db.rows(DocumentRow.self, "select * from documents where status in ('locked','failed') order by added_at desc limit 20")) ?? [] {
@@ -258,7 +262,7 @@ public final class Engine: @unchecked Sendable {
         }
         let lastBackup = (try? await store.setting("backup.last")).flatMap(Timestamp.parse)
         let anyData = ((try? await db.scalarInt("select count(*) from documents")) ?? 0) > 0
-        if anyData && (lastBackup == nil || Date().timeIntervalSince(lastBackup!) > 30 * 86400) {
+        if anyData && !isSample && (lastBackup == nil || Date().timeIntervalSince(lastBackup!) > 30 * 86400) {
             items.append(.init(id: "backup", kind: .backup, title: lastBackup == nil ? "No backup yet" : "Backup is over a month old",
                                detail: "Plug in the pen drive", refId: nil))
         }

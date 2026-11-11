@@ -28,6 +28,13 @@ enum Snapshots {
             capture(to: out.appendingPathComponent("property-detail.png"))
             app.openProperty = nil
             app.screen = .home
+            // The folded menu and the hidden "Needs you" tile.
+            let defaults = UserDefaults.standard
+            let navWide = defaults.object(forKey: "tsp.navWide"), needsOpen = defaults.object(forKey: "tsp.needsOpen")
+            defaults.set(false, forKey: "tsp.navWide"); defaults.set(false, forKey: "tsp.needsOpen")
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            capture(to: out.appendingPathComponent("home-folded.png"))
+            defaults.set(navWide ?? true, forKey: "tsp.navWide"); defaults.set(needsOpen ?? true, forKey: "tsp.needsOpen")
             app.sheet = .settings
             try? await Task.sleep(nanoseconds: 1_600_000_000)
             captureSheet(to: out.appendingPathComponent("settings.png"))
