@@ -13,7 +13,7 @@ Harsh, 2026-11-11: "I'm happy with your pick for 3".
 
 ## Report as Important
 
-- A PAN, account, folio or card number, Aadhaar, phone number, email or postal address reaches Claude or leaves the Mac.
+- A PAN, account, folio or card number, Aadhaar, phone number, email or postal address leaves the Mac for anywhere other than Claude reading a statement (for example in a price request, a Firecrawl search, a log or GitHub). Statements going to Claude as they are is Harsh's decision (2026-11-12, "lets go with option A").
 - A password or key is stored, logged, backed up, committed or sent anywhere outside the Mac keychain.
 - A money figure is wrong, counted twice, or lost.
 - A change skips the change history, or cannot be undone.

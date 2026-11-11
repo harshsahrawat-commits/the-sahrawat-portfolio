@@ -80,7 +80,8 @@ final class PipelineTests: XCTestCase {
     ]
 
     func bankAnswer(_ text: String) -> JSONValue {
-        let acct = Self.placeholder("ACCT", in: text) ?? "unknown"
+        // Statements go to Claude as they are (option A), so the stand-in copies the printed account number.
+        let acct = Self.placeholder("ACCT", in: text) ?? text.range(of: #"\b\d{12}\b"#, options: .regularExpression).map { String(text[$0]) } ?? "unknown"
         // Names now go as they are (option b), so the stand-in reads the holder's name straight from the text.
         let holder: JSONValue = text.contains("ROHAN TESTKUMAR") ? "ROHAN TESTKUMAR" : .null
         let payee = text.contains("ANAND KRISHNAN") ? "ANAND KRISHNAN" : "someone"
@@ -108,13 +109,11 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(summary.transactions, 3)
         XCTAssertEqual(summary.notSure, 0, "totals should add up")
 
-        // Nothing personal went out.
+        // The statement goes to Claude as it is (Harsh, 2026-11-12, option A).
         let sent = model.seen.joined()
-        for secret in ["001234567890", "ABCDE1234F", "9876543210"] {
-            XCTAssertFalse(sent.contains(secret), "sent \(secret)")
+        for printed in ["001234567890", "ABCDE1234F", "9876543210", "25,000.00", "ROHAN TESTKUMAR"] {
+            XCTAssertTrue(sent.contains(printed), "\(printed) should go as printed")
         }
-        XCTAssertTrue(sent.contains("25,000.00"))
-        XCTAssertTrue(sent.contains("ROHAN TESTKUMAR"), "names go as they are (option b)")
 
         // Saved with the real values restored on the Mac.
         let accounts = try await engine.store.accounts()
@@ -205,9 +204,9 @@ final class PipelineTests: XCTestCase {
             [
                 "doc_type": "cas", "institution": "CDSL", "holder": "Rohan Testkumar", "statement_date": .string(date), "period_start": nil,
                 "period_end": .string(date), "statement_total": .number(units * 50),
-                "accounts": [["ref": "[ACCT_1]", "kind": "folio", "institution": "Test AMC", "name": nil, "holder": "Rohan Testkumar",
+                "accounts": [["ref": "99887766/12", "kind": "folio", "institution": "Test AMC", "name": nil, "holder": "Rohan Testkumar",
                               "opening_balance": nil, "closing_balance": nil, "currency": "INR"]],
-                "holdings": [["account_ref": "[ACCT_1]", "kind": "mutual_fund", "name": "Test Gold Fund - Direct Growth", "isin": "INF000T01GD1",
+                "holdings": [["account_ref": "99887766/12", "kind": "mutual_fund", "name": "Test Gold Fund - Direct Growth", "isin": "INF000T01GD1",
                               "symbol": nil, "plan": "direct", "metal": "gold", "units": .number(units), "price": 50, "value": .number(units * 50),
                               "invested": nil, "avg_cost": nil, "currency": "INR", "as_of": .string(date)]],
                 "transactions": [], "investment_transactions": [], "fixed_deposits": [], "insurance_policies": [], "loans": [], "ppf_accounts": [], "unsure": [],

@@ -139,7 +139,7 @@ struct SettingsView: View {
                 Text("security add-generic-password -a \"$USER\" -s \"finance-platform-claude-key\" -w")
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(8).outlined(8)
             }
-            Text("Files are read by Claude Fable 5.2 after PAN, account, folio and card numbers, phone numbers, emails and addresses are removed on this Mac.")
+            Text("Files go to Claude Fable 5.2 as they are, to be read. Passwords never leave this Mac.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
         }
     }

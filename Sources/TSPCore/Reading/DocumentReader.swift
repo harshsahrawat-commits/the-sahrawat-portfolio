@@ -104,15 +104,14 @@ public final class DocumentReader: @unchecked Sendable {
             return .failed("No readable text found.")
         }
 
-        // 2. Identifiers out (PAN, account and card numbers, phones, emails, addresses) before anything leaves the Mac.
+        // 2. The text goes to Claude as it is (Harsh, 2026-11-12, option A); Redactor.hideBeforeReading would clean it first.
         // The family's names are needed first, so the app can tell whose statement this is.
         let people = (try? await db.rows(Person.self, "select * from people")) ?? []
         guard !people.isEmpty else {
             await setStatus(id, "failed", note: "Add the family's names first, then try again")
             return .failed("Add the family's names first, so the app can tell whose statement this is.")
         }
-        let redactor = Redactor(family: people.map { .init(personId: $0.id, name: $0.name) })
-        let redaction = redactor.redact(text)
+        let redaction = Redactor.prepare(text, family: people.map { .init(personId: $0.id, name: $0.name) })
         let guess = Classifier.guess(text: text, fileName: doc.fileName)
 
         // 3. Claude reads the cleaned text (in parts if it is long).
