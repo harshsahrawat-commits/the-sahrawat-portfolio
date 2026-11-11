@@ -41,19 +41,20 @@ brew install postgresql@18
 scripts/build-app.sh
 ```
 
-This builds `The Sahrawat Portfolio.app` and copies it into `~/Applications`. If the "TSP Signing" certificate is on this
-Mac (made once in Keychain Access → Certificate Assistant → Create a Certificate, Certificate Type "Code Signing"), every
-build is signed with it, so macOS keeps "Always Allow" for the keychain across updates.
+This builds `The Sahrawat Portfolio.app` and copies it into `~/Applications`, signed with the best certificate on this
+Mac: an "Apple Development" one if there is one (free: add an Apple ID in Xcode → Settings → Accounts), otherwise the
+self-made "TSP Signing", otherwise for this Mac only. If a certificate is there but signing fails, nothing is installed
+and the script shows codesign's error.
 
-The first build signed with it needs Harsh at the screen. macOS asks once to let codesign use the certificate, then the
-app asks once for each keychain item it opens: the Claude key, each mailbox, the PDF passwords, the backup passphrase and
-Google sign-in. Choose "Always Allow" each time; after that, updates open them without asking. A Claude session that runs
-this script must stop and tell Harsh first, and never click these boxes itself.
+Keychain boxes after an update: macOS asks once for each keychain item the new build opens (the Claude key, each
+mailbox, the PDF passwords, the backup passphrase, Google sign-in). With "TSP Signing" or no certificate, it asks again
+after every update that changes the code: macOS ties "Always Allow" to that exact build unless the certificate is
+Apple-issued (tested 2026-11-12). An "Apple Development" certificate is expected to stop the repeat boxes, but that is
+not yet tested on this Mac.
 
-The certificate lasts one year (Certificate Assistant's default). When it expires the script skips it and signs for this
-Mac only, so the boxes come back after each update until a new "TSP Signing" certificate is made; the first build with
-the new one asks once per item again. Without the certificate, the app is signed for this Mac only and macOS asks again
-after each update.
+Whoever runs this script tells Harsh first and waits until he has quit the app and is at the screen: only Harsh answers
+these boxes. A Claude session never clicks them. "TSP Signing" lasts one year (Certificate Assistant's default); once it
+has expired the script skips it.
 
 ## For development
 

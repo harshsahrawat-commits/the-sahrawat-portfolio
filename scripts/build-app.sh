@@ -45,29 +45,48 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign every build with Harsh's own "TSP Signing" certificate when it is on this Mac (made once in Keychain Access →
-# Certificate Assistant → Create a Certificate, type Code Signing). macOS then sees each build as the same app, so
-# "Always Allow" for the keychain survives rebuilds. Only names and fingerprints are looked up; no key is read or exported.
-# A self-made certificate is listed as "not trusted", which is fine for signing on this Mac, so `-v` (which hides it) is
-# not used. An expired or revoked one is skipped. Signing by fingerprint means two certificates with the same name can't
-# make codesign stop as "ambiguous". If signing with it fails (keychain locked, access denied), or there is no
-# certificate, the app is signed for this Mac only, as before (a new signature each build).
-IDENTITY="TSP Signing"
-FINGERPRINT="$(security find-identity -p codesigning 2>/dev/null \
-  | awk -v name="\"$IDENTITY\"" 'index($0, name) && $0 !~ /EXPIRED|REVOKED/ { print $2; exit }' || true)"
-SIGN_WITH="-"
-if [[ -n "$FINGERPRINT" ]]; then
-  if codesign --force --deep --sign "$FINGERPRINT" "$OUT" >/dev/null 2>&1; then
-    SIGN_WITH="$FINGERPRINT"
-    echo "Signed with \"$IDENTITY\"."
-  else
-    echo "Couldn't sign with \"$IDENTITY\" (the keychain may be locked, or access was denied)."
-    echo "Signing for this Mac only instead: macOS will ask for keychain access again after this update."
-  fi
+# Signing. macOS ties "Always Allow" for a keychain item to the app that asked. For an item in the login keychain it
+# also records a partition: "teamid:<team>" for an app signed by an Apple-issued certificate, but "cdhash:<this build>"
+# for any other, so a self-made certificate still gets a new box for every item after each code change (tested
+# 2026-11-12 with a throwaway keychain in ~/Library/Keychains). An "Apple Development" certificate carries a team, so it
+# is used first when one is on this Mac; then the self-made "TSP Signing"; then this Mac only (ad hoc).
+# Only certificate names, fingerprints and expiry dates are looked up; no key is read or exported.
+
+# Prints the fingerprint of the signing identity whose listing contains $1 and whose certificate ($2, by name) expires
+# last. Expired or revoked ones are skipped. "Not trusted" is allowed: a self-made certificate is listed that way, and
+# `security find-identity -v` would hide it.
+pick_identity() {
+  local listing="$1" name="$2" best="" best_end=0 fp end secs
+  local -a fps
+  fps=(${(f)"$(security find-identity -p codesigning 2>/dev/null \
+    | awk -v p="$listing" '$1 ~ /\)$/ && index($0, p) && $0 !~ /EXPIRED|REVOKED/ { print $2 }' | sort -u || true)"})
+  for fp in $fps; do
+    end="$(security find-certificate -a -Z -p -c "$name" 2>/dev/null \
+      | awk -v fp="$fp" '/^SHA-1 hash:/ { on = ($3 == fp) } on' | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
+    secs="$(date -j -f "%b %d %T %Y %Z" "$end" +%s 2>/dev/null || echo 0)"
+    if [[ -z "$best" ]] || (( secs > best_end )); then best="$fp"; best_end=$secs; fi
+  done
+  print -r -- "$best"
+}
+
+SIGNER="Apple Development"
+FINGERPRINT="$(pick_identity '"Apple Development: ' 'Apple Development')"
+if [[ -z "$FINGERPRINT" ]]; then
+  SIGNER="TSP Signing"
+  FINGERPRINT="$(pick_identity '"TSP Signing"' 'TSP Signing')"
 fi
-if [[ "$SIGN_WITH" == "-" ]]; then
+if [[ -n "$FINGERPRINT" ]]; then
+  echo "Signing with \"$SIGNER\"… (if macOS asks to let codesign use it, Harsh chooses Always Allow)"
+  if ! SIGN_ERROR="$(codesign --force --deep --sign "$FINGERPRINT" "$OUT" 2>&1 >/dev/null)"; then
+    # Installing an ad-hoc build over the signed one would bring back a keychain box for every item, so stop instead.
+    echo "Couldn't sign with \"$SIGNER\". codesign said:"
+    echo "$SIGN_ERROR"
+    echo "Nothing was installed; the app in ~/Applications is unchanged. Unlock the keychain or allow codesign, then run this again."
+    exit 1
+  fi
+else
+  echo "Signing for this Mac only (no signing certificate found)…"
   codesign --force --deep --sign - "$OUT" >/dev/null
-  [[ -z "$FINGERPRINT" ]] && echo "Signed for this Mac only (no \"$IDENTITY\" certificate found)."
 fi
 
 if [[ "${1:-}" != "--no-install" ]]; then
