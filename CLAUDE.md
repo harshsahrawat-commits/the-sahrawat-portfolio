@@ -13,7 +13,7 @@ Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude read
 ## Hard rules
 
 - Never ask for, print, log or read real passwords, API keys or tokens. The Claude API key lives in the keychain item `finance-platform-claude-key`; check it exists without reading it.
-- Email passes and PDF passwords live only in the Mac keychain, typed in by Harsh inside the app. Never in the database, backups, logs, GitHub, chat, or anything sent to Claude.
+- Email passes and PDF passwords live only in the Mac keychain, typed in by Harsh inside the app. Never in the database, backups, logs, GitHub, chat, or anything sent to Claude. Known exception, accepted by Harsh (2026-11-12: "I don't think this is an issue."): a number printed in a statement, such as a PAN or customer id, may also be that PDF's password, and it goes to Claude as printed with the rest of the text. The saved password itself is never sent.
 - Build and test with made-up files and made-up passwords only. Never commit statements, figures, account numbers or folio numbers.
 - Statements and emails go to Claude as they are, PAN, account numbers, phone and address included (Harsh, 2026-11-12: "lets go with option A", after "if no credential or password is being sent or shared to Claude, no one can actually do anything with that information"). The cleaning code stays, switched off (`Redactor.hideBeforeReading`). These details go to no other outside service: only security names or codes go out for prices, never amounts, and Firecrawl gets no personal details.
 - Email access is read-only. Never sign in to, open or change a real mailbox.

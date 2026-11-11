@@ -10,13 +10,14 @@ final class PipelineTests: XCTestCase {
     var root: URL!
     var model: ScriptedModel!
 
-    /// A stand-in for Claude: builds its answer from the text it receives.
+    /// A stand-in for Claude: builds its answer from the text it receives, and records everything it was sent
+    /// (instructions, text and answer format), so a password sent by any route would show up.
     final class ScriptedModel: ReadingModel, @unchecked Sendable {
         var seen: [String] = []
         var script: (String) -> JSONValue
         init(_ script: @escaping (String) -> JSONValue) { self.script = script }
         func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue {
-            seen.append(user)
+            seen.append(system + "\n" + user + "\n" + schema.encodedString())
             return script(user)
         }
     }
@@ -195,7 +196,21 @@ final class PipelineTests: XCTestCase {
         XCTAssertFalse(dump.contains("made-up-pass-1"))
         let logs = try await engine.db.jsonText("select coalesce(string_agg(to_jsonb(c)::text, ' '), '')::text from change_log c", [])
         XCTAssertFalse(logs.contains("made-up-pass-1"))
+        // The check can fail: the stand-in recorded the statement's own text, so a password sent by any route would be seen.
+        XCTAssertTrue(model.seen.joined().contains("PENSION CREDIT PCDA"), "the recorder saw the text")
         XCTAssertFalse(model.seen.joined().contains("made-up-pass-1"))
+    }
+
+    /// The accepted exception (Harsh, 2026-11-12: "I don't think this is an issue."): when a statement's password is a number
+    /// printed in it, such as the PAN on a CAS, that number goes to Claude as printed, with the rest of the text.
+    func testAPasswordPrintedInTheStatementGoesAsPrinted() async throws {
+        model.script = bankAnswer
+        let file = root.appendingPathComponent("pan-locked.pdf")
+        try Self.makePDF(Self.statementLines + ["PAN: ABCDE1234F"], to: file, password: "ABCDE1234F")
+        _ = try await engine.addPDFPassword(label: "SBI · Me", secret: "ABCDE1234F")
+        let r = await engine.upload([file])
+        guard case .done? = r.first?.outcome else { return XCTFail("\(String(describing: r.first?.outcome))") }
+        XCTAssertTrue(model.seen.joined().contains("PAN: ABCDE1234F"), "printed in the statement, so it goes as printed")
     }
 
     func testCASThenPurchaseThenOlderCASIsChecked() async throws {
