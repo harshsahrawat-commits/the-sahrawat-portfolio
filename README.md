@@ -21,6 +21,11 @@ Only code lives here. No statements, figures, account numbers, passwords or keys
 - **Prices.** Mutual funds from AMFI's daily NAV file (downloaded whole, nothing about holdings is sent). Shares from Yahoo
   Finance's public feed (only the ticker is sent). The dollar rate from the European Central Bank (Frankfurter).
 - **Backups.** "Back up now" writes an AES-256 encrypted disk image to the pen drive. Passwords are never in it.
+- **Sample family.** Settings → "Show the sample family" loads a made-up household (Kabir, Lata and Riya Sample) into its own
+  folder, `~/Library/Application Support/TSP Sample`, with its own database. Their statements (Excel, CSV, locked PDFs, a phone
+  scan), emails in three made-up mailboxes, property and gold go through the same steps as real files, except that a script
+  answers instead of Claude, so it costs nothing. A banner shows on every screen while it is loaded. "Remove sample data" deletes
+  that folder in one step and reopens the real data, which is never touched.
 
 ## Secrets
 
@@ -50,10 +55,12 @@ each update macOS asks once to allow access to the keychain items; choose "Alway
 swift test
 ```
 
-Tests use made-up statements and made-up passwords only. `TSP_LIVE=1 swift test --filter LivePriceTests` checks the real
-public price sources with public security codes.
+Tests use made-up statements and made-up passwords only. `SampleHouseholdTests` runs the whole app end to end on the
+sample family. `TSP_LIVE=1 swift test --filter LivePriceTests` checks the real public price sources with public security
+codes. `TSP_LIVE_CLAUDE=1 swift test --filter LiveClaudeSampleTests` reads four made-up sample files with the real Claude key
+(macOS asks once before the test may use the key) and compares the answers with what the sample expects.
 
-A debug build can run on made-up data (never in the installed app):
+A debug build can open straight on the sample family in a throwaway folder:
 
 ```bash
 TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"

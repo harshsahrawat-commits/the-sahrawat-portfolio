@@ -22,6 +22,7 @@ struct SettingsView: View {
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var googleSet = false
     @State private var editGoogle = false
+    @State private var confirmRemoveSample = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -34,6 +35,7 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     family
+                    sample
                     backup
                     claude
                     passwords
@@ -84,8 +86,40 @@ struct SettingsView: View {
         }
     }
 
+    var sample: some View {
+        section("Sample family", "eye", fill: .lime) {
+            if app.sampleMode {
+                Text("A made-up family is showing: statements, emails, property and gold, read the same way your own files will be. Your own data is closed and not touched.")
+                    .font(.small).fixedSize(horizontal: false, vertical: true)
+                Text("Two locked sample files opened with saved made-up passwords. One is still locked, so you can try it: its made-up password is \(SampleHousehold.lockedFilePassword)")
+                    .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                Text("Sample files are read by a script, not by Claude, so trying them costs nothing.")
+                    .font(.small).foregroundStyle(Color.muted)
+                Button("Remove sample data") { confirmRemoveSample = true }.buttonStyle(.smallCoral)
+                    .confirmationDialog("Remove the sample data?", isPresented: $confirmRemoveSample) {
+                        Button("Remove sample data", role: .destructive) { Task { await app.removeSample() } }
+                        Button("Keep it", role: .cancel) {}
+                    } message: { Text("The made-up family and its files are deleted. Your own data is not touched.") }
+            } else {
+                Text("Try every screen with a made-up family (you, your mother and your sister) before adding your own files. Your own data is kept apart and isn't touched, and the sample is removed in one step.")
+                    .font(.small).fixedSize(horizontal: false, vertical: true)
+                Button("Show the sample family") { Task { await app.showSample() } }.buttonStyle(.smallPrimary)
+            }
+        }
+    }
+
     var backup: some View {
         section("Backup", "drive", fill: .coral) {
+            if app.sampleMode {
+                Text("Backups are off while the sample family is showing.").font(.small)
+            } else {
+                backupControls
+            }
+        }
+    }
+
+    @ViewBuilder var backupControls: some View {
+        Group {
             Text("An encrypted copy of everything (except passwords) goes onto your pen drive. Keep the passphrase somewhere safe: without it the backup can't be opened.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
             if !hasPassphrase {
@@ -172,6 +206,10 @@ struct SettingsView: View {
                 Button(googleSet ? "Replace" : "Set up") { editGoogle.toggle() }.buttonStyle(.smallPlain)
             }
             if editGoogle { GoogleSetupCard { googleSet = true; editGoogle = false } }
+            if app.sampleMode {
+                Text("The sample family's mailboxes are made up. Real mailboxes can be added after the sample data is removed.")
+                    .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

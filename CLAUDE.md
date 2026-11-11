@@ -27,7 +27,6 @@ Before opening a pull request:
 2. Run `swift build` and `swift test`. All tests must pass.
 3. For any screen change, photograph the screens on made-up data and look at each one. Run it after step 2, and only with both `TSP_DATA_DIR` and `TSP_DEMO=1` set:
    `TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 TSP_SNAPSHOT_DIR=/tmp/tsp-shots "$(swift build --show-bin-path)/TSPApp"`
-   Until demo mode stops using the real keychain (PR #4), the Settings photo reads two secret values into the app's memory: the backup passphrase and the Google sign-in secret. They are never shown or sent, and never reach Claude. If macOS asks for keychain access or the run stalls, stop it and tell Harsh. Remove this note once PR #4 is merged.
 4. Run `/code-review` on your own change and fix what it finds.
 5. Fill in the pull request template, with the test results pasted in.
 
