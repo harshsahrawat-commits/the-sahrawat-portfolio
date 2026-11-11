@@ -139,7 +139,7 @@ struct SettingsView: View {
                 Text("security add-generic-password -a \"$USER\" -s \"finance-platform-claude-key\" -w")
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(8).outlined(8)
             }
-            Text("Files are read by Claude Fable 5.2 after names, PAN, account numbers, emails, phone numbers and addresses are removed on this Mac.")
+            Text("Files are read by Claude Fable 5.2 after PAN, account, folio and card numbers, phone numbers, emails and addresses are removed on this Mac.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -293,7 +293,7 @@ struct PeopleSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) { IconBox(name: "people", fill: .lime); Text("The family").font(.tsp(22, 800)) }
-            Text("Full names, as they appear on statements. They are used to tell whose statement is whose, and are always removed before Claude reads anything.")
+            Text("Full names, as they appear on statements. They are used to tell whose statement is whose.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
             ForEach(rows.indices, id: \.self) { i in
                 HStack(spacing: 10) {

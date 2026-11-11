@@ -93,7 +93,8 @@ final class ReviewFindingsTests: XCTestCase {
         10/10/2026 UPI/DR/412345678905/SWIGGY/YESB/swiggy@ybl/food 450.00
         """
         let out = Redactor(family: [.init(personId: 1, name: "Rohan Testkumar")]).redact(text).text
-        for leaked in ["PRIYA", "priya.s@oksbi", "sunita@ybl", "Ramesh", "ramesh1@okhdfcbank"] {
+        // Names go as they are under Harsh's option (b) of 2026-11-11; UPI ids stay hidden.
+        for leaked in ["priya.s@oksbi", "sunita@ybl", "ramesh1@okhdfcbank"] {
             XCTAssertFalse(out.contains(leaked), "\(leaked) would be sent to Claude")
         }
         XCTAssertTrue(out.contains("SWIGGY"), "merchant names should stay so spending can be categorised")

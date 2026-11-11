@@ -81,9 +81,9 @@ final class PipelineTests: XCTestCase {
 
     func bankAnswer(_ text: String) -> JSONValue {
         let acct = Self.placeholder("ACCT", in: text) ?? "unknown"
-        let holder = Self.placeholder("PERSON", in: text).map { JSONValue.string($0) } ?? .null
-        let rentLine = text.components(separatedBy: "\n").first { $0.contains("12,000.00") } ?? ""
-        let payee = Self.placeholder("HIDDEN", in: rentLine) ?? "someone"
+        // Names now go as they are (option b), so the stand-in reads the holder's name straight from the text.
+        let holder: JSONValue = text.contains("ROHAN TESTKUMAR") ? "ROHAN TESTKUMAR" : .null
+        let payee = text.contains("ANAND KRISHNAN") ? "ANAND KRISHNAN" : "someone"
         return [
             "doc_type": "bank_statement", "institution": "SBI", "holder": holder, "statement_date": "2026-10-31",
             "period_start": "2026-10-01", "period_end": "2026-10-31", "statement_total": nil,
@@ -110,10 +110,11 @@ final class PipelineTests: XCTestCase {
 
         // Nothing personal went out.
         let sent = model.seen.joined()
-        for secret in ["ROHAN", "TESTKUMAR", "001234567890", "ABCDE1234F", "9876543210", "ANAND KRISHNAN"] {
+        for secret in ["001234567890", "ABCDE1234F", "9876543210"] {
             XCTAssertFalse(sent.contains(secret), "sent \(secret)")
         }
         XCTAssertTrue(sent.contains("25,000.00"))
+        XCTAssertTrue(sent.contains("ROHAN TESTKUMAR"), "names go as they are (option b)")
 
         // Saved with the real values restored on the Mac.
         let accounts = try await engine.store.accounts()
@@ -124,7 +125,7 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(banks.first?.balance, 22500)
         let txns = try await engine.store.transactions(person: nil)
         XCTAssertEqual(txns.count, 3)
-        XCTAssertTrue(txns.contains { $0.description.contains("ANAND KRISHNAN") }, "payee restored locally")
+        XCTAssertTrue(txns.contains { $0.description.contains("ANAND KRISHNAN") }, "payee kept")
         XCTAssertEqual(txns.first { $0.description.contains("PENSION") }?.category, "Pension")
         XCTAssertEqual(txns.first { $0.description.contains("SWIGGY") }?.category, "Food")
 
@@ -202,9 +203,9 @@ final class PipelineTests: XCTestCase {
         // A made-up CAS with one fund in a folio.
         func cas(units: Double, date: String) -> JSONValue {
             [
-                "doc_type": "cas", "institution": "CDSL", "holder": "[PERSON_1]", "statement_date": .string(date), "period_start": nil,
+                "doc_type": "cas", "institution": "CDSL", "holder": "Rohan Testkumar", "statement_date": .string(date), "period_start": nil,
                 "period_end": .string(date), "statement_total": .number(units * 50),
-                "accounts": [["ref": "[ACCT_1]", "kind": "folio", "institution": "Test AMC", "name": nil, "holder": "[PERSON_1]",
+                "accounts": [["ref": "[ACCT_1]", "kind": "folio", "institution": "Test AMC", "name": nil, "holder": "Rohan Testkumar",
                               "opening_balance": nil, "closing_balance": nil, "currency": "INR"]],
                 "holdings": [["account_ref": "[ACCT_1]", "kind": "mutual_fund", "name": "Test Gold Fund - Direct Growth", "isin": "INF000T01GD1",
                               "symbol": nil, "plan": "direct", "metal": "gold", "units": .number(units), "price": 50, "value": .number(units * 50),
@@ -224,7 +225,7 @@ final class PipelineTests: XCTestCase {
 
         // A purchase confirmation email after the CAS adds units.
         model.script = { _ in [
-            "doc_type": "fund_confirmation", "institution": "Test AMC", "holder": "[PERSON_1]", "statement_date": "2026-10-15",
+            "doc_type": "fund_confirmation", "institution": "Test AMC", "holder": "Rohan Testkumar", "statement_date": "2026-10-15",
             "period_start": nil, "period_end": nil, "statement_total": nil, "accounts": [], "holdings": [], "transactions": [],
             "investment_transactions": [["account_ref": nil, "date": "2026-10-15", "type": "sip", "name": "Test Gold Fund - Direct Growth",
                                          "isin": "INF000T01GD1", "symbol": nil, "kind": "mutual_fund", "units": 10, "price": 50, "amount": 500, "ref": "TXN1"]],

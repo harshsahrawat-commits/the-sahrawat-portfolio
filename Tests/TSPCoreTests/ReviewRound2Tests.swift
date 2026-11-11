@@ -53,32 +53,22 @@ final class ReviewRound2Tests: XCTestCase {
     }
 
     func testPhoneWithSpacesLowercasePANAndUppercaseTitles() {
-        assertGone(["98765 43210", "abcde1234f", "SAMEER", "JOSHI"], from: """
+        assertGone(["98765 43210", "abcde1234f"], from: """
         Mobile: +91 98765 43210
         PAN abcde1234f
         Dear MR SAMEER JOSHI,
         """)
     }
 
-    /// Payee names that share a part of the narration with numbers or amounts, or that are more than four words.
-    func testPayeeNamesNextToNumbersAreRemoved() {
-        assertGone(["ANAND", "KRISHNAN"], from: """
-        NEFT HDFC0000001 ANAND KRISHNAN 5,000.00 Cr
-        BY CLG ANAND KRISHNAN 5,000.00
-        CHQ DEP 123456 ANAND KRISHNAN 5,000.00
-        TRANSFER FROM 1234567890 ANAND KRISHNAN 5,000.00
-        UPI-ANAND KRISHNAN 12,000.00
+    /// Under Harsh's option (b) of 2026-11-11 names go as they are; the identifiers in the same narrations stay hidden.
+    func testNamesStayButIdentifiersInNarrationsAreHidden() {
+        let text = """
         05/10/26 UPI-ANAND KRISHNAN-ANANDK@OKAXIS-UTIB0001234-412345678901-RENT 0000412345678901 05/10/26 12,000.00 23,000.00
-        """)
-    }
-
-    /// A name with one word that is also a merchant or fund word (Aditya, Tata, Gold...) is kept whole.
-    func testNamesContainingMerchantWordsAreRemoved() {
-        assertGone(["SHARMA", "RAO", "KUMAR"], from: """
         UPI/DR/412345678901/ADITYA SHARMA/HDFC/aditya.s@okhdfcbank/gift 1,000.00
-        UPI/DR/412345678902/TATA RAO/ICIC/tr@ybl/loan 1,000.00
-        UPI/DR/412345678903/GOLD KUMAR/ICIC/gk@ybl/x 100.00
-        """)
+        """
+        let out = clean(text)
+        for kept in ["ANAND KRISHNAN", "ADITYA SHARMA", "12,000.00", "1,000.00"] { XCTAssertTrue(out.contains(kept), "lost \(kept):\n\(out)") }
+        for gone in ["ANANDK@OKAXIS", "aditya.s@okhdfcbank", "412345678901"] { XCTAssertFalse(out.contains(gone), "\(gone) would be sent:\n\(out)") }
     }
 
     /// Price requests go to Yahoo with the list of ISINs held; the request should not name the family.

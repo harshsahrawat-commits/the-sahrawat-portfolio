@@ -8,13 +8,16 @@ final class PrivacyLayoutTests: XCTestCase {
     let family: [Redactor.FamilyMember] = [.init(personId: 1, name: "Rohan Testkumar"), .init(personId: 2, name: "Meera Testkumar"),
                                            .init(personId: 3, name: "Isha Testkumar")]
 
-    /// Made-up personal details that must never leave the Mac.
-    let secrets = ["ROHAN", "Rohan", "TESTKUMAR", "Testkumar", "MEERA", "Meera", "ISHA", "Isha", "SAMEER", "JOSHI", "Joshi", "ANAND",
-                   "KRISHNAN", "Krishnan", "PRIYA", "Priya", "SUNITA", "DEVI", "VIKRAM", "MEHTA", "GUPTA", "KIRAN", "PALM", "GROVE",
-                   "INDIRANAGAR", "Lotus", "Baner", "Koramangala", "Jayanagar", "Whitefield", "Sector 21", "Gurugram", "Kochi",
+    /// Made-up identifiers a fraudster could use: these must never leave the Mac (Harsh's option b, 2026-11-11).
+    let secrets = ["PALM GROVE", "INDIRANAGAR", "Lotus", "LOTUS", "BANER", "Whitefield", "Sector 21", "Gurugram",
                    "ABCDE1234F", "abcde1234f", "PQRST6789K", "9876543210", "98765 43210", "87654 32109", "rohan.t@example.com",
-                   "meera.t@example.com", "rohan.t@oksbi", "priya99@ybl", "anandk@okaxis", "001234567890", "50100123456789",
-                   "1234567/89", "1208160000123456", "IN30000012345678", "CRN 77665544", "416021XXXXXX1234"]
+                   "meera.t@example.com", "rohan.t@oksbi", "priya99@ybl", "ANANDK@OKAXIS", "001234567890", "50100123456789",
+                   "1234567/89", "1208160000123456", "IN30000012345678", "77665544", "88776655443", "416021XXXXXX1234"]
+
+    /// Made-up names, shop names and fund names: these go as they are.
+    let names = ["ROHAN TESTKUMAR", "SAMEER JOSHI", "ANAND KRISHNAN", "PRIYA", "SUNITA DEVI", "VIKRAM MEHTA", "KIRAN GUPTA",
+                 "MEERA TESTKUMAR", "ISHA TESTKUMAR", "Rohan Testkumar", "Sameer Joshi", "SWIGGY", "HDFC Mid Cap Fund",
+                 "RELIANCE INDUSTRIES LTD", "Made Up Flexi Cap Fund"]
 
     let layouts: [String] = [
         // SBI-style PDF header and rows
@@ -93,6 +96,9 @@ final class PrivacyLayoutTests: XCTestCase {
             for s in secrets where text.contains(s) {
                 XCTAssertFalse(r.text.contains(s), "layout \(i + 1): \"\(s)\" would be sent to Claude:\n\(r.text)")
             }
+            for n in names where text.contains(n) {
+                XCTAssertTrue(r.text.contains(n), "layout \(i + 1): name \"\(n)\" should go as it is:\n\(r.text)")
+            }
             // Every amount and date in the layout is still there.
             let numbers = try! NSRegularExpression(pattern: #"\b\d{1,3}(?:,\d{2,3})*\.\d{2,4}\b|\b\d{4,7}\.\d{2}\b|\b\d{2}[/-]\d{2}[/-]\d{2,4}\b"#)
             let ns = text as NSString
@@ -117,11 +123,16 @@ final class PrivacyLayoutTests: XCTestCase {
         }
     }
 
-    func testFamilyFirstNameRestoresAsWritten() {
-        let r = Redactor(family: family).redact("UPI/ROHAN ELECTRONICS/x 500.00")
-        XCTAssertFalse(r.text.contains("ROHAN"))
-        XCTAssertEqual(r.restore(r.text), "UPI/ROHAN ELECTRONICS/x 500.00")
-        let full = Redactor(family: family).redact("Customer Name : Rohan Testkumar")
-        XCTAssertTrue(full.text.contains("[PERSON_1]"), full.text)
+    func testMoreIdentifierShapes() {
+        let text = """
+        CIF No: 87654321
+        Amex card 3782 822463 10005
+        Aadhaar XXXX XXXX 1234
+        UPI/ROHAN ELECTRONICS/x 500.00
+        """
+        let r = Redactor(family: family).redact(text)
+        for gone in ["87654321", "3782 822463 10005", "XXXX XXXX 1234"] { XCTAssertFalse(r.text.contains(gone), "\(gone) would be sent:\n\(r.text)") }
+        XCTAssertTrue(r.text.contains("UPI/ROHAN ELECTRONICS/x 500.00"), r.text)
+        XCTAssertEqual(r.restore(r.text), text)
     }
 }

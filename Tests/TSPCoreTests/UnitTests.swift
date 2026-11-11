@@ -42,16 +42,17 @@ final class UnitTests: XCTestCase {
         HDFC Mid Cap Fund - Direct Plan - Growth  INF179K01XQ0  123.456 units
         """
         let out = r.redact(text)
-        for secret in ["ROHAN", "Rohan", "Testkumar", "TESTKUMAR", "Meera", "001234567890", "ABCDE1234F", "rohan.test@example.com",
-                       "9876543210", "Made Up Apartments", "682001", "ANAND KRISHNAN", "paytm-12345@ptys", "1234567/89"] {
+        for secret in ["001234567890", "ABCDE1234F", "rohan.test@example.com", "9876543210", "Made Up Apartments", "682001",
+                       "paytm-12345@ptys", "1234567/89"] {
             XCTAssertFalse(out.text.contains(secret), "still contains \(secret)\n\(out.text)")
         }
         // What Claude needs to read the statement stays.
-        for keep in ["1,200.00", "45,300.50", "05/11/2026", "SWIGGY", "INF179K01XQ0", "HDFC Mid Cap Fund", "123.456", "SBIN0000001"] {
+        for keep in ["1,200.00", "45,300.50", "05/11/2026", "SWIGGY", "INF179K01XQ0", "HDFC Mid Cap Fund", "123.456", "SBIN0000001",
+                     "ROHAN TESTKUMAR", "Meera Testkumar", "ANAND KRISHNAN"] {
             XCTAssertTrue(out.text.contains(keep), "lost \(keep)\n\(out.text)")
         }
         // Placeholders come back on the Mac.
-        XCTAssertEqual(out.restore("[PERSON_1]"), "ROHAN TESTKUMAR", "restores exactly as written")
+        XCTAssertEqual(out.restore(out.text), text, "restores exactly as written")
         let acct = out.map.first { $0.value == "001234567890" }?.key
         XCTAssertNotNil(acct)
         XCTAssertEqual(out.restore("Account \(acct!)"), "Account 001234567890")
