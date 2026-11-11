@@ -100,8 +100,14 @@ final class AppState: ObservableObject {
 
     func start() async {
         do {
-            try await engine.start()
-            if sampleMode { try await fillSampleIfEmpty() }
+            if sampleMode {
+                phase = .working("Opening the sample family")
+                let outcome = try await SampleSwitch.enter(sample: { Self.makeEngine(sample: true) }, real: { Self.makeEngine(sample: false) },
+                                                           samplePaths: Self.samplePaths)
+                adopt(outcome)
+            } else {
+                try await engine.start()
+            }
             #if DEBUG
             if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false }
             #endif
@@ -114,10 +120,12 @@ final class AppState: ObservableObject {
         observeLocking()
     }
 
-    private func fillSampleIfEmpty() async throws {
-        guard (try await engine.db.scalarInt("select count(*) from people") ?? 0) == 0 else { return }
-        phase = .working("Making the sample family")
-        try await SampleHousehold.load(into: engine)
+    /// Takes over the engine a switch ended on; if it fell back to the real data, sample mode is turned off and the note shown.
+    private func adopt(_ outcome: SampleSwitch.Outcome) {
+        engine = outcome.engine
+        sampleMode = outcome.sample
+        UserDefaults.standard.set(outcome.sample, forKey: Self.sampleKey)
+        if let note = outcome.note { show(note) }
     }
 
     // MARK: Sample data
@@ -126,27 +134,28 @@ final class AppState: ObservableObject {
     func showSample() async {
         guard !sampleMode else { return }
         await switchEngine(sample: true, working: "Making the sample family")
-        if phase == .ready { show("Sample family loaded. Nothing here is real.") }
+        if phase == .ready && sampleMode { show("Sample family loaded. Nothing here is real.") }
     }
 
     /// Deletes the sample folder in one step and goes back to the real data.
     func removeSample() async {
         guard sampleMode else { return }
         await switchEngine(sample: false, working: "Removing the sample data")
-        if phase == .ready { show("Sample data removed") }
+        if phase == .ready && toast == nil { show("Sample data removed") }
     }
 
     private func switchEngine(sample: Bool, working: String) async {
         sheet = nil
         phase = .working(working)
-        await engine.stop()
         do {
-            if !sample { try SampleHousehold.remove(Self.samplePaths) }
-            sampleMode = sample
-            UserDefaults.standard.set(sample, forKey: Self.sampleKey)
-            engine = Self.makeEngine(sample: sample)
-            try await engine.start()
-            if sample { try await fillSampleIfEmpty() }
+            // Whatever goes wrong with the sample, this ends on the real data with a plain note.
+            if sample {
+                await engine.stop()
+                adopt(try await SampleSwitch.enter(sample: { Self.makeEngine(sample: true) }, real: { Self.makeEngine(sample: false) },
+                                                   samplePaths: Self.samplePaths))
+            } else {
+                adopt(try await SampleSwitch.leave(engine, real: { Self.makeEngine(sample: false) }, samplePaths: Self.samplePaths))
+            }
             screen = .home
             openProperty = nil
             person = nil
