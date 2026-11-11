@@ -228,7 +228,13 @@ public final class Redactor {
     static let pinLabelled = try! NSRegularExpression(pattern: #"(?i)\bpin(?:\s*code)?\b\s*[:\-]?\s*[1-9]\d{2}\s?\d{3}\b"#)
     static let moneyWords: Set<String> = ["RS", "INR", "BALANCE", "AMOUNT", "TOTAL", "UNITS", "NAV", "VALUE", "CREDIT", "DEBIT", "CHQ",
                                           "CHEQUE", "REF", "FOLIO", "ACCOUNT", "AC", "CUSTOMER", "CIF", "ID", "TXN", "NO", "NUMBER", "PAGE",
-                                          "ARN", "EUIN", "ISIN", "SCHEME", "FUND", "PLAN", "UCC", "BSE", "NSE", "SIP", "MICR", "IFSC"]
+                                          "ARN", "EUIN", "ISIN", "SCHEME", "FUND", "PLAN", "UCC", "BSE", "NSE", "SIP", "MICR", "IFSC",
+                                          // Labels of whole-rupee amounts ("Sum Assured 500000", "Principal 200000"), so the amount
+                                          // and the lines above it are not taken for an address.
+                                          "PRINCIPAL", "OUTSTANDING", "SANCTIONED", "PREMIUM", "ASSURED", "SUM", "COVER", "MATURITY",
+                                          "DEPOSIT", "LOAN", "EMI", "INSTALMENT", "INSTALLMENT", "INTEREST", "LIMIT", "PAYABLE", "PAID",
+                                          "DUE", "CHARGES", "TAX", "GST", "TDS", "SALARY", "GROSS", "INVESTED", "COST", "PRICE", "GAIN",
+                                          "CORPUS", "QUANTITY", "QTY", "SHARES"]
     static let headingWords: Set<String> = ["STATEMENT", "CONSOLIDATED", "ACCOUNT", "PERIOD", "SUMMARY", "PAGE", "CAS", "BANK", "LIMITED",
                                             "LTD", "ISSUED", "DATE", "DEAR", "PORTFOLIO", "HOLDINGS", "TRANSACTIONS"]
 

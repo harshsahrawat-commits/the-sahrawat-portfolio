@@ -39,4 +39,20 @@ final class ReviewRound4Tests: XCTestCase {
         assertAddressHidden("ROHAN TESTKUMAR\nB 504 LODHA PALAVA\nDOMBIVLI EAST THANE 421204\nMAHARASHTRA INDIA\nStatement of Account",
                             ["LODHA PALAVA", "DOMBIVLI", "421204"])
     }
+
+    /// Whole-rupee amounts on label lines (policy schedules, loan statements, FD advices) are not PIN codes: the amount
+    /// and the lines above it stay readable.
+    func testWholeRupeeAmountsAreNotTakenForPINs() {
+        let samples = [
+            ("LIFE INSURANCE POLICY SCHEDULE\nPlan Term Assurance\nPolicy Term 20 Years\nSum Assured 500000\nPremium Paying Term 10 Years",
+             ["Sum Assured 500000", "Policy Term 20 Years", "Plan Term Assurance"]),
+            ("Home Loan Statement\nLoan Type Home Loan\nSanctioned 2500000\nOutstanding Principal 450000\nRate of Interest 8.50",
+             ["Outstanding Principal 450000", "Sanctioned 2500000", "Loan Type Home Loan"]),
+            ("Fixed Deposit Advice\nDeposit Type Cumulative\nPrincipal 200000\nTenure 12 Months", ["Principal 200000", "Deposit Type Cumulative"]),
+        ]
+        for (text, kept) in samples {
+            let out = Redactor(family: [.init(personId: 1, name: "Rohan Testkumar")]).redact(text).text
+            for k in kept { XCTAssertTrue(out.contains(k), "\"\(k)\" was hidden from the reader:\n\(out)") }
+        }
+    }
 }
