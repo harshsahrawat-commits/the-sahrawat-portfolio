@@ -59,10 +59,14 @@ public enum ThrowawayRun {
     /// or the real sample folder. Nil means: treat this run as the real app.
     public static func dataFolder(environment: [String: String], real: AppPaths = .standard()) -> AppPaths? {
         guard let dir = environment["TSP_DATA_DIR"], !dir.isEmpty else { return nil }
-        let root = URL(fileURLWithPath: dir, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path
-        let realRoot = real.root.standardizedFileURL.resolvingSymlinksInPath().path
-        let realSample = SampleHousehold.paths(beside: real).root.standardizedFileURL.resolvingSymlinksInPath().path
-        for protected in [realRoot, realSample] where root == protected || root.hasPrefix(protected + "/") || protected.hasPrefix(root + "/") {
+        func clean(_ url: URL) -> String { url.standardizedFileURL.resolvingSymlinksInPath().path }
+        let root = clean(URL(fileURLWithPath: dir, isDirectory: true))
+        // The Mac's disk ignores case, so paths are compared lowercased.
+        func within(_ inner: String, _ outer: String) -> Bool {
+            let i = inner.lowercased(), o = outer.lowercased()
+            return i == o || i.hasPrefix(o.hasSuffix("/") ? o : o + "/")
+        }
+        for protected in [clean(real.root), clean(SampleHousehold.paths(beside: real).root)] where within(root, protected) || within(protected, root) {
             return nil
         }
         return AppPaths(root: URL(fileURLWithPath: root, isDirectory: true))

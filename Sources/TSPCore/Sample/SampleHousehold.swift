@@ -21,18 +21,35 @@ public enum SampleHousehold {
         AppPaths(root: real.root.deletingLastPathComponent().appendingPathComponent(real.root.lastPathComponent + " Sample", isDirectory: true))
     }
 
+    /// A file only the sample writes, in a folder it made itself. Removal needs it.
+    static let markerName = ".tsp-sample-folder"
+
     /// An engine on the sample folder: made-up passwords in memory only, scripted reading, made-up mailboxes.
     public static func engine(paths: AppPaths) -> Engine {
+        markIfNew(paths)
         let secrets = MemorySecretStore()
         for p in savedPasswords { try? secrets.write(service: SecretService.pdfPassword, account: p.label, value: p.secret) }
         let reader = SampleReader(answersFile: paths.root.appendingPathComponent("sample-answers.json"))
         return Engine(paths: paths, secrets: secrets, model: reader, sampleMail: paths.root.appendingPathComponent("sample-mail", isDirectory: true))
     }
 
-    /// Deletes the sample folder and everything in it. The real data folder is never touched.
+    /// Marks a folder as the sample's own, but only when the sample is creating it (missing or empty).
+    static func markIfNew(_ paths: AppPaths) {
+        let fm = FileManager.default
+        let contents = (try? fm.contentsOfDirectory(atPath: paths.root.path)) ?? []
+        guard contents.isEmpty || contents == [markerName] else { return }
+        try? fm.createDirectory(at: paths.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? Data("Made by The Sahrawat Portfolio for the made-up sample family.\n".utf8).write(to: paths.root.appendingPathComponent(markerName))
+    }
+
+    /// Deletes the sample folder and everything in it, only if the sample made it. The real data folder is never touched.
     public static func remove(_ paths: AppPaths) throws {
-        guard paths.root.lastPathComponent.hasSuffix(" Sample") else { throw DatabaseError.message("That is not the sample folder.") }
-        if FileManager.default.fileExists(atPath: paths.root.path) { try FileManager.default.removeItem(at: paths.root) }
+        let fm = FileManager.default
+        let refuse = DatabaseError.message("That folder wasn't made by the sample family, so it is left alone.")
+        guard paths.root.lastPathComponent.hasSuffix(" Sample") else { throw refuse }
+        guard fm.fileExists(atPath: paths.root.path) else { return }
+        guard fm.fileExists(atPath: paths.root.appendingPathComponent(markerName).path) else { throw refuse }
+        try fm.removeItem(at: paths.root)
     }
 
     public struct Report: Sendable {

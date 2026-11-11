@@ -43,6 +43,9 @@ final class FeedbackFixTests: XCTestCase {
         XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": real.root.path + "/../TSP"], real: real), "the real folder by another path")
         XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": real.root.path + " Sample"], real: real), "the real sample folder")
         XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": "/Users/someone/Library"], real: real), "a folder holding the real one")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": "/"], real: real), "the whole disk")
+        XCTAssertNil(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": "/users/someone/library/application support/tsp sample"], real: real),
+                     "the real sample folder in other letters: the Mac's disk ignores case")
         XCTAssertEqual(ThrowawayRun.dataFolder(environment: ["TSP_DATA_DIR": "/tmp/tsp-shots"], real: real)?.root.lastPathComponent, "tsp-shots")
     }
 
