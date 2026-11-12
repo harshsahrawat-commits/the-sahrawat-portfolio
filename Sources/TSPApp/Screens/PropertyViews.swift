@@ -61,7 +61,7 @@ struct PropertiesView: View {
         }
         .card(padding: 16)
         .contentShape(Rectangle())
-        .onTapGesture { app.openProperty = p.id }
+        .hoverable(.tile).onTapGesture { app.openProperty = p.id }
     }
 }
 
