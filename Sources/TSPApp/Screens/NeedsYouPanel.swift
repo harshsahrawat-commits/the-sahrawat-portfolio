@@ -51,6 +51,7 @@ struct NeedsCard: View {
         case .key: ("key", .coral)
         case .backup: ("drive", .coral)
         case .people: ("people", .lime)
+        case .matured: ("fd", .lime)
         }
     }
 
@@ -99,6 +100,12 @@ struct NeedsCard: View {
             Button("Back up") { app.sheet = .settings }.buttonStyle(.smallInk)
         case .people:
             Button("Add") { app.sheet = .people }.buttonStyle(.smallInk)
+        case .matured:
+            // Closed: paid out, so it leaves the totals. Renewed: change its dates on the Fixed deposits page.
+            Button("Mark closed") {
+                app.perform("Marked closed") { try await app.store.edit("fixed_deposits", id: item.refId!, ["closed": true], label: "Mark fixed deposit closed") }
+            }.buttonStyle(.smallInk)
+            Button("See") { app.screen = .deposits }.buttonStyle(.smallPlain)
         }
     }
 }
