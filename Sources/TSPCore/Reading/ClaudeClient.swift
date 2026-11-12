@@ -65,7 +65,8 @@ public struct ClaudeClient: ReadingModel {
         config.timeoutIntervalForRequest = 600
         config.timeoutIntervalForResource = 1800
         config.urlCache = nil
-        session = URLSession(configuration: config)
+        // The key goes only to api.anthropic.com: redirects are refused, never followed with the key.
+        session = URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
     }
 
     public var hasKey: Bool { secrets.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false }

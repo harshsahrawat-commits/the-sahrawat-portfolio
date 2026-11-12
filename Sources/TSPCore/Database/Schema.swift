@@ -14,18 +14,21 @@ public enum Schema {
     /// The weekly reading (Harsh, 2026-11-13): uploaded files wait ("waiting") and are sent together to Claude's batch
     /// service on Sunday evening at half price ("batched" while out; "reread" while waiting for the stronger model). A run is a batch at Anthropic; round 1 is the first
     /// read, round 2 the stronger model's second read for files whose numbers didn't add up, whose first answer is kept
-    /// meanwhile in first_answer (with its cost in read_cost). meta 'weekly_last_run' is when files were last sent.
+    /// meanwhile in first_answer (with its cost in read_cost). The setting 'weekly.last_run' is when files were last
+    /// sent. A run is recorded ("sending") before it goes, so a crash mid-send can't send the same files twice unseen.
     static let migration4 = """
     create table if not exists reading_runs (
       id serial primary key,
-      batch_id text not null unique,      -- Anthropic's id for the batch
+      batch_id text unique,               -- Anthropic's id for the batch, saved as soon as it is made
       round int not null,                 -- 1: first read, 2: second read by the stronger model
       sent_at timestamptz not null default now(),
       ended_at timestamptz,
-      status text not null default 'sent' -- sent, done
+      deleted_at timestamptz,             -- when the batch and its answers were deleted at Anthropic
+      status text not null default 'sending' -- sending, sent, done, gone (Anthropic no longer has it), failed (never made)
     );
     alter table documents add column if not exists weekly_batch_id int references reading_runs(id) on delete set null;
     alter table documents add column if not exists first_answer jsonb;
+    alter table documents add column if not exists weekly_errors int not null default 0;
     """
 
     /// Which Claude model read each file (and checked it again, if it did), and what that read cost.

@@ -8,7 +8,9 @@ final class WeeklyReadingTests: XCTestCase {
         var sent: [[BatchRequest]] = []
         var finished = false
         var answer: (BatchRequest) -> BatchResult.Outcome = { _ in .notRun("no answer") }
+        var deleted: [String] = []
         func send(_ requests: [BatchRequest]) async throws -> String { sent.append(requests); return "batch_\(sent.count)" }
+        func delete(_ batchId: String) async throws { deleted.append(batchId) }
         func answers(_ batchId: String) async throws -> [BatchResult]? {
             guard finished, let n = Int(batchId.dropFirst(6)), n <= sent.count else { return nil }
             return sent[n - 1].map { BatchResult(customId: $0.customId, outcome: answer($0)) }
@@ -138,6 +140,7 @@ final class WeeklyReadingTests: XCTestCase {
             var tries = 0
             func send(_ requests: [BatchRequest]) async throws -> String { tries += 1; throw ClaudeError.noKey }
             func answers(_ batchId: String) async throws -> [BatchResult]? { nil }
+            func delete(_ batchId: String) async throws {}
         }
         let root = URL(fileURLWithPath: "/tmp/tspw-\(UUID().uuidString.prefix(6))", isDirectory: true)
         let broken = Broken()
@@ -211,6 +214,7 @@ final class WeeklyReadingTests: XCTestCase {
         final class Gone: BatchReading, @unchecked Sendable {
             func send(_ requests: [BatchRequest]) async throws -> String { "batch_gone" }
             func answers(_ batchId: String) async throws -> [BatchResult]? { throw ClaudeError.http(404, "not found") }
+            func delete(_ batchId: String) async throws {}
         }
         let root = URL(fileURLWithPath: "/tmp/tspw-\(UUID().uuidString.prefix(6))", isDirectory: true)
         let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: CountingModel([:]), batches: Gone())
@@ -239,6 +243,7 @@ final class WeeklyReadingTests: XCTestCase {
                 return try await inner.send(requests)
             }
             func answers(_ batchId: String) async throws -> [BatchResult]? { try await inner.answers(batchId) }
+            func delete(_ batchId: String) async throws {}
         }
         let flaky = FlakyBatches()
         flaky.inner.answer = { req in
@@ -266,6 +271,129 @@ final class WeeklyReadingTests: XCTestCase {
         doc = try await engine.store.document(r!.documentId!)
         XCTAssertEqual(doc?.status, "done")
         XCTAssertEqual(doc?.readBy, "Sonnet 5.5, checked by Fable 5.2 (weekly, half price)")
+        await engine.stop()
+    }
+
+    // MARK: Review of #22, round 1
+
+    /// Answers are deleted at Anthropic once saved (otherwise kept there 29 days).
+    func testFinishedRunsAreDeletedAtAnthropic() async throws {
+        let batches = FakeBatches()
+        let (engine, root) = try await engine(CountingModel([:]), batches)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = await upload(engine, root, "october.csv")
+        _ = await engine.runWeekly(now: Date())
+        let sunday = WeeklyReader.nextSlot(after: Date()).addingTimeInterval(60)
+        _ = await engine.runWeekly(now: sunday)
+        batches.answer = { _ in Self.answered(Self.statement(closing: 150), model: "claude-sonnet-5-5") }
+        batches.finished = true
+        _ = await engine.runWeekly(now: sunday.addingTimeInterval(600))
+        XCTAssertEqual(batches.deleted, ["batch_1"])
+        let open = try await engine.db.scalarInt("select count(*)::int from reading_runs where deleted_at is null")
+        XCTAssertEqual(open, 0)
+        await engine.stop()
+    }
+
+    /// A run recorded but never sent (the app stopped mid-send) puts its files back, so nothing is paid for twice unseen.
+    func testAnInterruptedSendPutsItsFilesBack() async throws {
+        let batches = FakeBatches()
+        let (engine, root) = try await engine(CountingModel([:]), batches)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let r = await upload(engine, root, "october.csv")
+        let run = try await engine.db.insert("reading_runs", ["round": 1])
+        try await engine.db.execute("update documents set status = 'batched', weekly_batch_id = $2 where id = $1", [.int(r!.documentId!), .int(run)])
+        _ = await engine.runWeekly(now: Date())
+        let doc = try await engine.store.document(r!.documentId!)
+        XCTAssertEqual(doc?.status, "waiting")
+        XCTAssertEqual(doc?.statusNote, "Sending was interrupted; it goes in the next run")
+        let status = try await engine.db.scalarText("select status from reading_runs where id = $1", [.int(run)])
+        XCTAssertEqual(status, "failed")
+        await engine.stop()
+    }
+
+    /// Many files go in several runs, each under the limits.
+    func testABigLoadIsSplitIntoSeveralRuns() async throws {
+        let batches = FakeBatches()
+        let (engine, root) = try await engine(CountingModel([:]), batches)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        engine.weekly?.maxRequests = 2
+        for n in 1...5 { _ = await upload(engine, root, "statement-\(n).csv") }
+        _ = await engine.runWeekly(now: Date())
+        let s = await engine.runWeekly(now: WeeklyReader.nextSlot(after: Date()).addingTimeInterval(60))
+        XCTAssertEqual(s?.sent, 5)
+        XCTAssertEqual(batches.sent.map(\.count), [2, 2, 1])
+        await engine.stop()
+    }
+
+    /// An error Claude reports is tried once more next week, then the file is marked failed with the error shown.
+    func testAnErrorIsTriedOnceMoreThenShown() async throws {
+        let batches = FakeBatches()
+        let (engine, root) = try await engine(CountingModel([:]), batches)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let r = await upload(engine, root, "october.csv")
+        batches.answer = { _ in .errored("invalid request") }
+        batches.finished = true
+        _ = await engine.runWeekly(now: Date())
+        var sunday = WeeklyReader.nextSlot(after: Date()).addingTimeInterval(60)
+        _ = await engine.runWeekly(now: sunday)
+        _ = await engine.runWeekly(now: sunday.addingTimeInterval(600))
+        var doc = try await engine.store.document(r!.documentId!)
+        XCTAssertEqual(doc?.status, "waiting")
+        XCTAssertTrue(doc?.statusNote?.contains("invalid request") == true)
+        sunday = WeeklyReader.nextSlot(after: sunday).addingTimeInterval(60)
+        _ = await engine.runWeekly(now: sunday)
+        _ = await engine.runWeekly(now: sunday.addingTimeInterval(600))
+        doc = try await engine.store.document(r!.documentId!)
+        XCTAssertEqual(doc?.status, "failed")
+        XCTAssertTrue(doc?.statusNote?.contains("invalid request") == true)
+        await engine.stop()
+    }
+
+    /// A repeated part never stands in for a missing one: the file isn't saved as complete.
+    func testEveryPartMustBeThereExactlyOnce() async throws {
+        let batches = FakeBatches()
+        let (engine, root) = try await engine(CountingModel([:]), batches)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let r = await upload(engine, root, "october.csv")
+        let id = r!.documentId!
+        let run = try await engine.db.insert("reading_runs", ["round": 1, "batch_id": "batch_dup", "status": "sent"])
+        try await engine.db.execute("update documents set status = 'batched', weekly_batch_id = $2 where id = $1", [.int(id), .int(run)])
+        final class Dup: BatchReading, @unchecked Sendable {
+            let id: Int
+            init(_ id: Int) { self.id = id }
+            func send(_ requests: [BatchRequest]) async throws -> String { "x" }
+            func answers(_ batchId: String) async throws -> [BatchResult]? {
+                let a = WeeklyReadingTests.answered(WeeklyReadingTests.statement(closing: 150), model: "claude-sonnet-5-5")
+                return [BatchResult(customId: "d\(id)-p0-n2-r1", outcome: a), BatchResult(customId: "d\(id)-p0-n2-r1", outcome: a)]
+            }
+            func delete(_ batchId: String) async throws {}
+        }
+        let weekly = WeeklyReader(db: engine.db, store: engine.store, reader: engine.reader, batches: Dup(id))
+        _ = await weekly.tick(now: Date())
+        let doc = try await engine.store.document(id)
+        XCTAssertNotEqual(doc?.status, "done", "part 1 of 2 is missing")
+        await engine.stop()
+    }
+
+    /// Only "not found" retires a run; another refusal (e.g. 403) leaves it to be checked again, not re-sent and paid twice.
+    func testOnlyNotFoundRetiresARun() async throws {
+        final class Forbidden: BatchReading, @unchecked Sendable {
+            func send(_ requests: [BatchRequest]) async throws -> String { "batch_f" }
+            func answers(_ batchId: String) async throws -> [BatchResult]? { throw ClaudeError.http(403, "forbidden") }
+            func delete(_ batchId: String) async throws {}
+        }
+        let root = URL(fileURLWithPath: "/tmp/tspw-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: CountingModel([:]), batches: Forbidden())
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "family")
+        let r = await upload(engine, root, "october.csv")
+        _ = await engine.runWeekly(now: Date())
+        let sunday = WeeklyReader.nextSlot(after: Date()).addingTimeInterval(60)
+        _ = await engine.runWeekly(now: sunday)
+        _ = await engine.runWeekly(now: sunday.addingTimeInterval(600))
+        let doc = try await engine.store.document(r!.documentId!)
+        XCTAssertEqual(doc?.status, "batched")
         await engine.stop()
     }
 
@@ -298,7 +426,10 @@ final class WeeklyReadingTests: XCTestCase {
         let refused = #"{"custom_id":"d1-p0-n1-r1","result":{"type":"succeeded","message":{"model":"claude-sonnet-5-5","stop_reason":"refusal","content":[],"usage":{"input_tokens":100,"output_tokens":1}}}}"#
         guard case .unusable(.refused, _)? = ClaudeBatchClient.parse(refused)?.outcome else { return XCTFail() }
         let errored = #"{"custom_id":"d1-p0-n1-r1","result":{"type":"errored","error":{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}}}"#
-        guard case .notRun("bad")? = ClaudeBatchClient.parse(errored)?.outcome else { return XCTFail() }
+        guard case .errored("bad")? = ClaudeBatchClient.parse(errored)?.outcome else { return XCTFail() }
+        XCTAssertTrue(ClaudeBatchClient.isAnthropic(URL(string: "https://api.anthropic.com/v1/messages/batches/x/results")!))
+        XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "https://example.com/results")!), "the key never goes elsewhere")
+        XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "http://api.anthropic.com/results")!))
         guard case .notRun("expired")? = ClaudeBatchClient.parse(#"{"custom_id":"x","result":{"type":"expired"}}"#)?.outcome else { return XCTFail() }
     }
 }

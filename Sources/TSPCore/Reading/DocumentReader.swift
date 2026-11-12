@@ -206,23 +206,25 @@ public final class DocumentReader: @unchecked Sendable {
         let restored = p.redaction.restore(raw)
         do {
             let rules = try await db.rows(CategoryRule.self, "select * from category_rules")
-            let (summary, batchId) = try await db.batch("Read \(doc.fileName)", source: doc.source) { tx in
+            // The answer and the file's status are saved in one transaction, so a crash can never leave an answer saved
+            // with the file still waiting (which would save it a second time). documents isn't in the undo log.
+            let (summary, _) = try await db.batch("Read \(doc.fileName)", source: doc.source) { tx in
                 let importer = Importer(tx: tx, people: people, categorizer: Categorizer(rules: rules), documentId: id,
                                         documentPerson: doc.personId, source: doc.source)
-                return try await importer.apply(restored)
+                let summary = try await importer.apply(restored)
+                try await tx.execute("""
+                update documents set status = $2, status_note = $3, doc_type = coalesce(doc_type, $4), institution = coalesce($5, institution),
+                       pages = $6, password_label = $7, batch_id = current_setting('tsp.batch')::int, read_at = now(),
+                       period_start = $8::date, period_end = $9::date, read_by = $10, read_cost = $11,
+                       weekly_batch_id = null, first_answer = null, weekly_errors = 0
+                where id = $1
+                """, [.int(id), .text(summary.notSure > 0 ? "not_sure" : "done"), .text(Self.summaryLine(summary)), .text(summary.docType),
+                      .opt(summary.institution ?? guess.institution), .int(extracted.pages), .opt(extracted.passwordLabel),
+                      .opt(restored["period_start"]?.string.flatMap(Dates.normalize)), .opt(restored["period_end"]?.string.flatMap(Dates.normalize)),
+                      .text(readBy), .double(cost)])
+                return summary
             }
             let status = summary.notSure > 0 ? "not_sure" : "done"
-            let note = Self.summaryLine(summary)
-            try await db.execute("""
-            update documents set status = $2, status_note = $3, doc_type = coalesce(doc_type, $4), institution = coalesce($5, institution),
-                   pages = $6, password_label = $7, batch_id = $8, read_at = now(),
-                   period_start = $9::date, period_end = $10::date, read_by = $11, read_cost = $12,
-                   weekly_batch_id = null, first_answer = null
-            where id = $1
-            """, [.int(id), .text(status), .text(note), .text(summary.docType), .opt(summary.institution ?? guess.institution),
-                  .int(extracted.pages), .opt(extracted.passwordLabel), .int(batchId),
-                  .opt(restored["period_start"]?.string.flatMap(Dates.normalize)), .opt(restored["period_end"]?.string.flatMap(Dates.normalize)),
-                  .text(readBy), .double(cost)])
             AppLog.shared.note("read document \(id): \(status)")
             return .done(summary)
         } catch {

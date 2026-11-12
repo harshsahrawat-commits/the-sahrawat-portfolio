@@ -19,7 +19,9 @@ public struct BatchResult: Sendable {
         case answered(ReadResult)
         /// Paid for but not usable: declined, cut off at the length limit, or not understood.
         case unusable(ClaudeError, [ReadResult.Attempt])
-        /// Never read (an error before reading, canceled, or the run's 24 hours ran out): not charged.
+        /// Claude reported an error for this request instead of reading it (not charged). It may happen again.
+        case errored(String)
+        /// Never reached (the run was canceled, or its 24 hours ran out): not charged; it can simply go again.
         case notRun(String)
     }
     public let customId: String
@@ -35,6 +37,8 @@ public protocol BatchReading: Sendable {
     func send(_ requests: [BatchRequest]) async throws -> String
     /// Nil while the run is still going; every answer once it has ended.
     func answers(_ batchId: String) async throws -> [BatchResult]?
+    /// Deletes a finished run and its answers at Anthropic, once they're saved here (otherwise kept there 29 days).
+    func delete(_ batchId: String) async throws
 }
 
 /// The Message Batches API over HTTPS, with the key read from the keychain for each call (never stored or shown).
@@ -49,7 +53,8 @@ public struct ClaudeBatchClient: BatchReading {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 300
         config.urlCache = nil
-        session = URLSession(configuration: config)
+        // The key goes only to api.anthropic.com: redirects are refused, never followed with the key.
+        session = URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
     }
 
 
@@ -67,10 +72,18 @@ public struct ClaudeBatchClient: BatchReading {
         let info = try await call(Self.endpoint.appendingPathComponent(batchId), method: "GET", body: nil)
         let batch = JSONValue.parse(String(decoding: info, as: UTF8.self))
         guard batch?["processing_status"]?.string == "ended" else { return nil }
-        guard let link = batch?["results_url"]?.string, let url = URL(string: link) else { throw ClaudeError.badOutput }
+        // The results file is fetched with the key, so only from Anthropic's own address.
+        guard let link = batch?["results_url"]?.string, let url = URL(string: link), Self.isAnthropic(url) else { throw ClaudeError.badOutput }
         let lines = String(decoding: try await call(url, method: "GET", body: nil), as: UTF8.self)
         return lines.split(whereSeparator: \.isNewline).compactMap { Self.parse(String($0)) }
     }
+
+    public func delete(_ batchId: String) async throws {
+        _ = try await call(Self.endpoint.appendingPathComponent(batchId), method: "DELETE", body: nil)
+    }
+
+    /// https://api.anthropic.com only.
+    static func isAnthropic(_ url: URL) -> Bool { url.scheme == "https" && url.host == "api.anthropic.com" }
 
     /// One line of a run's results file (JSON Lines).
     static func parse(_ line: String) -> BatchResult? {
@@ -92,7 +105,7 @@ public struct ClaudeBatchClient: BatchReading {
             return BatchResult(customId: id, outcome: .answered(ReadResult(value: value, usage: usage.usage, answeredBy: model, attempts: attempts)))
         case "errored":
             let message = result["error"]?["error"]?["message"]?.string ?? result["error"]?["message"]?.string ?? "an error"
-            return BatchResult(customId: id, outcome: .notRun(message))
+            return BatchResult(customId: id, outcome: .errored(message))
         case let other:
             return BatchResult(customId: id, outcome: .notRun(other ?? "unknown"))   // canceled or expired
         }
@@ -117,5 +130,13 @@ public struct ClaudeBatchClient: BatchReading {
             throw ClaudeError.http(status, message)
         }
         return data
+    }
+}
+
+/// Refuses every redirect, so a request carrying the key is never sent on to another address.
+final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
