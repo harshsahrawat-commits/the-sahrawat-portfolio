@@ -96,11 +96,15 @@ public enum Classifier {
 
     /// The known name for an institution however a statement writes it: "State Bank of India" and "SBI" are both "SBI",
     /// "HDFC" alone is "HDFC Bank", "Zerodha Broking Limited" is "Zerodha". Nil if it isn't one of the known institutions.
-    public static func canonical(_ name: String?) -> String? {
+    /// `shortNames: false` leaves out short names such as "Kotak" or "HDFC", which mean the bank only when the item is a
+    /// bank's (an account, FD, loan or PPF); a demat account or an insurer written that way is not the bank.
+    public static func canonical(_ name: String?, shortNames: Bool = true) -> String? {
         let n = tidyName(name)
         guard !n.isEmpty else { return nil }
-        if let whole = institutions.first(where: { tidyName($0.name) == n || $0.aliases.contains { tidyName($0) == n } }) { return whole.name }
-        return bestKeywordMatch(in: n)?.name
+        if let whole = known.first(where: { $0.name == n || (shortNames && $0.aliases.contains(n)) }) { return whole.inst.name }
+        if let named = matches(in: n).first { return named.name }
+        // Text pulled from some PDFs loses its spaces ("HDFCBANKLIMITED"): compare letters and digits only, longest first.
+        return flatMatch(in: flat(n))?.name
     }
 
     /// Letters and digits only, for comparing.
@@ -130,24 +134,62 @@ public enum Classifier {
                            "exim bank", "indian banks association", "national bank for agriculture and rural development",
                            "deposit insurance and credit guarantee corporation"]
 
-    /// The institution named first in the text (already in `words` form), so the bank at the top of a statement wins over
-    /// a payee further down. Where two names start at the same word, or one sits inside the other, the longer wins, so
-    /// "Central Bank of India" is not taken for "Bank of India". Words must match whole.
-    static func bestKeywordMatch(in text: String) -> Institution? {
+    /// Each institution's tidied name, short names and keywords, worked out once.
+    static let known: [(inst: Institution, name: String, aliases: [String], keywords: [String])] = institutions.map { inst in
+        (inst, tidyName(inst.name), inst.aliases.map { tidyName($0) }, inst.keywords.map(words).filter { !$0.isEmpty })
+    }
+
+    /// Text (in `words` form) with the non-banks taken out, padded so every word has a space on each side.
+    static func withoutNotBanks(_ text: String) -> String {
         var padded = " " + text + " "
-        for n in notBanks { padded = padded.replacingOccurrences(of: " " + n + " ", with: " ") }
-        var best: (inst: Institution, start: String.Index, length: Int)?
-        for inst in institutions {
-            for k in inst.keywords {
-                let wk = words(k)
-                guard !wk.isEmpty, let r = padded.range(of: " " + wk + " ") else { continue }
-                if best == nil || r.lowerBound < best!.start || (r.lowerBound == best!.start && wk.count > best!.length) {
-                    best = (inst, r.lowerBound, wk.count)
-                }
+        for n in notBanks {
+            // Repeat, as two names side by side share the space between them.
+            while padded.contains(" " + n + " ") { padded = padded.replacingOccurrences(of: " " + n + " ", with: "  ") }
+        }
+        return padded
+    }
+
+    /// The institutions named in the text (already in `words` form), in the order they first appear. Where two names
+    /// start at the same word, or one sits inside the other, the longer counts, so "Central Bank of India" is not taken
+    /// for "Bank of India". Words must match whole.
+    static func matches(in text: String) -> [Institution] {
+        let padded = withoutNotBanks(text)
+        var found: [(inst: Institution, start: Int, end: Int)] = []
+        for k in known {
+            for wk in k.keywords {
+                guard let r = padded.range(of: " " + wk + " ") else { continue }
+                let start = padded.distance(from: padded.startIndex, to: r.lowerBound), end = start + wk.count
+                found.append((k.inst, start, end))
             }
         }
-        return best?.inst
+        // Drop a name lying inside a longer one (the longer starts no later and ends no earlier).
+        let kept = found.filter { f in !found.contains { g in g.inst.name != f.inst.name && g.start <= f.start && g.end >= f.end && (g.end - g.start) > (f.end - f.start) } }
+        var seen = Set<String>()
+        return kept.sorted { $0.start < $1.start || ($0.start == $1.start && $0.end > $1.end) }.map(\.inst).filter { seen.insert($0.name).inserted }
     }
+
+    /// The institution named first in the text, so the bank at the top of a statement wins over a payee further down.
+    static func bestKeywordMatch(in text: String) -> Institution? { matches(in: text).first }
+
+    /// Letters-only match for text whose spaces were lost, non-banks removed, longest keyword first.
+    static func flatMatch(in flatText: String) -> Institution? {
+        var t = flatText
+        for n in notBanks { t = t.replacingOccurrences(of: flat(n), with: "") }
+        var best: (Institution, Int)?
+        for k in known {
+            for wk in k.keywords {
+                let fk = flat(wk)
+                if !fk.isEmpty, t.contains(fk), fk.count > (best?.1 ?? 0) { best = (k.inst, fk.count) }
+            }
+        }
+        return best?.0
+    }
+
+    /// Brokers, depositories and registrars: for a contract note or holdings statement, one of these named near the top
+    /// is the sender, even when its bank is named first.
+    static let brokers: Set<String> = ["CDSL", "NSDL", "CAMS", "KFintech", "Zerodha", "Groww", "Kotak Securities", "1% Club",
+                                       "ICICI Securities", "HDFC Securities", "Axis Securities", "SBI Securities", "Upstox",
+                                       "Angel One", "Motilal Oswal", "Sharekhan", "5paisa", "Paytm Money", "INDmoney"]
 
     /// Words that suggest a fund house.
     static let fundHouseWords = ["mutual fund", "asset management", " amc", "amc ", "folio"]
@@ -157,7 +199,8 @@ public enum Classifier {
     /// footer about the Reserve Bank doesn't.
     public static func guess(text: String, fileName: String = "", sender: String? = nil) -> Guess {
         let t = (fileName + "\n" + text.prefix(6000)).lowercased()
-        let institution = sender.flatMap(Self.institution(forEmail:)) ?? bestKeywordMatch(in: words(t))?.name
+        let named = matches(in: words(t))
+        var institution = sender.flatMap(Self.institution(forEmail:)) ?? named.first?.name ?? flatMatch(in: flat(String(t.prefix(600))))?.name
 
         func has(_ words: [String]) -> Bool { words.contains { t.contains($0) } }
 
@@ -186,6 +229,10 @@ public enum Classifier {
             type = "fund_confirmation"
         } else {
             type = "other"
+        }
+        if sender.flatMap(Self.institution(forEmail:)) == nil, ["cas", "contract_note", "broker_holdings", "us_stocks"].contains(type),
+           let broker = named.first(where: { brokers.contains($0.name) }) {
+            institution = broker.name
         }
         return Guess(docType: type, institution: institution)
     }

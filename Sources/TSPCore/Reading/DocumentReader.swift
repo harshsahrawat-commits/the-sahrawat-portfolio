@@ -113,8 +113,8 @@ public final class DocumentReader: @unchecked Sendable {
         }
         let redaction = Redactor.prepare(text, family: people.map { .init(personId: $0.id, name: $0.name) })
         // A file that came by email: the sender's address names the bank more surely than words in the text.
-        let sender = try? await db.jsonText("select coalesce(to_json((select m.sender from mail_messages m join documents d on d.mail_message_id = m.id where d.id = $1)), 'null')::text", [.int(id)])
-        let guess = Classifier.guess(text: text, fileName: doc.fileName, sender: sender.flatMap(JSONValue.parse)?.string)
+        let sender = try? await db.scalarText("select m.sender from mail_messages m join documents d on d.mail_message_id = m.id where d.id = $1", [.int(id)])
+        let guess = Classifier.guess(text: text, fileName: doc.fileName, sender: sender ?? nil)
 
         // 3. Claude reads the text (in parts if it is long).
         let raw: JSONValue
