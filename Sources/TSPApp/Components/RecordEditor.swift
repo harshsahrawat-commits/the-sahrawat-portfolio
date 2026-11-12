@@ -227,6 +227,7 @@ enum Specs {
         .init(key: "maturity_amount", label: "Amount at maturity", kind: .number),
         .init(key: "payout", label: "Interest paid", kind: .choice([("cumulative", "At the end"), ("monthly", "Monthly"), ("quarterly", "Quarterly"), ("yearly", "Yearly")])),
         .init(key: "number", label: "FD number"),
+        .init(key: "closed", label: "Closed (paid out or renewed)", kind: .toggle),
         .init(key: "person_id", label: "Whose", kind: .person),
         .init(key: "note", label: "Note"),
     ])
