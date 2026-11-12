@@ -32,11 +32,38 @@ public struct Importer {
 
     // MARK: - Helpers
 
-    static func norm(_ s: String?) -> String {
-        (s ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
-    }
+    static func norm(_ s: String?) -> String { Classifier.flat(s ?? "") }
 
     static func digits(_ s: String?) -> String { (s ?? "").filter(\.isNumber) }
+
+    /// A name for comparing institutions the app doesn't know: without "The", "Ltd" or "Limited", with "Co-op" and
+    /// "Co-operative" alike and "&" as "and" (Classifier.tidyName), then letters and digits only.
+    static func institutionKey(_ s: String?) -> String { norm(Classifier.tidyName(s)) }
+
+    /// The name a bank, insurer or lender is saved under: the known name when there is one ("State Bank of India" and
+    /// "SBI" are both "SBI"), otherwise as written.
+    static func institutionName(_ s: String, shortNames: Bool = true) -> String {
+        Classifier.canonical(s, shortNames: shortNames) ?? s.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Whether two names are one institution: both known and the same, or both unknown with the same tidied name.
+    static func sameInstitution(_ a: String?, _ b: String?, shortNames: Bool = true) -> Bool {
+        let ka = Classifier.canonical(a, shortNames: shortNames), kb = Classifier.canonical(b, shortNames: shortNames)
+        if let ka, let kb { return ka == kb }
+        if ka != nil || kb != nil { return false }   // one known, the other not: different
+        let key = institutionKey(a)
+        return !key.isEmpty && institutionKey(b) == key
+    }
+
+    private struct SavedName: Decodable { let name: String }
+
+    /// Every name already saved in `column` of `table` that is the same institution as `name` (however it was written
+    /// then), joined for `string_to_array($n, chr(31))` in a lookup. Includes `name` itself.
+    func savedNames(_ table: String, _ column: String, sameAs name: String, shortNames: Bool = true) async throws -> String {
+        let saved = try await tx.rows(SavedName.self, "select distinct \(column) as name from \(table) where \(column) is not null")
+        let same = saved.map(\.name).filter { Self.sameInstitution($0, name, shortNames: shortNames) }
+        return Set(same + [name]).map { $0.lowercased() }.joined(separator: "\u{1F}")
+    }
 
     /// A policy, loan, PPF or FD number compared by letters and digits only, so "P/161114/01/2026/003456" read one month
     /// and "P161114012026003456" the next are one policy. Account references within a file are compared the same way (norm).
@@ -262,30 +289,45 @@ public struct Importer {
         }
 
         // Fixed deposits, policies, loans, PPF
+        var depositsThisStatement: [Int] = []   // two entries in one statement are always two deposits
         for f in x["fixed_deposits"]?.array ?? [] {
             // An item whose amount couldn't be read is still saved, at 0, and marked "not sure" rather than left out.
             // A later statement whose amount can't be read never wipes the amount already saved.
-            guard let bank = f["bank"]?.string else { try await review("A fixed deposit without a bank name was left out."); reviews += 1; continue }
+            guard let written = f["bank"]?.string else { try await review("A fixed deposit without a bank name was left out."); reviews += 1; continue }
+            let bank = Self.institutionName(written)
+            let banks = try await savedNames("fixed_deposits", "bank", sameAs: written)
             let read = f["principal"]?.double
             let principal = read ?? 0
             let number = f["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
+            // "FD 0012 345" and "0012345" are one deposit: with four or more digits, the digits decide.
+            let numberDigits = number.map(Self.digits).flatMap { $0.count >= 4 ? $0 : nil }
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "bank": .string(bank), "number": .from(number), "principal": .number(principal),
                 "rate": .from(f["rate"]?.double), "start_date": .from(f["start_date"]?.string.flatMap(Dates.normalize)),
                 "maturity_date": .from(f["maturity_date"]?.string.flatMap(Dates.normalize)),
                 "maturity_amount": .from(f["maturity_amount"]?.double), "payout": .from(f["payout"]?.string), "source_doc_id": .from(documentId),
             ]
-            // Same number (letters and digits only); or same amount and start date; or, with no amount and no number,
-            // the same start date (or the earlier unread one), so an unreadable FD doesn't pile up month after month.
+            // The same deposit is: the same number (letters and digits only, or the digits when one side has no letters);
+            // or, when one side has no number, the same amount and start date, or a row saved at 0 because its amount
+            // couldn't be read; or, with no amount and no number here, the same start date (or the earlier unread row).
+            // Never a deposit already saved from this statement, unless by number. A match by number comes first, then
+            // a row without a number.
             let existing = try await tx.scalarInt("""
-            select id from fixed_deposits where lower(bank) = lower($1)
+            select id from fixed_deposits where lower(bank) = any(string_to_array($5, chr(31)))
               and (($2::text is not null and \(Self.numberIs("$2")))
-                   or ($5 and principal = $3 and start_date is not distinct from $4::date)
-                   -- an earlier statement whose amount couldn't be read saved it at 0: this read fills it in
-                   or ($5 and principal = 0 and start_date is not distinct from $4::date and (number is null or $2::text is null))
-                   or ($2::text is null and not $5 and (($4::date is not null and start_date = $4::date)
-                                                        or ($4::date is null and number is null and start_date is null and principal = 0)))) limit 1
-            """, [.text(bank), .opt(Self.numberKey(number)), .double(principal), .opt(values["start_date"]?.string), .bool(read != nil)])
+                   -- "FD 0012 345" and "0012345": the digits decide when one of the two has no letters, so "FD/2026/0001"
+                   -- and "TD/2026/0001" stay two deposits.
+                   or ($6::text is not null and regexp_replace(coalesce(number, ''), '[^0-9]', '', 'g') = $6 and ($8 or number !~ '[A-Za-z]'))
+                   or (not (id = any(string_to_array($7, ',')::int[])) and (
+                          ($9 and principal = $3 and start_date is not distinct from $4::date and (number is null or $2::text is null))
+                       or ($9 and principal = 0 and start_date is not distinct from $4::date and (number is null or $2::text is null))
+                       or ($2::text is null and not $9 and (($4::date is not null and start_date = $4::date)
+                                                            or ($4::date is null and number is null and start_date is null and principal = 0))))))
+            order by coalesce($2::text is not null and \(Self.numberIs("$2")), false) desc, (number is null) desc, id
+            limit 1
+            """, [.text(bank), .opt(Self.numberKey(number)), .double(principal), .opt(values["start_date"]?.string), .text(banks),
+                  .opt(numberDigits), .text(depositsThisStatement.map(String.init).joined(separator: ",")),
+                  .bool(!(number ?? "").contains { $0.isLetter }), .bool(read != nil)])
             let id: Int
             var saved: Double?
             if let existing {
@@ -293,13 +335,16 @@ public struct Importer {
                 try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull && (read != nil || $0.key != "principal") })
                 id = existing
             } else { id = try await tx.insert("fixed_deposits", values) }
+            depositsThisStatement.append(id)
             if read == nil {
                 if try await unreadNote("\(bank) fixed deposit: the amount couldn't be read.", table: "fixed_deposits", id: id, saved: saved) { reviews += 1 }
             } else if read != 0 { try await closeUnreadNotes(table: "fixed_deposits", id: id) }
             summary.others += 1
         }
         for p in x["insurance_policies"]?.array ?? [] {
-            guard let insurer = p["insurer"]?.string else { try await review("An insurance policy without an insurer's name was left out."); reviews += 1; continue }
+            guard let written = p["insurer"]?.string else { try await review("An insurance policy without an insurer's name was left out."); reviews += 1; continue }
+            let insurer = Self.institutionName(written, shortNames: false)
+            let insurers = try await savedNames("insurance_policies", "insurer", sameAs: written, shortNames: false)
             let number = p["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             let values: [String: JSONValue] = [
                 "person_id": .from(holderPerson), "insurer": .string(insurer), "kind": .string(p["kind"]?.string ?? "other"),
@@ -309,13 +354,15 @@ public struct Importer {
                 "end_date": .from(p["end_date"]?.string.flatMap(Dates.normalize)), "fund_value": .from(p["fund_value"]?.double),
                 "source_doc_id": .from(documentId),
             ]
-            let existing = try await tx.scalarInt("select id from insurance_policies where lower(insurer) = lower($1) and \(Self.sameNumber("$2")) limit 1",
-                                                  [.text(insurer), .opt(Self.numberKey(number))])
+            let existing = try await tx.scalarInt("select id from insurance_policies where lower(insurer) = any(string_to_array($3, chr(31))) and \(Self.sameNumber("$2")) limit 1",
+                                                  [.text(insurer), .opt(Self.numberKey(number)), .text(insurers)])
             if let existing { try await tx.update("insurance_policies", id: existing, values.filter { !$0.value.isNull }) } else { try await tx.insert("insurance_policies", values) }
             summary.others += 1
         }
         for l in x["loans"]?.array ?? [] {
-            guard let lender = l["lender"]?.string else { try await review("A loan without a lender's name was left out."); reviews += 1; continue }
+            guard let written = l["lender"]?.string else { try await review("A loan without a lender's name was left out."); reviews += 1; continue }
+            let lender = Self.institutionName(written)
+            let lenders = try await savedNames("loans", "lender", sameAs: written)
             let read = l["outstanding"]?.double
             let outstanding = read ?? 0
             let number = l["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
@@ -329,8 +376,8 @@ public struct Importer {
             ]
             var id: Int?
             var saved: Double?
-            if let existing = try await tx.row(Loan.self, "select * from loans where lower(lender) = lower($1) and \(Self.sameNumber("$2")) limit 1",
-                                               [.text(lender), .opt(Self.numberKey(number))]) {
+            if let existing = try await tx.row(Loan.self, "select * from loans where lower(lender) = any(string_to_array($3, chr(31))) and \(Self.sameNumber("$2")) limit 1",
+                                               [.text(lender), .opt(Self.numberKey(number)), .text(lenders)]) {
                 saved = existing.outstanding
                 // Without a readable amount, the date stays too: the saved amount is still "as of" its own date.
                 // An older statement changes nothing, so it has nothing to flag either.
@@ -347,7 +394,9 @@ public struct Importer {
             summary.others += 1
         }
         for p in x["ppf_accounts"]?.array ?? [] {
-            guard let inst = p["institution"]?.string else { try await review("A PPF account without a bank name was left out."); reviews += 1; continue }
+            guard let written = p["institution"]?.string else { try await review("A PPF account without a bank name was left out."); reviews += 1; continue }
+            let inst = Self.institutionName(written)
+            let insts = try await savedNames("ppf_accounts", "institution", sameAs: written)
             let read = p["balance"]?.double
             let balance = read ?? 0
             let number = p["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
@@ -360,8 +409,8 @@ public struct Importer {
             ]
             var id: Int?
             var saved: Double?
-            if let existing = try await tx.row(PPFAccount.self, "select * from ppf_accounts where lower(institution) = lower($1) and \(Self.sameNumber("$2")) limit 1",
-                                               [.text(inst), .opt(Self.numberKey(number))]) {
+            if let existing = try await tx.row(PPFAccount.self, "select * from ppf_accounts where lower(institution) = any(string_to_array($3, chr(31))) and \(Self.sameNumber("$2")) limit 1",
+                                               [.text(inst), .opt(Self.numberKey(number)), .text(insts)]) {
                 saved = existing.balance
                 if (existing.asOf ?? "") <= asOf {
                     try await tx.update("ppf_accounts", id: existing.id, values.filter { !$0.value.isNull && (read != nil || !["balance", "as_of"].contains($0.key)) })
@@ -445,13 +494,12 @@ public struct Importer {
         let digits = Self.digits(ref)
         let last4 = String(digits.suffix(4))
         let candidates = try await tx.rows(Account.self, "select * from accounts where kind = $1", [.text(kind)])
-        let instNorm = Self.norm(institution)
-        let instKnown = Classifier.canonical(institution)
-        func sameInstitution(_ a: Account) -> Bool {
-            // "SBI" on an alert and "State Bank of India" on the statement are the same bank.
-            if let instKnown, let theirs = Classifier.canonical(a.institution) { return instKnown == theirs }
-            return Self.norm(a.institution).contains(instNorm.prefix(5)) || instNorm.contains(Self.norm(a.institution).prefix(5))
-        }
+        // Short names ("Kotak", "HDFC") mean the bank only for a bank's own accounts, not a demat account or a folio.
+        let shortNames = !["demat", "folio", "broker_us"].contains(kind)
+        let instKnown = Classifier.canonical(institution, shortNames: shortNames)
+        // "SBI" on an alert and "State Bank of India" on the statement are the same bank; unknown banks must match by
+        // their full tidied names, never just their first letters.
+        func sameInstitution(_ a: Account) -> Bool { Self.sameInstitution(a.institution, institution, shortNames: shortNames) }
         var match = candidates.first { a in
             let an = Self.digits(a.number)
             if !digits.isEmpty && digits.count >= 6 && an == digits { return true }
@@ -472,7 +520,7 @@ public struct Importer {
         }
         summary.accounts += 1
         return try await tx.insert("accounts", [
-            "person_id": .from(person), "kind": .string(kind), "institution": .string(institution),
+            "person_id": .from(person), "kind": .string(kind), "institution": .string(instKnown ?? institution),
             "name": .from(name), "number": ref.isEmpty ? .null : .string(ref), "currency": .string(currency),
         ])
     }

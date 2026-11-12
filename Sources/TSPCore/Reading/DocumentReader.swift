@@ -112,7 +112,9 @@ public final class DocumentReader: @unchecked Sendable {
             return .failed("Add the family's names first, so the app can tell whose statement this is.")
         }
         let redaction = Redactor.prepare(text, family: people.map { .init(personId: $0.id, name: $0.name) })
-        let guess = Classifier.guess(text: text, fileName: doc.fileName)
+        // A file that came by email: the sender's address names the bank more surely than words in the text.
+        let sender = try? await db.scalarText("select m.sender from mail_messages m join documents d on d.mail_message_id = m.id where d.id = $1", [.int(id)])
+        let guess = Classifier.guess(text: text, fileName: doc.fileName, sender: sender ?? nil)
 
         // 3. Claude reads the text (in parts if it is long): a quicker model first, and the stronger one only when the
         // ReReadRule says so (for statements: the numbers don't add up), or when the first model fails outright.
