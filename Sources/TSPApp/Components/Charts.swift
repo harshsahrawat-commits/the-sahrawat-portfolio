@@ -95,7 +95,9 @@ struct MonthBars: View {
                         .frame(height: max(height * 0.18, height * CGFloat(v / hi)))
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
-                        .onTapGesture { onSelect?(i) }
+                        // Bars react only where a click picks a month; elsewhere (Home) the click goes to the tile.
+                        .hoverable(.item, enabled: onSelect != nil).onTapGesture { onSelect?(i) }
+                        .allowsHitTesting(onSelect != nil)
                 }
             }
             .frame(height: height, alignment: .bottom)

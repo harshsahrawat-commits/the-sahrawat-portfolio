@@ -47,6 +47,7 @@ struct FlowView: View {
                                 ShareBar(fraction: total > 0 ? c.total / total : 0, fill: category == c.category ? .lime : .navy)
                             }
                             .contentShape(Rectangle())
+                            .hoverable()
                         }.buttonStyle(.plain)
                     }
                 }

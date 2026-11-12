@@ -47,6 +47,12 @@ enum Snapshots {
             defaults.set(false, forKey: "tsp.navWide"); defaults.set(false, forKey: "tsp.needsOpen")
             try? await Task.sleep(nanoseconds: 1_600_000_000)
             capture(to: out.appendingPathComponent("home-folded.png"))
+            // Folded menu with "Needs you" open, on a page of cards (where a card once lost its left edge).
+            defaults.set(true, forKey: "tsp.needsOpen")
+            app.screen = .loans
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            capture(to: out.appendingPathComponent("loans-folded.png"))
+            app.screen = .home
             defaults.set(navWide ?? true, forKey: "tsp.navWide"); defaults.set(needsOpen ?? true, forKey: "tsp.needsOpen")
             app.sheet = .settings
             try? await Task.sleep(nanoseconds: 1_600_000_000)

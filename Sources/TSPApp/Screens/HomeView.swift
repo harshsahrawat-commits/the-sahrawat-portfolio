@@ -161,7 +161,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
             .outlined(14, fill: .coral)
-            .onTapGesture { app.screen = .loans }
+            .hoverable(.tile).onTapGesture { app.screen = .loans }
         }
         .tile()
     }
@@ -179,7 +179,7 @@ struct HomeView: View {
             MonthBars(values: values.map(\.total), labels: values.map { Dates.monthLabel($0.month) })
         }
         .tile(fill, padding: 16)
-        .onTapGesture { app.screen = title == "Money in" ? .income : .spending }
+        .hoverable(.tile).onTapGesture { app.screen = title == "Money in" ? .income : .spending }
     }
 
     var savedTile: some View {
@@ -233,7 +233,7 @@ struct HomeView: View {
                     Text(Money.short(net)).font(.tsp(14, 800))
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { app.person = p.id }
+                .hoverable().onTapGesture { app.person = p.id }
             }
         }
         .tile()
