@@ -114,12 +114,51 @@ public final class DocumentReader: @unchecked Sendable {
         let redaction = Redactor.prepare(text, family: people.map { .init(personId: $0.id, name: $0.name) })
         let guess = Classifier.guess(text: text, fileName: doc.fileName)
 
-        // 3. Claude reads the text (in parts if it is long).
+        // 3. Claude reads the text (in parts if it is long): a quicker model first, and the stronger one only when the
+        // ReReadRule says so (for statements: the numbers don't add up), or when the first model fails outright.
+        let isEmail = doc.kind == "email"
+        let source = doc.source == "email" ? "an email" : "an uploaded file"
+        let first = ModelMix.first(forEmail: isEmail), second = ModelMix.recheck(forEmail: isEmail)
         let raw: JSONValue
+        var readBy: String
+        var cost = 0.0
         do {
-            raw = try await readInChunks(redaction.text, guess: guess, source: doc.source == "email" ? "an email" : "an uploaded file")
+            do {
+                let one = try await readInChunks(redaction.text, guess: guess, source: source, with: first)
+                var best = one.value
+                readBy = one.answeredBy
+                cost += one.cost
+                if !ReReadRule.reasons(one.value, email: isEmail).isEmpty {
+                    do {
+                        let two = try await readInChunks(redaction.text, guess: guess, source: source, with: second)
+                        cost += two.cost
+                        if ReReadRule.keepSecond(first: one.value, second: two.value, email: isEmail) { best = two.value }
+                        if two.answeredBy != readBy { readBy += ", checked by " + two.answeredBy }
+                    } catch {
+                        cost += FailedRead.cost(of: error)
+                        readBy += ", \(second.name) couldn't check it"
+                    }
+                }
+                raw = best
+            } catch let firstError {
+                // The first model's answer couldn't be used (not understood, declined, cut off, or Claude stayed busy):
+                // the stronger one tries before the file is marked as failed. A missing key or a cancel is not retried.
+                cost += FailedRead.cost(of: firstError)
+                guard Self.worthAStrongerTry(firstError) else { throw firstError }
+                do {
+                    let two = try await readInChunks(redaction.text, guess: guess, source: source, with: second)
+                    raw = two.value
+                    cost += two.cost
+                    readBy = two.answeredBy + " (\(first.name) couldn't read it)"
+                } catch {
+                    cost += FailedRead.cost(of: error)
+                    throw firstError
+                }
+            }
         } catch {
             await setStatus(id, "failed", note: error.localizedDescription)
+            // A failed read can still have cost money; it counts in the month's spend like any other.
+            if cost > 0 { try? await db.execute("update documents set read_cost = $2 where id = $1", [.int(id), .double(cost)]) }
             return .failed(error.localizedDescription)
         }
         let restored = redaction.restore(raw)
@@ -137,11 +176,12 @@ public final class DocumentReader: @unchecked Sendable {
             try await db.execute("""
             update documents set status = $2, status_note = $3, doc_type = coalesce(doc_type, $4), institution = coalesce($5, institution),
                    pages = $6, password_label = $7, batch_id = $8, read_at = now(),
-                   period_start = $9::date, period_end = $10::date
+                   period_start = $9::date, period_end = $10::date, read_by = $11, read_cost = $12
             where id = $1
             """, [.int(id), .text(status), .text(note), .text(summary.docType), .opt(summary.institution ?? guess.institution),
                   .int(extracted.pages), .opt(extracted.passwordLabel), .int(batchId),
-                  .opt(restored["period_start"]?.string.flatMap(Dates.normalize)), .opt(restored["period_end"]?.string.flatMap(Dates.normalize))])
+                  .opt(restored["period_start"]?.string.flatMap(Dates.normalize)), .opt(restored["period_end"]?.string.flatMap(Dates.normalize)),
+                  .text(readBy), .double(cost)])
             AppLog.shared.note("read document \(id): \(status)")
             return .done(summary)
         } catch {
@@ -162,20 +202,54 @@ public final class DocumentReader: @unchecked Sendable {
         return parts.joined(separator: " · ")
     }
 
-    /// Splits long text by pages so each part fits comfortably, then joins the answers.
-    func readInChunks(_ text: String, guess: Classifier.Guess, source: String, limit: Int = 90_000) async throws -> JSONValue {
+    struct ChunkedRead { var value: JSONValue; var cost: Double; var answeredBy: String }
+
+    /// A read that failed, with what it had spent by then (parts already read, and a failed answer's own tokens).
+    struct FailedRead: Error, LocalizedError {
+        let error: Error
+        let cost: Double
+        var errorDescription: String? { error.localizedDescription }
+        static func cost(of error: Error) -> Double { (error as? FailedRead)?.cost ?? 0 }
+    }
+
+    /// Errors where a stronger model may do better. Not a missing or refused key, a cancel or a network failure.
+    static func worthAStrongerTry(_ error: Error) -> Bool {
+        switch ((error as? FailedRead)?.error ?? error).claudeError {
+        case .badOutput, .refused, .tooLong, .busy: return true
+        default: return false
+        }
+    }
+
+    /// Splits long text by pages so each part fits comfortably, then joins the answers. Each request is priced on
+    /// its own, at the rates of the model that actually answered it.
+    func readInChunks(_ text: String, guess: Classifier.Guess, source: String, with choice: ModelChoice, limit: Int = 90_000) async throws -> ChunkedRead {
         let chunks = Self.chunk(text, limit: limit)
         var results: [JSONValue] = []
+        var cost = 0.0
+        var answeredBy: String?
         for c in chunks {
             do {
-                results.append(Self.emptyToNull(try await model.extract(system: ReadingSchema.system,
-                                                                        user: ReadingSchema.userMessage(text: c, guess: guess, source: source),
-                                                                        schema: ReadingSchema.schema)))
-            } catch ClaudeError.tooLong where limit > 12_000 {
-                results.append(try await readInChunks(c, guess: guess, source: source, limit: limit / 2))
+                let r = try await model.read(system: ReadingSchema.system, user: ReadingSchema.userMessage(text: c, guess: guess, source: source),
+                                             schema: ReadingSchema.schema, with: choice)
+                results.append(Self.emptyToNull(r.value))
+                cost += ModelMix.cost(of: r, chosen: choice)
+                answeredBy = answeredBy ?? (r.answeredBy == nil ? nil : ModelMix.answering(r.answeredBy, chosen: choice).name)
+            } catch let e where e.claudeError == .tooLong && limit > 12_000 {
+                // Cut off at the length limit: the tokens it used are paid for, and the part is read again in halves.
+                cost += ModelMix.cost(of: e, chosen: choice)
+                do {
+                    let part = try await readInChunks(c, guess: guess, source: source, with: choice, limit: limit / 2)
+                    results.append(part.value)
+                    cost += part.cost
+                    if part.answeredBy != choice.name { answeredBy = answeredBy ?? part.answeredBy }
+                } catch {
+                    throw FailedRead(error: (error as? FailedRead)?.error ?? error, cost: cost + FailedRead.cost(of: error))
+                }
+            } catch {
+                throw FailedRead(error: error, cost: cost + ModelMix.cost(of: error, chosen: choice))
             }
         }
-        return Self.merge(results)
+        return ChunkedRead(value: ReadingSchema.expandOtherItems(Self.merge(results)), cost: cost, answeredBy: answeredBy ?? choice.name)
     }
 
     /// The schema uses empty strings for "not shown"; the importer works with nulls.
@@ -218,7 +292,7 @@ public final class DocumentReader: @unchecked Sendable {
     static func merge(_ parts: [JSONValue]) -> JSONValue {
         guard parts.count > 1 else { return parts.first ?? [:] }
         var out: [String: JSONValue] = [:]
-        let lists = ["holdings", "transactions", "investment_transactions", "fixed_deposits", "insurance_policies", "loans", "ppf_accounts", "unsure"]
+        let lists = ["holdings", "transactions", "investment_transactions", "other_items", "fixed_deposits", "insurance_policies", "loans", "ppf_accounts", "unsure"]
         for p in parts {
             guard let o = p.object else { continue }
             for (k, v) in o {

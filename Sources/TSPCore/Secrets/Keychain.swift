@@ -126,3 +126,26 @@ public final class MemorySecretStore: SecretStore, @unchecked Sendable {
         return items.keys.filter { $0.hasPrefix(service + "\u{1F}") }.map { String($0.split(separator: "\u{1F}").last ?? "") }.sorted()
     }
 }
+
+/// For one run of many parallel reads (the model test): the Claude key is read from the keychain once, behind a
+/// lock, and kept in memory until the run ends, so macOS asks at most once. Everything else goes to the keychain.
+public final class OneKeyRead: SecretStore, @unchecked Sendable {
+    private let base: SecretStore
+    private let lock = NSLock()
+    private var key: String??
+
+    public init(_ base: SecretStore) { self.base = base }
+
+    public func read(service: String, account: String?) -> String? {
+        guard service == SecretService.claudeKey else { return base.read(service: service, account: account) }
+        return lock.withLock {
+            if let key { return key }
+            let value = base.read(service: service, account: account)
+            key = .some(value)
+            return value
+        }
+    }
+    public func write(service: String, account: String, value: String) throws { try base.write(service: service, account: account, value: value) }
+    public func delete(service: String, account: String) throws { try base.delete(service: service, account: account) }
+    public func accounts(service: String) -> [String] { base.accounts(service: service) }
+}
