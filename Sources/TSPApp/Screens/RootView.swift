@@ -95,7 +95,7 @@ struct MainLayout: View {
                     }
                     // The top bar runs the full width, above the panel too, so the bell is always at the far right.
                     TopBar(wide: wide, panelOpen: wide && needsOpen, showPanel: $showPanelPopover) {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) { needsOpen.toggle() }
+                        needsOpen.toggle()
                     }
                         .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 14)
                     HStack(alignment: .top, spacing: 0) {
@@ -105,14 +105,20 @@ struct MainLayout: View {
                                 .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                         .frame(maxWidth: .infinity)
-                        if wide && needsOpen {
+                        // Opens and closes the way the left menu does: its width eases between 0 and 384 while the
+                        // panel inside keeps its size, so it slides out from under the edge instead of jumping.
+                        if wide {
                             NeedsYouPanel()
                                 .frame(width: 360)
                                 .padding(.top, 4).padding(.bottom, 16).padding(.trailing, 24)
-                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                                .frame(width: needsOpen ? 384 : 0, alignment: .leading)
+                                .clipped()
+                                .allowsHitTesting(needsOpen)
+                                .accessibilityHidden(!needsOpen)
                         }
                     }
                     .clipped()
+                    .animation(.easeOut(duration: 0.18), value: needsOpen)
                 }
                 .frame(maxWidth: .infinity)
             }
