@@ -11,9 +11,11 @@ Only code lives here. No statements, figures, account numbers, passwords or keys
   through a socket file in that folder (no network port). FileVault protects it on disk.
 - **Every change is logged and can be undone** (History). Database triggers record each change, so nothing skips the log.
 - **Reading files.** Drop in a PDF, CSV or Excel statement. macOS's own PDF engine opens it (locked PDFs too, with a password
-  from the keychain) and pulls out the text, which goes to Claude (Fable 5.2) as it is (Harsh's decision, 2026-11-12:
-  only passwords stay private; the cleaning code is kept, switched off with `Redactor.hideBeforeReading`). The answer is
-  checked on the Mac
+  from the keychain) and pulls out the text, which goes to Claude as it is (Harsh's decision, 2026-11-12: only passwords
+  stay private; the cleaning code is kept, switched off with `Redactor.hideBeforeReading`). Which model reads what lives in
+  one place, `Reading/ModelMix.swift` (Harsh's choice, 2026-11-12): statements by Sonnet 5.5 first, read again by Fable 5.2
+  only when the numbers below don't add up (or Sonnet's answer can't be used), with Sonnet's doubts shown in Needs you;
+  emails by Haiku 5.5 first, then Sonnet 5.5 on a doubt (`ReReadRule`). The answer is checked on the Mac
   (opening + money in − money out = closing; units × price = value; CAS totals), duplicates are skipped, and anything that
   doesn't add up is marked "not sure".
 - **Email.** Gmail through Google's read-only permission (desktop sign-in in the browser); Yahoo through an app password,
@@ -75,6 +77,17 @@ Tests use made-up statements and made-up passwords only. `SampleHouseholdTests` 
 sample family. `TSP_LIVE=1 swift test --filter LivePriceTests` checks the real public price sources with public security
 codes. `TSP_LIVE_CLAUDE=1 swift test --filter LiveClaudeSampleTests` reads four made-up sample files with the real Claude key
 (macOS asks once before the test may use the key) and compares the answers with what the sample expects.
+
+**Model test.** Settings → Claude → "Test the models on made-up files", or from Terminal:
+
+```bash
+"$HOME/Applications/The Sahrawat Portfolio.app/Contents/MacOS/TSPApp" --model-check
+```
+
+It cleans the sample family's files the way the app does, reads the quick set (6 statements, 4 emails, about 26 reads,
+a few dollars) with Haiku, Sonnet and Fable, scores every answer against the known right one, works out the mix (with
+its re-reads) and writes a plain report to `~/Library/Application Support/TSP/model-tests`. `--full` reads every sample
+file. Running it from the app means macOS asks about the Claude key for this app only.
 
 A debug build can open straight on the sample family in a throwaway folder:
 

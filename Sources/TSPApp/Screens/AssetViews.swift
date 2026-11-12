@@ -370,6 +370,7 @@ struct LoansView: View {
     @EnvironmentObject var app: AppState
     @State private var loans: [Loan] = []
     @State private var properties: [Property] = []
+    @State private var unread: Set<Int> = []   // loans with an open "amount couldn't be read" note
     @State private var editing: EditTarget?
 
     var body: some View {
@@ -392,8 +393,15 @@ struct LoansView: View {
                             }
                             Spacer()
                         }
-                        Text(Money.full(l.outstanding)).font(.cardNumber)
-                        if let p = l.principal, p > 0 {
+                        // 0 with an open "couldn't be read" note means the amount wasn't read, not that the loan is repaid.
+                        let notRead = l.outstanding == 0 && unread.contains(l.id)
+                        if notRead {
+                            Text("Amount owed not read").font(.bodyStrong)
+                            Text("Tap to fill it in.").font(.small).foregroundStyle(Color.muted)
+                        } else {
+                            Text(Money.full(l.outstanding)).font(.cardNumber)
+                        }
+                        if !notRead, let p = l.principal, p > 0 {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Repaid \(Int(((p - l.outstanding) / p * 100).rounded()))% of \(Money.short(p))").font(.small)
                                 BlockMeter(fraction: max(0, min(1, (p - l.outstanding) / p)), fill: .navy)
@@ -416,6 +424,7 @@ struct LoansView: View {
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
             loans = (try? await app.store.loans(person: app.person)) ?? []
             properties = (try? await app.store.properties()) ?? []
+            unread = Set(((try? await app.store.openReviews()) ?? []).filter { $0.entityTable == "loans" }.compactMap(\.entityId))
         }
     }
 }

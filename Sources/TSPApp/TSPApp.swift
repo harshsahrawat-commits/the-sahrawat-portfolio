@@ -15,7 +15,10 @@ struct TSPApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var state = AppState()
 
-    init() { TSPFont.register() }
+    init() {
+        ModelCheckCommand.runIfAsked()
+        TSPFont.register()
+    }
 
     var body: some Scene {
         WindowGroup("The Sahrawat Portfolio") {

@@ -9,7 +9,13 @@ public enum Schema {
         "loans", "review_items", "category_rules",
     ]
 
-    public static let migrations: [String] = [migration1, migration2]
+    public static let migrations: [String] = [migration1, migration2, migration3]
+
+    /// Which Claude model read each file (and checked it again, if it did), and what that read cost.
+    static let migration3 = """
+    alter table documents add column if not exists read_by text;
+    alter table documents add column if not exists read_cost numeric;
+    """
 
     /// Safer undo: only the columns a change touched are put back, and only if nothing changed them since.
     /// Price refreshes are ignored. A later change in the way stops the undo and is named.
