@@ -221,7 +221,12 @@ struct PPFView: View {
     var body: some View {
         let total = accounts.map(\.balance).reduce(0, +)
         let putIn = accounts.compactMap(\.depositedThisYear).reduce(0, +)
-        let room = max(Self.yearlyLimit * Double(max(accounts.count, 1)) - putIn, 0)
+        // The yearly limit is per person, across all their PPF accounts. A person with an account whose deposit this
+        // year isn't known is left out of "room left", rather than counted as having put in nothing.
+        let owners = Dictionary(grouping: accounts) { $0.personId ?? -1 }
+        let known = owners.values.filter { $0.allSatisfy { $0.depositedThisYear != nil } }
+        let room = known.map { max(Self.yearlyLimit - $0.compactMap(\.depositedThisYear).reduce(0, +), 0) }.reduce(0, +)
+        let someUnknown = known.count < owners.count
         let soonest = accounts.compactMap(\.maturityDate).min()
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "PPF") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app)) } }
@@ -233,7 +238,7 @@ struct PPFView: View {
                     Stat(label: "In all PPF accounts", value: Money.full(total), big: true).frame(maxWidth: .infinity, alignment: .leading).tile(.lime)
                     VStack(alignment: .leading, spacing: 8) {
                         Stat(label: "Put in this year", value: Money.full(putIn), big: true)
-                        BlockMeter(fraction: min(putIn / (Self.yearlyLimit * Double(accounts.count)), 1), fill: .navy)
+                        BlockMeter(fraction: min(putIn / (Self.yearlyLimit * Double(max(owners.count, 1))), 1), fill: .navy)
                     }.frame(maxWidth: .infinity, alignment: .leading).tile()
                     VStack(alignment: .leading, spacing: 8) {
                         Stat(label: "First to mature", value: soonest.map { Dates.short($0) } ?? "Not known", big: true)
@@ -254,14 +259,23 @@ struct PPFView: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
                     VStack(alignment: .leading, spacing: 14) {
                         TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
-                        PlainLine(icon: "plus", text: room > 0
-                            ? "\(Money.full(room)) more can go in before \(Dates.short(Dates.financialYear().end)). The most allowed is \(Money.full(Self.yearlyLimit)) a year."
-                            : "This year's \(Money.full(Self.yearlyLimit)) has all gone in.")
+                        PlainLine(icon: "plus", text: (known.isEmpty
+                            ? "This year's deposits aren't known yet."
+                            : room > 0
+                                ? "\(Money.full(room)) more can go in before \(Dates.short(Dates.financialYear().end))."
+                                : "This year's limit has all gone in.")
+                            + " Each person can put in up to \(Money.full(Self.yearlyLimit)) a year, across all their PPF accounts."
+                            + (someUnknown && !known.isEmpty ? " Accounts whose deposit this year isn't known are left out." : ""))
                         if let soonest {
-                            PlainLine(icon: "clock", text: "The first account matures on \(Dates.short(soonest)), \(Self.until(soonest)). Then the money can be taken out, or kept in for five more years at a time.")
+                            let due = Self.until(soonest) == "already due"
+                            PlainLine(icon: "clock", text: due
+                                ? "The first account reached its end date on \(Dates.short(soonest)). Its money can be taken out now, or kept in for five more years at a time."
+                                : "The first account matures on \(Dates.short(soonest)), \(Self.until(soonest)). Then the money can be taken out, or kept in for five more years at a time.")
                         }
-                        PlainLine(icon: "lock", text: "Until then the money stays in. Part of it can be taken out from the seventh year.")
-                        PlainLine(icon: "shield", text: "What goes in, the interest and the money at the end are all free of income tax.")
+                        PlainLine(icon: "lock", text: "Before an account matures, its money stays in. Part of it can be taken out from the seventh year.")
+                        // Checked 2026-11-12: deductions such as 80C aren't allowed under the new tax regime (incometax.gov.in,
+                        // Common ITR Filing FAQs); the interest and the maturity amount stay tax-free under both.
+                        PlainLine(icon: "shield", text: "The interest and the money at the end are free of income tax. What you put in lowers your tax only if you file under the old tax regime.")
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -285,7 +299,7 @@ struct PPFView: View {
                             }
                         }
                         .card(padding: 16)
-                        .hoverable().onTapGesture { editing = EditTarget(recordId: a.id, values: EditValues.from(a)) }
+                        .hoverable(.tile).onTapGesture { editing = EditTarget(recordId: a.id, values: EditValues.from(a)) }
                     }
                 }
                 // 5. Each person.
@@ -315,12 +329,16 @@ struct PPFView: View {
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { accounts = (try? await app.store.ppfAccounts(person: app.person)) ?? [] }
     }
 
-    /// "in 4 years 4 months", "in 3 months", "this month".
+    /// "in 4 years 4 months", "in 3 months", "next month", "this month", "already due". Calendar months, so a date early
+    /// next month is "next month", not "this month".
     static func until(_ iso: String) -> String {
         guard let end = Dates.parseISO(iso) else { return "" }
-        let c = Dates.calendar.dateComponents([.year, .month], from: Date(), to: end)
+        let cal = Dates.calendar, today = cal.startOfDay(for: Date())
+        if end < today { return "already due" }
+        if cal.isDate(end, equalTo: today, toGranularity: .month) { return "this month" }
+        let c = cal.dateComponents([.year, .month], from: today, to: end)
         let y = c.year ?? 0, m = c.month ?? 0
-        if y <= 0 && m <= 0 { return end < Date() ? "already due" : "this month" }
+        if y == 0 && m == 0 { return "next month" }
         var parts: [String] = []
         if y > 0 { parts.append("\(y) year\(y == 1 ? "" : "s")") }
         if m > 0 { parts.append("\(m) month\(m == 1 ? "" : "s")") }
@@ -333,16 +351,27 @@ struct YearBlocks: View {
     @EnvironmentObject var app: AppState
     let account: PPFAccount
 
+    /// A financial year by the calendar year it starts in (April to March).
+    static func fyStart(_ d: Date) -> Int {
+        let c = Dates.calendar.dateComponents([.year, .month], from: d)
+        let y = c.year ?? 0
+        return (c.month ?? 4) >= 4 ? y : y - 1
+    }
+
     var body: some View {
-        let maturityYear = account.maturityDate.flatMap(Dates.parseISO).map { Dates.calendar.component(.year, from: $0) }
         let thisFY = Dates.calendar.component(.year, from: Dates.parseISO(Dates.financialYear().start) ?? Date())
+        // The fifteen years run from the year after the one it was opened in; without an opening date, back from maturity.
+        let openedFY = account.openedOn.flatMap(Dates.parseISO).map(Self.fyStart)
+        let maturityYear = account.maturityDate.flatMap(Dates.parseISO).map { Dates.calendar.component(.year, from: $0) }
+            ?? openedFY.map { $0 + 16 }
+        let firstFYFromOpening = openedFY.map { $0 + 1 }
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(account.institution).font(.bodyStrong)
                 OwnerLabel(personId: account.personId)
             }
             if let maturityYear {
-                let firstFY = maturityYear - 15
+                let firstFY = firstFYFromOpening ?? maturityYear - 15
                 HStack(spacing: 4) {
                     ForEach(0..<15, id: \.self) { i in
                         let fy = firstFY + i
@@ -359,7 +388,7 @@ struct YearBlocks: View {
                     Text("Matures " + String(maturityYear)).font(.tsp(11.5, 700)).foregroundStyle(Color.muted)
                 }
             } else {
-                Text("Add the maturity date to see its fifteen years.").font(.small).foregroundStyle(Color.muted)
+                Text("Add the opening or maturity date to see its fifteen years.").font(.small).foregroundStyle(Color.muted)
             }
         }
     }
@@ -552,7 +581,7 @@ struct LoansView: View {
                         AsOf(date: l.asOf)
                     }
                     .card(padding: 16)
-                    .hoverable().onTapGesture { editing = EditTarget(recordId: l.id, values: EditValues.from(l)) }
+                    .hoverable(.tile).onTapGesture { editing = EditTarget(recordId: l.id, values: EditValues.from(l)) }
                 }
             }
         }

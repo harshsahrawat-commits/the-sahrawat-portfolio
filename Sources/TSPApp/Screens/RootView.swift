@@ -116,6 +116,11 @@ struct MainLayout: View {
                 }
                 .frame(maxWidth: .infinity)
             }
+            // Widening the window past the point where the panel fits closes the small popover, and the panel shows
+            // instead, so "Needs you" never appears twice.
+            .onChange(of: wide) { _, isWide in
+                if isWide && showPanelPopover { showPanelPopover = false; needsOpen = true }
+            }
         }
         .overlay(alignment: .bottom) {
             if let toast = app.toast {
@@ -278,7 +283,7 @@ struct TopBar: View {
             }
             .buttonStyle(.primary)
             // Always here, at the far right: it shows or hides "Needs you" and stays lit while the panel is open.
-            IconButton(icon: "bell", label: panelOpen ? "Hide Needs you" : "Show Needs you", badge: app.needs.count,
+            IconButton(icon: "bell", label: panelOpen || showPanel ? "Hide Needs you" : "Show Needs you", badge: app.needs.count,
                        active: panelOpen || showPanel) {
                 if wide { openPanel() } else { showPanel.toggle() }
             }
