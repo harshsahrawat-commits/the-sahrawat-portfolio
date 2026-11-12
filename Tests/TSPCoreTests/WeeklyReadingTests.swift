@@ -9,10 +9,10 @@ final class WeeklyReadingTests: XCTestCase {
         var finished = false
         var answer: (BatchRequest) -> BatchResult.Outcome = { _ in .notRun("no answer") }
         var deleted: [String] = []
-        func send(_ requests: [BatchRequest]) async throws -> String { sent.append(requests); return "batch_\(sent.count)" }
+        func send(_ requests: [BatchRequest]) async throws -> String { sent.append(requests); return "msgbatch_\(sent.count)" }
         func delete(_ batchId: String) async throws { deleted.append(batchId) }
         func answers(_ batchId: String) async throws -> [BatchResult]? {
-            guard finished, let n = Int(batchId.dropFirst(6)), n <= sent.count else { return nil }
+            guard finished, let n = Int(batchId.dropFirst(9)), n <= sent.count else { return nil }
             return sent[n - 1].map { BatchResult(customId: $0.customId, outcome: answer($0)) }
         }
     }
@@ -288,7 +288,7 @@ final class WeeklyReadingTests: XCTestCase {
         batches.answer = { _ in Self.answered(Self.statement(closing: 150), model: "claude-sonnet-5-5") }
         batches.finished = true
         _ = await engine.runWeekly(now: sunday.addingTimeInterval(600))
-        XCTAssertEqual(batches.deleted, ["batch_1"])
+        XCTAssertEqual(batches.deleted, ["msgbatch_1"])
         let open = try await engine.db.scalarInt("select count(*)::int from reading_runs where deleted_at is null")
         XCTAssertEqual(open, 0)
         await engine.stop()
@@ -356,14 +356,17 @@ final class WeeklyReadingTests: XCTestCase {
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let r = await upload(engine, root, "october.csv")
         let id = r!.documentId!
-        let run = try await engine.db.insert("reading_runs", ["round": 1, "batch_id": "batch_dup", "status": "sent"])
+        let run = try await engine.db.insert("reading_runs", ["round": 1, "batch_id": "msgbatch_dup", "status": "sent"])
         try await engine.db.execute("update documents set status = 'batched', weekly_batch_id = $2 where id = $1", [.int(id), .int(run)])
         final class Dup: BatchReading, @unchecked Sendable {
             let id: Int
             init(_ id: Int) { self.id = id }
             func send(_ requests: [BatchRequest]) async throws -> String { "x" }
             func answers(_ batchId: String) async throws -> [BatchResult]? {
-                let a = WeeklyReadingTests.answered(WeeklyReadingTests.statement(closing: 150), model: "claude-sonnet-5-5")
+                // An answer that still passes every check when doubled, so only the "every part once" rule can stop it.
+                let holdings: JSONValue = ["doc_type": "cas", "holder": "Rohan Testkumar", "statement_date": "2026-10-31",
+                                           "holdings": [["name": "Example Fund", "kind": "mutual_fund", "units": 10, "price": 50, "value": 500]]]
+                let a = WeeklyReadingTests.answered(holdings, model: "claude-sonnet-5-5")
                 return [BatchResult(customId: "d\(id)-p0-n2-r1", outcome: a), BatchResult(customId: "d\(id)-p0-n2-r1", outcome: a)]
             }
             func delete(_ batchId: String) async throws {}
@@ -394,6 +397,25 @@ final class WeeklyReadingTests: XCTestCase {
         _ = await engine.runWeekly(now: sunday.addingTimeInterval(600))
         let doc = try await engine.store.document(r!.documentId!)
         XCTAssertEqual(doc?.status, "batched")
+        await engine.stop()
+    }
+
+    /// "Try again" starts the weekly error count afresh, even when the read fails, so a later weekly error doesn't fail
+    /// the file at once.
+    func testTryAgainResetsTheErrorCount() async throws {
+        final class Failing: ReadingModel, @unchecked Sendable {
+            func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue { throw ClaudeError.noKey }
+        }
+        let root = URL(fileURLWithPath: "/tmp/tspw-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: Failing(), batches: FakeBatches())
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "family")
+        let r = await upload(engine, root, "october.csv")
+        try await engine.db.execute("update documents set weekly_errors = 1 where id = $1", [.int(r!.documentId!)])
+        _ = await engine.retry(document: r!.documentId!)
+        let errors = try await engine.db.scalarInt("select weekly_errors from documents where id = $1", [.int(r!.documentId!)])
+        XCTAssertEqual(errors, 0)
         await engine.stop()
     }
 
@@ -429,7 +451,14 @@ final class WeeklyReadingTests: XCTestCase {
         guard case .errored("bad")? = ClaudeBatchClient.parse(errored)?.outcome else { return XCTFail() }
         XCTAssertTrue(ClaudeBatchClient.isAnthropic(URL(string: "https://api.anthropic.com/v1/messages/batches/x/results")!))
         XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "https://example.com/results")!), "the key never goes elsewhere")
-        XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "http://api.anthropic.com/results")!))
+        XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "http://api.anthropic.com/v1/messages/batches/x/results")!))
+        XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "https://api.anthropic.com:8443/v1/messages/batches/x/results")!))
+        XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "https://user@api.anthropic.com/v1/messages/batches/x/results")!))
+        XCTAssertFalse(ClaudeBatchClient.isAnthropic(URL(string: "https://api.anthropic.com/v1/files/x")!))
+        XCTAssertTrue(ClaudeBatchClient.isBatchId("msgbatch_013Zva2CMHLNnXjNJJKqJ2EF"))
+        XCTAssertFalse(ClaudeBatchClient.isBatchId("msgbatch_../../v1/files"))
+        XCTAssertFalse(ClaudeBatchClient.isBatchId("batch_1"))
+        XCTAssertEqual(WeeklyReader.brief(ClaudeError.http(400, "secret wording from Anthropic")), "HTTP 400")
         guard case .notRun("expired")? = ClaudeBatchClient.parse(#"{"custom_id":"x","result":{"type":"expired"}}"#)?.outcome else { return XCTFail() }
     }
 }

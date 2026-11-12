@@ -64,11 +64,12 @@ public struct ClaudeBatchClient: BatchReading {
              "params": .object(ClaudeClient.body(system: r.system, user: r.user, schema: r.schema, choice: r.choice, streaming: false))]
         })]
         let data = try await call(Self.endpoint, method: "POST", body: Data(body.encodedString().utf8))
-        guard let id = JSONValue.parse(String(decoding: data, as: UTF8.self))?["id"]?.string else { throw ClaudeError.badOutput }
+        guard let id = JSONValue.parse(String(decoding: data, as: UTF8.self))?["id"]?.string, Self.isBatchId(id) else { throw ClaudeError.badOutput }
         return id
     }
 
     public func answers(_ batchId: String) async throws -> [BatchResult]? {
+        guard Self.isBatchId(batchId) else { throw ClaudeError.badOutput }
         let info = try await call(Self.endpoint.appendingPathComponent(batchId), method: "GET", body: nil)
         let batch = JSONValue.parse(String(decoding: info, as: UTF8.self))
         guard batch?["processing_status"]?.string == "ended" else { return nil }
@@ -79,11 +80,21 @@ public struct ClaudeBatchClient: BatchReading {
     }
 
     public func delete(_ batchId: String) async throws {
+        guard Self.isBatchId(batchId) else { throw ClaudeError.badOutput }
         _ = try await call(Self.endpoint.appendingPathComponent(batchId), method: "DELETE", body: nil)
     }
 
-    /// https://api.anthropic.com only.
-    static func isAnthropic(_ url: URL) -> Bool { url.scheme == "https" && url.host == "api.anthropic.com" }
+    /// https://api.anthropic.com/v1/messages/batches/… only: no other port, no user name or password in the address.
+    static func isAnthropic(_ url: URL) -> Bool {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return c.scheme == "https" && c.host == "api.anthropic.com" && (c.port == nil || c.port == 443)
+            && c.user == nil && c.password == nil && c.path.hasPrefix("/v1/messages/batches/")
+    }
+
+    /// Anthropic's batch ids look like "msgbatch_013Zva2CMHLNnXjNJJKqJ2EF"; anything else never goes into an address.
+    static func isBatchId(_ id: String) -> Bool {
+        id.hasPrefix("msgbatch_") && id.count > 9 && id.count <= 100 && id.dropFirst(9).allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
 
     /// One line of a run's results file (JSON Lines).
     static func parse(_ line: String) -> BatchResult? {

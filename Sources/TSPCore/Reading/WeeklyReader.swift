@@ -51,10 +51,10 @@ public final class WeeklyReader: @unchecked Sendable {
         guard lock.withLock({ if running { return false }; running = true; return true }) else { return Summary() }
         defer { lock.withLock { running = false } }
         var s = Summary()
-        do { try await recoverInterrupted() } catch { AppLog.shared.note("weekly reading: couldn't recover: \(error.localizedDescription)") }
-        do { try await collect(&s) } catch { AppLog.shared.note("weekly reading: couldn't collect answers: \(error.localizedDescription)") }
+        do { try await recoverInterrupted() } catch { AppLog.shared.note("weekly reading: couldn't recover: \(Self.brief(error))") }
+        do { try await collect(&s) } catch { AppLog.shared.note("weekly reading: couldn't collect answers: \(Self.brief(error))") }
         await deleteFinished()
-        do { s.checkedAgain = try await sendRereads(now) } catch { AppLog.shared.note("weekly reading: couldn't send second reads: \(error.localizedDescription)") }
+        do { s.checkedAgain = try await sendRereads(now) } catch { AppLog.shared.note("weekly reading: couldn't send second reads: \(Self.brief(error))") }
         do {
             if try await isDue(now, calendar: calendar) {
                 do {
@@ -66,7 +66,7 @@ public final class WeeklyReader: @unchecked Sendable {
                     throw error
                 }
             }
-        } catch { AppLog.shared.note("weekly reading: couldn't send: \(error.localizedDescription)") }
+        } catch { AppLog.shared.note("weekly reading: couldn't send: \(Self.brief(error))") }
         return s
     }
 
@@ -188,7 +188,7 @@ public final class WeeklyReader: @unchecked Sendable {
                     try await db.execute("update reading_runs set status = 'gone', ended_at = now(), deleted_at = now() where id = $1", [.int(run.id)])
                     AppLog.shared.note("weekly reading: run \(run.id) was gone; its files are queued again")
                 } else {
-                    AppLog.shared.note("weekly reading: run \(run.id) not checked: \(error.localizedDescription)")   // try next tick
+                    AppLog.shared.note("weekly reading: run \(run.id) not checked: \(Self.brief(error))")   // try next tick
                 }
                 continue
             }
@@ -226,7 +226,7 @@ public final class WeeklyReader: @unchecked Sendable {
                 try await batches.delete(batchId)
             } catch {
                 guard case .http(404, _)? = error.claudeError else {
-                    AppLog.shared.note("weekly reading: run \(run.id) not deleted yet: \(error.localizedDescription)")
+                    AppLog.shared.note("weekly reading: run \(run.id) not deleted yet: \(Self.brief(error))")
                     continue
                 }
             }
@@ -336,6 +336,20 @@ public final class WeeklyReader: @unchecked Sendable {
         update documents set first_answer = $2::jsonb, read_cost = $3, status = 'reread',
                status_note = 'Waiting to be read again by the stronger model', weekly_batch_id = null where id = $1
         """, [.int(id), .opt(firstAnswer?.encodedString()), .double(cost)])
+    }
+
+    /// What the log keeps of an error: its kind and status only, never Anthropic's own wording.
+    static func brief(_ error: Error) -> String {
+        switch error.claudeError {
+        case .http(let code, _)?: return "HTTP \(code)"
+        case .busy(let code, _, _)?: return "busy (\(code))"
+        case .noKey?: return "no key"
+        case .badKey?: return "key refused"
+        case .refused?: return "declined"
+        case .tooLong?: return "too long"
+        case .badOutput?: return "unexpected answer"
+        case nil: return String(describing: type(of: error))
+        }
     }
 
     /// "d12-p0-n2-r1": document 12, part 0 of 2, round 1.

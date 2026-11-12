@@ -139,6 +139,8 @@ public final class Engine: @unchecked Sendable {
     }
 
     public func retry(document id: Int) async -> ReadOutcome {
+        // A fresh start for the weekly run's count of errors, so a later weekly error doesn't fail the file at once.
+        try? await db.execute("update documents set weekly_errors = 0 where id = $1", [.int(id)])
         let r = await reader.read(id)
         try? await markTransfers()
         return r
