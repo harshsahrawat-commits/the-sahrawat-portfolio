@@ -21,7 +21,8 @@ struct RootView: View {
         .font(.body)
         .foregroundStyle(Color.ink)
         .tint(Color.ink)
-        .sheet(item: $app.sheet) { sheet in
+        // While locked, no window can open over the lock screen, even if something asks for one.
+        .sheet(item: app.locked ? .constant(nil) : $app.sheet) { sheet in
             Group {
                 switch sheet {
                 case .settings: SettingsView()

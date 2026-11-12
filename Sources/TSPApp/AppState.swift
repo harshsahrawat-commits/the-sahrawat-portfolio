@@ -204,7 +204,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    func lock() { locked = true }
+    /// Locking closes any open window first (Settings, History, People, a password box), so nothing stays on top of
+    /// the lock screen.
+    func lock() { sheet = nil; locked = true }
 
     private func observeLocking() {
         let ws = NSWorkspace.shared.notificationCenter
