@@ -33,4 +33,22 @@ final class DepositRuleTests: XCTestCase {
         XCTAssertTrue(needs.filter { $0.kind == .matured }.isEmpty)
         await engine.stop()
     }
+
+    /// A deposit added by hand saves with the values the editor sends, "closed" off unless switched on (the column
+    /// takes no "not known"). The app has no test target, so this checks the stored side with the editor's values.
+    func testADepositAddedByHandSaves() async throws {
+        let root = URL(fileURLWithPath: "/tmp/tspr-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let fromEditor: [String: JSONValue] = ["bank": "Test Bank", "principal": 25_000, "rate": .null, "start_date": .null,
+                                               "maturity_date": "2027-03-31", "maturity_amount": .null, "payout": "cumulative",
+                                               "number": .null, "closed": false, "person_id": .null, "note": .null]
+        _ = try await engine.store.add("fixed_deposits", fromEditor, label: "made up")
+        let fds = try await engine.store.fixedDeposits(person: nil)
+        XCTAssertEqual(fds.map(\.principal), [25_000])
+        var empty = fromEditor; empty["closed"] = .null
+        do { _ = try await engine.store.add("fixed_deposits", empty, label: "made up"); XCTFail("an empty yes/no is refused") } catch {}
+        await engine.stop()
+    }
 }
