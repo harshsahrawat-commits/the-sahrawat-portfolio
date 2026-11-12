@@ -39,15 +39,19 @@ struct TSPApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
+            // Cmd+comma opens the app's own Settings window, which the lock covers. (A separate macOS Settings window
+            // could be opened over the lock screen, so there is none.)
+            CommandGroup(replacing: .appSettings) {
+                // Not greyed out while locked (menus only refresh when opened, so they stayed grey after unlocking):
+                // the lock itself refuses every window and the hand-started check.
+                Button("Settings…") { state.sheet = .settings }.keyboardShortcut(",", modifiers: .command)
+            }
             CommandMenu("Portfolio") {
                 Button("Lock") { state.lock() }.keyboardShortcut("l", modifiers: [.command, .control])
                 Button("Check prices and mail now") { Task { await state.runDaily(force: true) } }
                     .keyboardShortcut("r", modifiers: .command)
                 Button("History") { state.sheet = .history }.keyboardShortcut("y", modifiers: .command)
             }
-        }
-        Settings {
-            SettingsView().environmentObject(state).frame(width: 720, height: 640).preferredColorScheme(.light)
         }
     }
 }

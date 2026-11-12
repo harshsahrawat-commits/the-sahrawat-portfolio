@@ -67,7 +67,8 @@ final class AppState: ObservableObject {
     @Published var refresh = 0
     @Published var busy: String?
     @Published var toast: String?
-    @Published var sheet: Sheet?
+    /// While the app is locked, no window can be asked for (a menu shortcut, or one queued just before locking).
+    @Published var sheet: Sheet? { didSet { if locked && sheet != nil { sheet = nil } } }
     @Published var openProperty: Int?
     @Published var openMailbox: Int?
 
@@ -181,7 +182,9 @@ final class AppState: ObservableObject {
         #if DEBUG
         // Debug test runs on a throwaway folder of made-up data never ask for Touch ID. The real data always does.
         let env = ProcessInfo.processInfo.environment
-        if Self.throwaway != nil && (env["TSP_DEMO"] == "1" || env["TSP_SNAPSHOT_DIR"] != nil) { locked = false; startDailyWork(); return }
+        if Self.throwaway != nil && (env["TSP_DEMO"] == "1" || env["TSP_SNAPSHOT_DIR"] != nil) {
+            locked = false; startDailyWork(); if people.isEmpty { sheet = .people }; return
+        }
         #endif
         let context = LAContext()
         context.localizedCancelTitle = "Not now"
@@ -189,6 +192,7 @@ final class AppState: ObservableObject {
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             unlockMessage = "This Mac has no password set, so the app can't be locked."
             locked = false
+            if people.isEmpty { sheet = .people }
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "open The Sahrawat Portfolio") { ok, _ in
@@ -198,6 +202,8 @@ final class AppState: ObservableObject {
                     self.unlockMessage = nil
                     self.lastActive = Date()
                     self.startDailyWork()
+                    // The first time, ask for the family's names now (asked while locked, the request was refused).
+                    if self.people.isEmpty { self.sheet = .people }
                 } else {
                     self.unlockMessage = "Not unlocked."
                 }
@@ -205,7 +211,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    func lock() { locked = true }
+    /// Locking closes any open window first (Settings, History, People, a password box), so nothing stays on top of
+    /// the lock screen, and none can be opened until it is unlocked.
+    func lock() { sheet = nil; locked = true }
 
     private func observeLocking() {
         let ws = NSWorkspace.shared.notificationCenter
@@ -274,7 +282,8 @@ final class AppState: ObservableObject {
     }
 
     func runDaily(force: Bool) async {
-        guard phase == .ready, busy == nil else { return }
+        // The scheduled check runs while locked (it shows nothing); a check asked for by hand waits for the unlock.
+        guard phase == .ready, busy == nil, !(force && locked) else { return }
         busy = force ? "Checking prices and mail" : nil
         let result = await engine.runDaily(force: force)
         busy = nil
