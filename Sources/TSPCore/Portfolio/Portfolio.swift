@@ -37,6 +37,22 @@ public struct PortfolioSnapshot: Sendable {
     }
 }
 
+/// What `Portfolio.sums` returns for a list of holdings.
+public struct HoldingSums: Equatable, Sendable {
+    /// Every holding with a value, in rupees.
+    public var worth = 0.0
+    /// Every holding with a buying price, in rupees.
+    public var paid = 0.0
+    /// Worth minus buying price, over the holdings that have both; nil when none has both.
+    public var gain: Double?
+    public var gainPercent: Double?
+    /// Holdings in the gain.
+    public var counted = 0
+    /// Holdings with a value but no buying price, left out of the gain.
+    public var withoutPrice = 0
+    public init() {}
+}
+
 public enum Portfolio {
     public static let labels: [String: String] = [
         "stock_in": "Indian stocks", "stock_us": "US stocks", "mutual_fund": "Mutual funds", "bank": "Bank accounts",
@@ -54,6 +70,26 @@ public enum Portfolio {
         guard let c = h.cost else { return nil }
         if h.currency == "USD" { return fx.map { c * $0 } }
         return c
+    }
+
+    /// Totals for a list of holdings, as the Stocks and Mutual funds pages show them. The gain counts only holdings
+    /// with both a value and a buying price: a holding with no buying price once showed its whole worth as gain.
+    public static func sums(_ holdings: [Holding], fx: Double?) -> HoldingSums {
+        var out = HoldingSums()
+        var gainWorth = 0.0, gainPaid = 0.0, both = 0
+        for h in holdings {
+            let value = rupees(h, fx: fx), cost = rupeeCost(h, fx: fx)
+            if let value { out.worth += value }
+            if let cost { out.paid += cost }
+            if let value, let cost { gainWorth += value; gainPaid += cost; both += 1 }
+            else if value != nil { out.withoutPrice += 1 }
+        }
+        out.counted = both
+        if both > 0 {
+            out.gain = gainWorth - gainPaid
+            if gainPaid > 0 { out.gainPercent = (gainWorth - gainPaid) / gainPaid * 100 }
+        }
+        return out
     }
 
     public static func snapshot(store: Store, prices: PriceUpdater, person: Int?) async throws -> PortfolioSnapshot {

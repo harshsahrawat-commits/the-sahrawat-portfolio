@@ -272,24 +272,19 @@ struct TopBar: View {
     @Binding var showPanel: Bool
     let openPanel: () -> Void
 
+    /// How much the top bar shows: everything, then without the date and the word "Upload", then only the chosen
+    /// person's name. The widest that fits wins, so nothing in it wraps or breaks a word.
+    enum Fit { case full, compact, tight }
+
     var body: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 6) {
-                Icon(name: "cal", size: 15)
-                Text(Dates.dayLabel()).font(.tsp(13, 700))
+            ViewThatFits(in: .horizontal) {
+                bar(.full)
+                bar(.compact)
+                bar(.tight)
             }
-            .padding(.horizontal, 11).padding(.vertical, 5)
-            .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
-            if let busy = app.busy { Chip(text: busy, fill: .lime, icon: "refresh") }
-            Spacer()
-            if !app.people.isEmpty { PersonSwitch() }
-            IconButton(icon: "hist", label: "History: undo any change") { app.sheet = .history }
-            IconButton(icon: "gear", label: "Settings") { app.sheet = .settings }
-            Button { app.screen = .upload; app.openProperty = nil } label: {
-                HStack(spacing: 8) { Icon(name: "up", size: 18, weight: 2.4); Text("Upload") }
-            }
-            .buttonStyle(.primary)
             // Always here, at the far right: it shows or hides "Needs you" and stays lit while the panel is open.
+            // Kept out of the layouts above so there is only ever one popover.
             IconButton(icon: "bell", label: panelOpen || showPanel ? "Hide Needs you" : "Show Needs you", badge: app.needs.count,
                        active: panelOpen || showPanel) {
                 if wide { openPanel() } else { showPanel.toggle() }
@@ -297,6 +292,33 @@ struct TopBar: View {
             .popover(isPresented: $showPanel, arrowEdge: .bottom) {
                 NeedsYouPanel().frame(width: 360, height: 560).padding(10).environmentObject(app)
             }
+        }
+    }
+
+    func bar(_ fit: Fit) -> some View {
+        HStack(spacing: 12) {
+            if fit == .full {
+                HStack(spacing: 6) {
+                    Icon(name: "cal", size: 15)
+                    Text(Dates.dayLabel()).font(.tsp(13, 700)).lineLimit(1).fixedSize()
+                }
+                .padding(.horizontal, 11).padding(.vertical, 5)
+                .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+            }
+            if let busy = app.busy { Chip(text: busy, fill: .lime, icon: "refresh").fixedSize() }
+            Spacer(minLength: 0)
+            if !app.people.isEmpty { PersonSwitch(namesOnlyWhenChosen: fit == .tight) }
+            IconButton(icon: "hist", label: "History: undo any change") { app.sheet = .history }
+            IconButton(icon: "gear", label: "Settings") { app.sheet = .settings }
+            Button { app.screen = .upload; app.openProperty = nil } label: {
+                HStack(spacing: 8) {
+                    Icon(name: "up", size: 18, weight: 2.4)
+                    if fit == .full { Text("Upload").lineLimit(1).fixedSize() }
+                }
+            }
+            .buttonStyle(.primary)
+            .help("Upload")
+            .accessibilityLabel("Upload")
         }
     }
 }

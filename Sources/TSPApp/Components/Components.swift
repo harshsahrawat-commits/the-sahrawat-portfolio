@@ -327,6 +327,8 @@ struct EmptyState: View {
 
 struct PersonSwitch: View {
     @EnvironmentObject var app: AppState
+    /// In a narrow window, only the person shown keeps their name; the others show just the icon (name on hover).
+    var namesOnlyWhenChosen = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -345,7 +347,9 @@ struct PersonSwitch: View {
         } label: {
             HStack(spacing: 6) {
                 Icon(name: icon, size: 15)
-                Text(label).font(.tsp(13, 700))
+                // Names never break in the middle ("Mothe r"): each keeps its whole width, and the top bar picks a
+                // narrower layout instead (TopBar).
+                if on || !namesOnlyWhenChosen { Text(label).font(.tsp(13, 700)).lineLimit(1).fixedSize() }
             }
             .foregroundStyle(on ? Color.paper : Color.ink)
             .padding(.horizontal, 12).padding(.vertical, 7)
@@ -354,6 +358,8 @@ struct PersonSwitch: View {
             .hoverable(.item, enabled: !on)
         }
         .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

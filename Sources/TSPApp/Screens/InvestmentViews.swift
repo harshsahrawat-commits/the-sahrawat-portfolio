@@ -120,19 +120,27 @@ struct HoldingTable: View {
     }
 }
 
-/// Totals strip for a list of holdings.
+/// Totals strip for a list of holdings. The gain counts only holdings with a buying price (`Portfolio.sums`).
 struct HoldingTotals: View {
     let holdings: [Holding]
     let fx: Double?
     var body: some View {
-        let value = holdings.compactMap { Portfolio.rupees($0, fx: fx) }.reduce(0, +)
-        let cost = holdings.compactMap { Portfolio.rupeeCost($0, fx: fx) }.reduce(0, +)
+        let sums = Portfolio.sums(holdings, fx: fx)
         HStack(spacing: 20) {
-            Stat(label: "Worth now", value: Money.full(value), big: true).tile(.lime)
-            Stat(label: "Paid", value: Money.full(cost), big: true).tile()
+            Stat(label: "Worth now", value: Money.full(sums.worth), big: true).tile(.lime)
+            Stat(label: "Paid", value: sums.paid > 0 ? Money.full(sums.paid) : "Not known", big: true).tile()
             VStack(alignment: .leading, spacing: 6) {
                 Text("Gain").font(.small).foregroundStyle(Color.muted)
-                HStack { ChangeChip(amount: value - cost, short: false); if cost > 0 { PercentChip(value: (value - cost) / cost * 100) } }
+                if let gain = sums.gain {
+                    HStack { ChangeChip(amount: gain, short: false); if let p = sums.gainPercent { PercentChip(value: p) } }
+                } else {
+                    Text("Not known").font(.cardNumber)
+                }
+                if sums.withoutPrice > 0 {
+                    Text(sums.gain == nil ? "Add what you paid to see the gain."
+                                          : "Counts \(sums.counted) of \(sums.counted + sums.withoutPrice). Add what you paid for the rest.")
+                        .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                }
             }.tile()
         }
     }
