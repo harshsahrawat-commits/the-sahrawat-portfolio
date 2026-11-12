@@ -84,8 +84,8 @@ struct UploadView: View {
             Button { importing = true } label: { HStack { Icon(name: "folder", size: 16); Text("Choose files") } }
                 .buttonStyle(.primary).disabled(working)
             HStack(spacing: 6) {
-                Icon(name: "lock", size: 13)
-                Text("Account numbers, PAN, phones, UPI ids, emails and addresses are removed before Claude reads anything.").font(.small)
+                Icon(name: "doc", size: 13)
+                Text("Files go to Claude as they are, to be read. Your saved passwords are never sent to Claude.").font(.small)
             }.foregroundStyle(Color.muted)
             if app.sampleMode {
                 Text("Sample family showing: only the sample files can be read here. Remove the sample data in Settings to read your own files.")

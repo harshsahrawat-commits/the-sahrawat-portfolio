@@ -2,7 +2,7 @@ import XCTest
 @testable import TSPCore
 
 /// Reads four made-up sample files with the real Claude key and compares the answers with what the sample
-/// expects. Runs only with TSP_LIVE_CLAUDE=1. Only made-up text is sent, after the same cleaning as real files.
+/// expects. Runs only with TSP_LIVE_CLAUDE=1. Only made-up text is sent, prepared exactly as real files are (as printed, Redactor.prepare).
 /// macOS asks once before the test may use the key in the keychain; the key itself is never printed.
 final class LiveClaudeSampleTests: XCTestCase {
     func testRealClaudeReadsMadeUpFiles() async throws {
@@ -21,7 +21,7 @@ final class LiveClaudeSampleTests: XCTestCase {
             let url = dir.appendingPathComponent(upload.fileName)
             try upload.data.write(to: url)
             let text = try TextExtractor.extract(url, passwords: SampleHousehold.savedPasswords).text
-            let redaction = Redactor(family: family).redact(text)
+            let redaction = Redactor.prepare(text, family: family)
             let guess = Classifier.guess(text: text, fileName: upload.fileName)
             let started = Date()
             let raw = try await client.extract(system: ReadingSchema.system,
