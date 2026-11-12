@@ -81,6 +81,7 @@ final class AppState: ObservableObject {
 
     private var lastActive = Date()
     private var dailyTimer: Timer?
+    private var weeklyTimer: Timer?
 
     var store: Store { engine.store }
 
@@ -264,6 +265,20 @@ final class AppState: ObservableObject {
         dailyTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.runDaily(force: false) }
         }
+        // The weekly reading: sends waiting files after Sunday 7 PM and picks up answers, checking every 10 minutes.
+        Task { await runWeekly() }
+        weeklyTimer = Timer.scheduledTimer(withTimeInterval: 10 * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.runWeekly() }
+        }
+    }
+
+    func runWeekly() async {
+        guard phase == .ready, busy == nil, !sampleMode, let s = await engine.runWeekly(), !s.isEmpty else { return }
+        var bits: [String] = []
+        if s.saved > 0 { bits.append("\(s.saved) file\(s.saved == 1 ? "" : "s") read in the weekly run") }
+        if s.sent > 0 { bits.append("\(s.sent) file\(s.sent == 1 ? "" : "s") sent for this week's reading") }
+        if s.failed > 0 { bits.append("\(s.failed) couldn't be read") }
+        await afterChange(bits.isEmpty ? nil : bits.joined(separator: " · "))
     }
 
     func runDaily(force: Bool) async {

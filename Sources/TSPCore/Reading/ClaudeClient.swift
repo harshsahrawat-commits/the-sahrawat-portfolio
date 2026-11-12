@@ -65,7 +65,8 @@ public struct ClaudeClient: ReadingModel {
         config.timeoutIntervalForRequest = 600
         config.timeoutIntervalForResource = 1800
         config.urlCache = nil
-        session = URLSession(configuration: config)
+        // The key goes only to api.anthropic.com: redirects are refused, never followed with the key.
+        session = URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
     }
 
     public var hasKey: Bool { secrets.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false }
@@ -76,18 +77,8 @@ public struct ClaudeClient: ReadingModel {
     }
 
     public func read(system: String, user: String, schema: JSONValue, with choice: ModelChoice) async throws -> ReadResult {
-        guard let key = secrets.read(service: SecretService.claudeKey, account: nil)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !key.isEmpty else { throw ClaudeError.noKey }
-        var body: [String: JSONValue] = [
-            "model": .string(choice.id),
-            "max_tokens": 64000,
-            "stream": true,
-            "system": .string(system),
-            "output_config": ["effort": .string(choice.effort), "format": ["type": "json_schema", "schema": schema]],
-            "messages": [["role": "user", "content": .string(user)]],
-        ]
-        // A declined read is retried on the model Anthropic recommends. Haiku 5.5 has no such fallback.
-        if choice.serverFallback { body["fallbacks"] = "default" }
+        let key = try Self.key(secrets)
+        let body = Self.body(system: system, user: user, schema: schema, choice: choice, streaming: true)
         var attempt = 0
         while true {
             attempt += 1
@@ -115,6 +106,31 @@ public struct ClaudeClient: ReadingModel {
                 try await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 2_000_000_000))
             }
         }
+    }
+
+    /// The Claude key from the keychain, read for each call and never kept.
+    static func key(_ secrets: SecretStore) throws -> String {
+        guard let key = secrets.read(service: SecretService.claudeKey, account: nil)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else { throw ClaudeError.noKey }
+        return key
+    }
+
+    /// The request, the same for a read now and for the weekly run, except that the weekly run (Claude's batch service)
+    /// can't stream or use the server-side fallback.
+    static func body(system: String, user: String, schema: JSONValue, choice: ModelChoice, streaming: Bool) -> [String: JSONValue] {
+        var body: [String: JSONValue] = [
+            "model": .string(choice.id),
+            "max_tokens": 64000,
+            "system": .string(system),
+            "output_config": ["effort": .string(choice.effort), "format": ["type": "json_schema", "schema": schema]],
+            "messages": [["role": "user", "content": .string(user)]],
+        ]
+        if streaming {
+            body["stream"] = true
+            // A declined read is retried on the model Anthropic recommends. Haiku 5.5 has no such fallback.
+            if choice.serverFallback { body["fallbacks"] = "default" }
+        }
+        return body
     }
 
     /// Network hiccups worth trying again.
