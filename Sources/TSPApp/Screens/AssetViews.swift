@@ -167,8 +167,8 @@ struct DepositsView: View {
 
     var body: some View {
         let today = Dates.today()
-        // A matured deposit has been paid out (or renewed as a new one), so it leaves the totals; its card stays.
-        let live = fds.filter { ($0.maturityDate ?? "9999") >= today }
+        // The same rule as net worth, Home and Holdings (FixedDeposit.counts), so every page agrees.
+        let live = fds.filter { $0.counts(today) }
         let putIn = live.map(\.principal).reduce(0, +)
         let coming = fds.filter { ($0.maturityDate ?? "") >= today }.sorted { ($0.maturityDate ?? "") < ($1.maturityDate ?? "") }
         let next = coming.first
@@ -239,15 +239,18 @@ struct DepositsView: View {
                             ChipRows {
                                 if let r = f.rate { Chip(text: Money.percent(r, digits: 2), size: 11) }
                                 if let p = f.payout, let w = Self.payoutWords[p] { Chip(text: w, size: 11) }
-                                if let m = f.maturityDate { Chip(text: "Matures \(Dates.short(m))", size: 11) }
+                                if let m = f.maturityDate { Chip(text: (f.hasMatured(today) ? "Matured " : "Matures ") + Dates.short(m), fill: f.hasMatured(today) ? .coral : .paper, size: 11) }
                             }
                             TimeTrack(start: f.startDate, end: f.maturityDate)
                             HStack {
                                 Text(f.maturityAmount.map { "At maturity \(Money.full($0))" } ?? "At maturity: not known").font(.small)
                                 Spacer()
                                 if let m = f.maturityDate, let left = Dates.daysBetween(today, m) {
-                                    Text(left <= 0 ? "Matured" : "\(left) days left").font(.tsp(12, 800))
+                                    Text(left < 0 ? "Matured" : left == 0 ? "Matures today" : "\(left) days left").font(.tsp(12, 800))
                                 }
+                            }
+                            if let m = f.maturityDate, f.hasMatured(today) {
+                                Text("Matured on \(Dates.short(m)). Mark it closed or renewed.").font(.small).foregroundStyle(Color.muted)
                             }
                         }
                         .card(padding: 16)
@@ -402,6 +405,7 @@ struct PPFView: View {
         guard let end = Dates.parseISO(iso) else { return "" }
         let cal = Dates.calendar, today = cal.startOfDay(for: Date())
         if end < today { return "already due" }
+        if cal.isDate(end, inSameDayAs: today) { return "today" }
         if cal.isDate(end, equalTo: today, toGranularity: .month) { return "this month" }
         let c = cal.dateComponents([.year, .month], from: today, to: end)
         let y = c.year ?? 0, m = c.month ?? 0
@@ -621,7 +625,7 @@ struct InsuranceView: View {
                             if let name = p.name, !name.isEmpty { Text(name).font(.small).foregroundStyle(Color.muted).lineLimit(1) }
                             ChipRows {
                                 if let premium = p.premium { Chip(text: Money.full(premium) + " " + freq(p.frequency), size: 11) }
-                                due(p.nextDue)
+                                if (p.endDate ?? "9999") >= today { due(p.nextDue) }
                                 if let end = p.endDate { Chip(text: end < today ? "Ended \(Dates.short(end))" : "Ends \(Dates.short(end))", size: 11) }
                             }
                         }

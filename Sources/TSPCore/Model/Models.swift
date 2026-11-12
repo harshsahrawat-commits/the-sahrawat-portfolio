@@ -115,6 +115,17 @@ public struct FixedDeposit: Codable, Identifiable, Hashable, Sendable {
     public var closed: Bool
     public var note: String?
 
+    /// One rule, used by the FD page and by every total (Home, Holdings, net worth), for whether a deposit still counts.
+    /// A deposit marked closed never counts. Whether a matured deposit not yet marked closed or renewed still counts is
+    /// Harsh's decision (asked 2026-11-13); until he answers, it counts, as it always has.
+    public static let maturedStillCounts = true
+
+    /// Past its maturity date (a deposit maturing today hasn't matured yet).
+    public func hasMatured(_ today: String = Dates.today()) -> Bool { (maturityDate ?? "9999-12-31") < today }
+
+    /// Counts in the page totals and net worth.
+    public func counts(_ today: String = Dates.today()) -> Bool { !closed && (Self.maturedStillCounts || !hasMatured(today)) }
+
     /// Value today: interest added quarterly for cumulative deposits, otherwise the principal.
     public func valueToday(_ today: String = Dates.today()) -> Double {
         guard payout == nil || payout?.lowercased() == "cumulative", let rate, let start = startDate,
