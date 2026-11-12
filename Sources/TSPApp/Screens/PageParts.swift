@@ -21,7 +21,9 @@ struct EachPersonTile: View {
                     ForEach(app.people) { p in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) { Icon(name: "person", size: 15); Text(p.label).font(.bodyStrong) }
-                            if let v = value(p.id) { Text(v).font(.cardNumber) } else { Text(empty).font(.small).foregroundStyle(Color.muted) }
+                            // One line, shrinking to fit, so an amount never breaks in the middle when the family is large.
+                            if let v = value(p.id) { Text(v).font(.cardNumber).lineLimit(1).minimumScaleFactor(0.6) }
+                            else { Text(empty).font(.small).foregroundStyle(Color.muted) }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .card(padding: 14)
