@@ -70,4 +70,84 @@ final class BankNameTests: XCTestCase {
         XCTAssertEqual(fds.compactMap(\.number).sorted(), ["FD-0001", "FD-0002"], "the third advice repeats the first")
         await engine.stop()
     }
+
+    // MARK: Review of #9, round 1
+
+    func engine(_ model: FakeModel, _ tag: String) async throws -> (Engine, URL) {
+        let root = URL(fileURLWithPath: "/tmp/tsp\(tag)-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: model)
+        try await engine.start()
+        _ = try await engine.store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "family")
+        return (engine, root)
+    }
+
+    /// A short name written alone is the known bank; inside a longer name it is not.
+    func testShortNamesPairWithTheirBank() {
+        let pairs: [(String, String?)] = [("HDFC", "HDFC Bank"), ("ICICI", "ICICI Bank"), ("Kotak", "Kotak Mahindra Bank"), ("PNB", "Punjab National Bank"),
+                                          ("The HDFC Bank Ltd.", "HDFC Bank"), ("HDFC Life", "HDFC Life"), ("HDFC Securities", "HDFC Securities"),
+                                          ("ICICI Prudential", "ICICI Prudential Life"), ("Punjab and Sind Bank", "Punjab & Sind Bank"), ("Saraswat Bank", nil)]
+        for (written, known) in pairs { XCTAssertEqual(Classifier.canonical(written), known, written) }
+        XCTAssertEqual(Importer.institutionKey("Saraswat Co-operative Bank"), Importer.institutionKey("The Saraswat Co-op Bank Ltd"))
+        XCTAssertEqual(Importer.institutionKey("Saraswat Cooperative Bank Limited"), Importer.institutionKey("Saraswat Co-op. Bank"))
+        XCTAssertEqual(Importer.institutionKey("Ltd"), "", "a name that is only a suffix is no name")
+    }
+
+    /// The bank guess ignores the Reserve Bank and similar bodies, prefers the sender and the header, and matches whole words.
+    func testTheBankGuessIsNotFooledByFootersOrPayees() {
+        let footer = "\n\n\n" + String(repeating: "05/10 UPI/ANAND KRISHNAN/ICICI Bank/Rent 12,000.00\n", count: 40)
+            + "Deposits are insured by DICGC. Regulated by the Reserve Bank of India. Member, Indian Banks' Association."
+        XCTAssertEqual(Classifier.guess(text: "HDFC BANK LTD\nStatement of account" + footer).institution, "HDFC Bank")
+        XCTAssertEqual(Classifier.guess(text: "Canara Bank\nStatement of account" + footer).institution, "Canara Bank")
+        XCTAssertNil(Classifier.guess(text: "Statement of account\nRegulated by the Reserve Bank of India").institution, "not Bank of India")
+        XCTAssertNil(Classifier.guess(text: "Member of the Indian Banks' Association").institution, "not Indian Bank")
+        XCTAssertEqual(Classifier.guess(text: "Axis Bank\nStatement" + footer).institution, "Axis Bank", "a payee in a narration doesn't win")
+        XCTAssertEqual(Classifier.guess(text: "Your ICICI Bank card was used", sender: "HDFC Bank Alerts <alerts@hdfcbank.net>").institution, "HDFC Bank",
+                       "the sender's domain decides")
+        XCTAssertEqual(Classifier.institution(forEmail: "Alerts <alerts@hdfcbank.net>"), "HDFC Bank")
+    }
+
+    /// An alert that says only "HDFC" joins the "HDFC Bank" account instead of starting a second one.
+    func testAnAlertWithAShortNameJoinsTheAccount() async throws {
+        let model = FakeModel([:])
+        let (engine, root) = try await engine(model, "a")
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        for (i, (bank, ref)) in [("HDFC Bank", "50100012341234"), ("HDFC", "XX1234"), ("The Saraswat Co-operative Bank", "XX9876"), ("Saraswat Co-op Bank Ltd", "XX9876")].enumerated() {
+            model.answer = ["doc_type": "bank_statement", "institution": .string(bank), "holder": "Rohan Testkumar", "statement_date": "2026-10-31",
+                            "accounts": [["ref": .string(ref), "kind": "bank", "institution": .string(bank), "currency": "INR"]],
+                            "transactions": [["account_ref": .string(ref), "date": "2026-10-05", "description": .string("UPI \(i)"), "amount": .number(Double(i + 1)), "direction": "out"]]]
+            let file = root.appendingPathComponent("alert-\(i).txt")
+            try Data("A made-up bank alert, number \(i), with enough text to read".utf8).write(to: file)
+            _ = await engine.upload([file])
+        }
+        let banks = try await engine.store.accounts().filter { $0.kind == "bank" }.map(\.institution).sorted()
+        XCTAssertEqual(banks, ["HDFC Bank", "The Saraswat Co-operative Bank"])
+        await engine.stop()
+    }
+
+    /// Two unnumbered deposits in one statement stay two; one deposit written two ways is one; "SBI" and "State Bank of
+    /// India" are one bank, saved under its known name.
+    func testDepositsInOneStatementAndNumbersWrittenTwoWays() async throws {
+        let model = FakeModel([:])
+        let (engine, root) = try await engine(model, "d")
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        func read(_ deposits: [JSONValue], _ n: Int) async throws {
+            model.answer = ["doc_type": "fd", "institution": "Test Bank", "holder": "Rohan Testkumar", "fixed_deposits": .array(deposits)]
+            let file = root.appendingPathComponent("fd-\(n).txt")
+            try Data("Fixed deposit advice \(n), made up".utf8).write(to: file)
+            _ = await engine.upload([file])
+        }
+        try await read([["bank": "Test Bank", "principal": 50_000, "rate": 7.0, "start_date": "2026-02-01"],
+                        ["bank": "Test Bank", "principal": 50_000, "rate": 7.25, "start_date": "2026-02-01"]], 1)
+        var fds = try await engine.store.fixedDeposits(person: nil)
+        XCTAssertEqual(fds.compactMap(\.rate).sorted(), [7.0, 7.25], "two deposits in one statement, each with its own rate")
+        try await read([["bank": "Test Bank", "number_ref": "FD 0012 345", "principal": 80_000, "start_date": "2026-03-01"]], 2)
+        try await read([["bank": "Test Bank", "number_ref": "0012345", "principal": 80_000, "rate": 7.1, "start_date": "2026-03-01"]], 3)
+        try await read([["bank": "State Bank of India", "number_ref": "SBI-77", "principal": 20_000, "start_date": "2026-04-01"]], 4)
+        try await read([["bank": "SBI", "number_ref": "SBI77", "principal": 20_000, "rate": 6.8, "start_date": "2026-04-01"]], 5)
+        fds = try await engine.store.fixedDeposits(person: nil)
+        XCTAssertEqual(fds.count, 4)
+        XCTAssertEqual(fds.filter { $0.principal == 80_000 }.count, 1, "FD 0012 345 and 0012345 are one deposit")
+        XCTAssertEqual(fds.filter { $0.principal == 20_000 }.map(\.bank), ["SBI"], "saved under the known name, once")
+        await engine.stop()
+    }
 }

@@ -8,11 +8,16 @@ public enum Classifier {
         public var institution: String?
     }
 
-    /// Known senders: institution name, words that identify it, and email domains.
+    /// Known senders: institution name, words that identify it, email domains, and short names it goes by when written
+    /// alone ("HDFC" for HDFC Bank). A short name only counts as the whole name, never inside a longer one ("HDFC Life").
     public struct Institution: Sendable {
         public let name: String
         public let keywords: [String]
         public let domains: [String]
+        public let aliases: [String]
+        public init(name: String, keywords: [String], domains: [String], aliases: [String] = []) {
+            self.name = name; self.keywords = keywords; self.domains = domains; self.aliases = aliases
+        }
     }
 
     public static let institutions: [Institution] = [
@@ -20,50 +25,50 @@ public enum Classifier {
         .init(name: "NSDL", keywords: ["national securities depository", "nsdl"], domains: ["nsdl.co.in", "nsdl.com"]),
         .init(name: "CAMS", keywords: ["computer age management services", "camsonline"], domains: ["camsonline.com"]),
         .init(name: "KFintech", keywords: ["kfin technologies", "kfintech"], domains: ["kfintech.com"]),
-        .init(name: "SBI", keywords: ["state bank of india"], domains: ["sbi.co.in", "onlinesbi.com", "sbi.bank.in"]),
-        .init(name: "HDFC Bank", keywords: ["hdfc bank"], domains: ["hdfcbank.net", "hdfcbank.com", "hdfcbank.bank.in"]),
-        .init(name: "Canara Bank", keywords: ["canara bank"], domains: ["canarabank.com", "canarabank.in", "canarabank.bank.in"]),
-        .init(name: "Kotak Mahindra Bank", keywords: ["kotak mahindra bank"], domains: ["kotak.com", "kotakbank.com", "kotak.bank.in"]),
+        .init(name: "SBI", keywords: ["state bank of india"], domains: ["sbi.co.in", "onlinesbi.com", "sbi.bank.in"], aliases: ["state bank", "sbi bank"]),
+        .init(name: "HDFC Bank", keywords: ["hdfc bank"], domains: ["hdfcbank.net", "hdfcbank.com", "hdfcbank.bank.in"], aliases: ["hdfc"]),
+        .init(name: "Canara Bank", keywords: ["canara bank"], domains: ["canarabank.com", "canarabank.in", "canarabank.bank.in"], aliases: ["canara"]),
+        .init(name: "Kotak Mahindra Bank", keywords: ["kotak mahindra bank"], domains: ["kotak.com", "kotakbank.com", "kotak.bank.in"], aliases: ["kotak", "kotak bank", "kotak mahindra"]),
         .init(name: "Kotak Securities", keywords: ["kotak securities", "kotak neo"], domains: ["kotaksecurities.com", "kotakneo.com", "nmail.kotakneo.com"]),
         .init(name: "Zerodha", keywords: ["zerodha"], domains: ["zerodha.com", "zerodha.net"]),
         .init(name: "Groww", keywords: ["groww", "nextbillion technology"], domains: ["groww.in"]),
         .init(name: "1% Club", keywords: ["one centurion ventures", "1% club", "onepercentclub"], domains: ["onepercentclub.io"]),
-        .init(name: "Paytm", keywords: ["paytm payments bank", "paytm"], domains: ["paytm.com", "paytmbank.com"]),
-        .init(name: "ICICI Bank", keywords: ["icici bank"], domains: ["icicibank.com"]),
-        .init(name: "Axis Bank", keywords: ["axis bank"], domains: ["axisbank.com"]),
-        .init(name: "LIC", keywords: ["life insurance corporation"], domains: ["licindia.com", "licindia.in"]),
+        .init(name: "Paytm", keywords: ["paytm payments bank", "paytm"], domains: ["paytm.com", "paytmbank.com"], aliases: ["paytm bank"]),
+        .init(name: "ICICI Bank", keywords: ["icici bank"], domains: ["icicibank.com"], aliases: ["icici"]),
+        .init(name: "Axis Bank", keywords: ["axis bank"], domains: ["axisbank.com"], aliases: ["axis"]),
+        .init(name: "LIC", keywords: ["life insurance corporation"], domains: ["licindia.com", "licindia.in"], aliases: ["lic of india"]),
         .init(name: "Income Tax Department", keywords: ["income tax department", "annual information statement"], domains: ["incometax.gov.in"]),
         .init(name: "EPFO", keywords: ["employees' provident fund", "epfo"], domains: ["epfindia.gov.in"]),
         .init(name: "India Post", keywords: ["india post", "department of posts"], domains: ["indiapost.gov.in"]),
         // More banks, so look-alike names ("Bank of Baroda" and "Bank of India") are told apart by their full names.
-        .init(name: "Punjab National Bank", keywords: ["punjab national bank"], domains: ["pnb.co.in", "pnbindia.in", "pnb.bank.in"]),
+        .init(name: "Punjab National Bank", keywords: ["punjab national bank"], domains: ["pnb.co.in", "pnbindia.in", "pnb.bank.in"], aliases: ["pnb"]),
         .init(name: "Punjab & Sind Bank", keywords: ["punjab & sind bank", "punjab and sind bank"], domains: ["psbindia.com"]),
-        .init(name: "Bank of Baroda", keywords: ["bank of baroda"], domains: ["bankofbaroda.in", "bankofbaroda.co.in", "bankofbaroda.bank.in"]),
-        .init(name: "Bank of India", keywords: ["bank of india"], domains: ["bankofindia.co.in", "boi.bank.in"]),
-        .init(name: "Union Bank of India", keywords: ["union bank of india"], domains: ["unionbankofindia.co.in", "unionbankofindia.bank.in"]),
-        .init(name: "Central Bank of India", keywords: ["central bank of india"], domains: ["centralbankofindia.co.in"]),
+        .init(name: "Bank of Baroda", keywords: ["bank of baroda"], domains: ["bankofbaroda.in", "bankofbaroda.co.in", "bankofbaroda.bank.in"], aliases: ["bob", "baroda"]),
+        .init(name: "Bank of India", keywords: ["bank of india"], domains: ["bankofindia.co.in", "boi.bank.in"], aliases: ["boi"]),
+        .init(name: "Union Bank of India", keywords: ["union bank of india"], domains: ["unionbankofindia.co.in", "unionbankofindia.bank.in"], aliases: ["union bank"]),
+        .init(name: "Central Bank of India", keywords: ["central bank of india"], domains: ["centralbankofindia.co.in"], aliases: ["central bank"]),
         .init(name: "Indian Bank", keywords: ["indian bank"], domains: ["indianbank.in", "indianbank.co.in", "indianbank.bank.in"]),
-        .init(name: "Indian Overseas Bank", keywords: ["indian overseas bank"], domains: ["iob.in", "iob.bank.in"]),
-        .init(name: "UCO Bank", keywords: ["uco bank"], domains: ["ucobank.com"]),
-        .init(name: "Bank of Maharashtra", keywords: ["bank of maharashtra"], domains: ["bankofmaharashtra.in"]),
-        .init(name: "IDBI Bank", keywords: ["idbi bank"], domains: ["idbibank.in", "idbi.co.in"]),
-        .init(name: "IndusInd Bank", keywords: ["indusind bank"], domains: ["indusind.com"]),
+        .init(name: "Indian Overseas Bank", keywords: ["indian overseas bank"], domains: ["iob.in", "iob.bank.in"], aliases: ["iob"]),
+        .init(name: "UCO Bank", keywords: ["uco bank"], domains: ["ucobank.com"], aliases: ["uco"]),
+        .init(name: "Bank of Maharashtra", keywords: ["bank of maharashtra"], domains: ["bankofmaharashtra.in"], aliases: ["mahabank"]),
+        .init(name: "IDBI Bank", keywords: ["idbi bank"], domains: ["idbibank.in", "idbi.co.in"], aliases: ["idbi"]),
+        .init(name: "IndusInd Bank", keywords: ["indusind bank"], domains: ["indusind.com"], aliases: ["indusind"]),
         .init(name: "Yes Bank", keywords: ["yes bank"], domains: ["yesbank.in"]),
-        .init(name: "IDFC First Bank", keywords: ["idfc first bank", "idfc bank"], domains: ["idfcfirstbank.com"]),
-        .init(name: "Federal Bank", keywords: ["federal bank"], domains: ["federalbank.co.in"]),
+        .init(name: "IDFC First Bank", keywords: ["idfc first bank", "idfc bank"], domains: ["idfcfirstbank.com"], aliases: ["idfc first", "idfc"]),
+        .init(name: "Federal Bank", keywords: ["federal bank"], domains: ["federalbank.co.in"], aliases: ["federal"]),
         .init(name: "South Indian Bank", keywords: ["south indian bank"], domains: ["southindianbank.com", "sib.bank.in"]),
-        .init(name: "RBL Bank", keywords: ["rbl bank", "ratnakar bank"], domains: ["rblbank.com"]),
-        .init(name: "Bandhan Bank", keywords: ["bandhan bank"], domains: ["bandhanbank.com"]),
-        .init(name: "AU Small Finance Bank", keywords: ["au small finance bank"], domains: ["aubank.in"]),
+        .init(name: "RBL Bank", keywords: ["rbl bank", "ratnakar bank"], domains: ["rblbank.com"], aliases: ["rbl"]),
+        .init(name: "Bandhan Bank", keywords: ["bandhan bank"], domains: ["bandhanbank.com"], aliases: ["bandhan"]),
+        .init(name: "AU Small Finance Bank", keywords: ["au small finance bank"], domains: ["aubank.in"], aliases: ["au bank", "au sfb"]),
         .init(name: "Karnataka Bank", keywords: ["karnataka bank"], domains: ["karnatakabank.com"]),
-        .init(name: "Karur Vysya Bank", keywords: ["karur vysya bank"], domains: ["kvb.co.in"]),
+        .init(name: "Karur Vysya Bank", keywords: ["karur vysya bank"], domains: ["kvb.co.in"], aliases: ["kvb", "karur vysya"]),
         .init(name: "City Union Bank", keywords: ["city union bank"], domains: ["cityunionbank.com"]),
-        .init(name: "DCB Bank", keywords: ["dcb bank"], domains: ["dcbbank.com"]),
-        .init(name: "Jammu & Kashmir Bank", keywords: ["jammu & kashmir bank", "jammu and kashmir bank", "j&k bank"], domains: ["jkbank.com"]),
-        .init(name: "Standard Chartered", keywords: ["standard chartered"], domains: ["sc.com"]),
-        .init(name: "HSBC", keywords: ["hsbc"], domains: ["hsbc.co.in"]),
-        .init(name: "DBS Bank", keywords: ["dbs bank"], domains: ["dbs.com"]),
-        .init(name: "India Post Payments Bank", keywords: ["india post payments bank"], domains: ["ippbonline.com"]),
+        .init(name: "DCB Bank", keywords: ["dcb bank"], domains: ["dcbbank.com"], aliases: ["dcb"]),
+        .init(name: "Jammu & Kashmir Bank", keywords: ["jammu & kashmir bank", "jammu and kashmir bank", "j&k bank"], domains: ["jkbank.com"], aliases: ["jk bank"]),
+        .init(name: "Standard Chartered", keywords: ["standard chartered"], domains: ["sc.com"], aliases: ["standard chartered bank"]),
+        .init(name: "HSBC", keywords: ["hsbc"], domains: ["hsbc.co.in"], aliases: ["hsbc bank"]),
+        .init(name: "DBS Bank", keywords: ["dbs bank"], domains: ["dbs.com"], aliases: ["dbs"]),
+        .init(name: "India Post Payments Bank", keywords: ["india post payments bank"], domains: ["ippbonline.com"], aliases: ["ippb"]),
         // Brokers and their banks' broking arms, which must never be taken for the bank.
         .init(name: "ICICI Securities", keywords: ["icici securities", "icicidirect", "icici direct"], domains: ["icicisecurities.com", "icicidirect.com"]),
         .init(name: "HDFC Securities", keywords: ["hdfc securities"], domains: ["hdfcsec.com"]),
@@ -78,7 +83,7 @@ public enum Classifier {
         .init(name: "INDmoney", keywords: ["indmoney"], domains: ["indmoney.com"]),
         // Insurers, so their premium notices and receipts are picked as money mail.
         .init(name: "HDFC Life", keywords: ["hdfc life"], domains: ["hdfclife.com"]),
-        .init(name: "ICICI Prudential Life", keywords: ["icici prudential life"], domains: ["iciciprulife.com"]),
+        .init(name: "ICICI Prudential Life", keywords: ["icici prudential life"], domains: ["iciciprulife.com"], aliases: ["icici prudential", "icici pru life"]),
         .init(name: "SBI Life", keywords: ["sbi life"], domains: ["sbilife.co.in"]),
         .init(name: "Axis Max Life", keywords: ["max life insurance", "axis max life"], domains: ["maxlifeinsurance.com", "axismaxlife.com"]),
         .init(name: "Tata AIA Life", keywords: ["tata aia"], domains: ["tataaia.com"]),
@@ -90,36 +95,69 @@ public enum Classifier {
     ]
 
     /// The known name for an institution however a statement writes it: "State Bank of India" and "SBI" are both "SBI",
-    /// "Zerodha Broking Limited" is "Zerodha". Nil if it isn't one of the known institutions.
+    /// "HDFC" alone is "HDFC Bank", "Zerodha Broking Limited" is "Zerodha". Nil if it isn't one of the known institutions.
     public static func canonical(_ name: String?) -> String? {
-        guard let name else { return nil }
-        let n = flat(name)
+        let n = tidyName(name)
         guard !n.isEmpty else { return nil }
-        if let exact = institutions.first(where: { flat($0.name) == n }) { return exact.name }
+        if let whole = institutions.first(where: { tidyName($0.name) == n || $0.aliases.contains { tidyName($0) == n } }) { return whole.name }
         return bestKeywordMatch(in: n)?.name
     }
 
+    /// Letters and digits only, for comparing.
     static func flat(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
 
-    /// The institution whose words appear in the text, preferring the longest match, so "Central Bank of India" is not
-    /// taken for "Bank of India" and "South Indian Bank" not for "Indian Bank".
-    static func bestKeywordMatch(in flatText: String) -> Institution? {
-        var best: (Institution, Int)?
+    /// Lower-case words separated by single spaces, with "&" read as "and". Line breaks and punctuation become spaces,
+    /// so words keep their edges ("Bank of India" is never found inside "Reserve Bank of India" once that is removed,
+    /// and "Indian Bank" is not found in "Indian Banks' Association").
+    static func words(_ s: String) -> String {
+        let t = s.lowercased().replacingOccurrences(of: "&", with: " and ").replacingOccurrences(of: "'", with: "")
+        return t.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).joined(separator: " ")
+    }
+
+    /// A bank's name tidied for comparing: no "The" in front, no "Ltd", "Limited", "Pvt" or "Private" at the end, and
+    /// "Co-operative", "Cooperative" and "Co-op" all as "coop". "Saraswat Co-operative Bank" and "Saraswat Co-op Bank Ltd"
+    /// are the same.
+    public static func tidyName(_ s: String?) -> String {
+        var w = words(s ?? "").replacingOccurrences(of: "co operative", with: "coop").replacingOccurrences(of: "cooperative", with: "coop")
+            .replacingOccurrences(of: "co op", with: "coop").split(separator: " ").map(String.init)
+        if w.first == "the" { w.removeFirst() }
+        while let last = w.last, ["ltd", "limited", "pvt", "private"].contains(last) { w.removeLast() }
+        return w.joined(separator: " ")
+    }
+
+    /// Bodies that are not banks but carry "bank" in their names, so they are left out of the guess.
+    static let notBanks = ["reserve bank of india", "small industries development bank of india", "export import bank of india",
+                           "exim bank", "indian banks association", "national bank for agriculture and rural development",
+                           "deposit insurance and credit guarantee corporation"]
+
+    /// The institution named first in the text (already in `words` form), so the bank at the top of a statement wins over
+    /// a payee further down. Where two names start at the same word, or one sits inside the other, the longer wins, so
+    /// "Central Bank of India" is not taken for "Bank of India". Words must match whole.
+    static func bestKeywordMatch(in text: String) -> Institution? {
+        var padded = " " + text + " "
+        for n in notBanks { padded = padded.replacingOccurrences(of: " " + n + " ", with: " ") }
+        var best: (inst: Institution, start: String.Index, length: Int)?
         for inst in institutions {
             for k in inst.keywords {
-                let fk = flat(k)
-                if !fk.isEmpty, flatText.contains(fk), fk.count > (best?.1 ?? 0) { best = (inst, fk.count) }
+                let wk = words(k)
+                guard !wk.isEmpty, let r = padded.range(of: " " + wk + " ") else { continue }
+                if best == nil || r.lowerBound < best!.start || (r.lowerBound == best!.start && wk.count > best!.length) {
+                    best = (inst, r.lowerBound, wk.count)
+                }
             }
         }
-        return best?.0
+        return best?.inst
     }
 
     /// Words that suggest a fund house.
     static let fundHouseWords = ["mutual fund", "asset management", " amc", "amc ", "folio"]
 
-    public static func guess(text: String, fileName: String = "") -> Guess {
+    /// `sender` is the email address a file came from, when it came by email: a known sender's domain decides the bank.
+    /// Otherwise the bank named first wins (the file name, then the top of the page), so a payee in a narration or a
+    /// footer about the Reserve Bank doesn't.
+    public static func guess(text: String, fileName: String = "", sender: String? = nil) -> Guess {
         let t = (fileName + "\n" + text.prefix(6000)).lowercased()
-        let institution = bestKeywordMatch(in: flat(t))?.name
+        let institution = sender.flatMap(Self.institution(forEmail:)) ?? bestKeywordMatch(in: words(t))?.name
 
         func has(_ words: [String]) -> Bool { words.contains { t.contains($0) } }
 
@@ -153,8 +191,12 @@ public enum Classifier {
     }
 
     /// Institution for an email domain, if known.
+    /// Takes a bare address or a full sender line ("HDFC Bank <alerts@hdfcbank.net>").
     public static func institution(forEmail address: String) -> String? {
-        let domain = address.lowercased().split(separator: "@").last.map(String.init) ?? ""
+        guard address.contains("@") else { return nil }
+        let after = address.lowercased().split(separator: "@").last.map(String.init) ?? ""
+        let domain = String(after.prefix { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" })
+        guard !domain.isEmpty else { return nil }
         return institutions.first { inst in inst.domains.contains { domain == $0 || domain.hasSuffix("." + $0) } }?.name
     }
 }
