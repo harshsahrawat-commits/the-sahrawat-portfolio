@@ -9,7 +9,24 @@ public enum Schema {
         "loans", "review_items", "category_rules",
     ]
 
-    public static let migrations: [String] = [migration1, migration2, migration3]
+    public static let migrations: [String] = [migration1, migration2, migration3, migration4]
+
+    /// The weekly reading (Harsh, 2026-11-13): uploaded files wait ("waiting") and are sent together to Claude's batch
+    /// service on Sunday evening at half price ("batched" while out; "reread" while waiting for the stronger model). A run is a batch at Anthropic; round 1 is the first
+    /// read, round 2 the stronger model's second read for files whose numbers didn't add up, whose first answer is kept
+    /// meanwhile in first_answer (with its cost in read_cost). meta 'weekly_last_run' is when files were last sent.
+    static let migration4 = """
+    create table if not exists reading_runs (
+      id serial primary key,
+      batch_id text not null unique,      -- Anthropic's id for the batch
+      round int not null,                 -- 1: first read, 2: second read by the stronger model
+      sent_at timestamptz not null default now(),
+      ended_at timestamptz,
+      status text not null default 'sent' -- sent, done
+    );
+    alter table documents add column if not exists weekly_batch_id int references reading_runs(id) on delete set null;
+    alter table documents add column if not exists first_answer jsonb;
+    """
 
     /// Which Claude model read each file (and checked it again, if it did), and what that read cost.
     static let migration3 = """
@@ -162,7 +179,7 @@ public enum Schema {
       mailbox_id int references mailboxes(id) on delete set null,
       mail_message_id int references mail_messages(id) on delete set null,
       person_id int references people(id) deferrable initially deferred,
-      status text not null default 'new', -- new, locked, reading, done, not_sure, failed, duplicate, undone, stored
+      status text not null default 'new', -- new, locked, reading, done, not_sure, failed, duplicate, undone, stored, waiting, batched, reread
       status_note text,
       doc_type text,                  -- cas, bank_statement, broker_holdings, contract_note, fund_confirmation, us_stocks, insurance, fd, loan, ppf, paper, other
       institution text,

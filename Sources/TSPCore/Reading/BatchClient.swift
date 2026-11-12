@@ -1,0 +1,121 @@
+import Foundation
+
+/// One request in a weekly run: which file and part (in `customId`), and what to send.
+public struct BatchRequest: Sendable {
+    public let customId: String
+    public let system: String
+    public let user: String
+    public let schema: JSONValue
+    public let choice: ModelChoice
+    public init(customId: String, system: String, user: String, schema: JSONValue, choice: ModelChoice) {
+        self.customId = customId; self.system = system; self.user = user; self.schema = schema; self.choice = choice
+    }
+}
+
+/// One answer from a finished weekly run.
+public struct BatchResult: Sendable {
+    public enum Outcome: Sendable {
+        /// A usable answer.
+        case answered(ReadResult)
+        /// Paid for but not usable: declined, cut off at the length limit, or not understood.
+        case unusable(ClaudeError, [ReadResult.Attempt])
+        /// Never read (an error before reading, canceled, or the run's 24 hours ran out): not charged.
+        case notRun(String)
+    }
+    public let customId: String
+    public let outcome: Outcome
+    public init(customId: String, outcome: Outcome) { self.customId = customId; self.outcome = outcome }
+}
+
+/// What the weekly reading needs from Claude's Message Batches API: half the normal price, answers within 24 hours
+/// (usually within an hour). Checked against Anthropic's documentation on 2026-11-13: structured answers work in
+/// batches; streaming and server-side fallbacks don't, so batch requests go without them.
+public protocol BatchReading: Sendable {
+    /// Sends the requests as one run and returns its id.
+    func send(_ requests: [BatchRequest]) async throws -> String
+    /// Nil while the run is still going; every answer once it has ended.
+    func answers(_ batchId: String) async throws -> [BatchResult]?
+}
+
+/// The Message Batches API over HTTPS, with the key read from the keychain for each call (never stored or shown).
+public struct ClaudeBatchClient: BatchReading {
+    static let endpoint = URL(string: "https://api.anthropic.com/v1/messages/batches")!
+
+    let secrets: SecretStore
+    let session: URLSession
+
+    public init(secrets: SecretStore) {
+        self.secrets = secrets
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 300
+        config.urlCache = nil
+        session = URLSession(configuration: config)
+    }
+
+
+    public func send(_ requests: [BatchRequest]) async throws -> String {
+        let body: JSONValue = ["requests": .array(requests.map { r in
+            ["custom_id": .string(r.customId),
+             "params": .object(ClaudeClient.body(system: r.system, user: r.user, schema: r.schema, choice: r.choice, streaming: false))]
+        })]
+        let data = try await call(Self.endpoint, method: "POST", body: Data(body.encodedString().utf8))
+        guard let id = JSONValue.parse(String(decoding: data, as: UTF8.self))?["id"]?.string else { throw ClaudeError.badOutput }
+        return id
+    }
+
+    public func answers(_ batchId: String) async throws -> [BatchResult]? {
+        let info = try await call(Self.endpoint.appendingPathComponent(batchId), method: "GET", body: nil)
+        let batch = JSONValue.parse(String(decoding: info, as: UTF8.self))
+        guard batch?["processing_status"]?.string == "ended" else { return nil }
+        guard let link = batch?["results_url"]?.string, let url = URL(string: link) else { throw ClaudeError.badOutput }
+        let lines = String(decoding: try await call(url, method: "GET", body: nil), as: UTF8.self)
+        return lines.split(whereSeparator: \.isNewline).compactMap { Self.parse(String($0)) }
+    }
+
+    /// One line of a run's results file (JSON Lines).
+    static func parse(_ line: String) -> BatchResult? {
+        guard let row = JSONValue.parse(line), let id = row["custom_id"]?.string, let result = row["result"] else { return nil }
+        switch result["type"]?.string {
+        case "succeeded":
+            let message = result["message"] ?? .null
+            let text = (message["content"]?.array ?? []).filter { $0["type"]?.string == "text" }.compactMap { $0["text"]?.string }.joined()
+            var usage = StreamCollector()
+            if let u = message["usage"] { usage.take(usage: u) }
+            let model = message["model"]?.string
+            let attempts = [ReadResult.Attempt(model: model, usage: usage.usage)]
+            switch message["stop_reason"]?.string {
+            case "refusal": return BatchResult(customId: id, outcome: .unusable(.refused, attempts))
+            case "max_tokens": return BatchResult(customId: id, outcome: .unusable(.tooLong, attempts))
+            default: break
+            }
+            guard let value = JSONValue.parse(text) else { return BatchResult(customId: id, outcome: .unusable(.badOutput, attempts)) }
+            return BatchResult(customId: id, outcome: .answered(ReadResult(value: value, usage: usage.usage, answeredBy: model, attempts: attempts)))
+        case "errored":
+            let message = result["error"]?["error"]?["message"]?.string ?? result["error"]?["message"]?.string ?? "an error"
+            return BatchResult(customId: id, outcome: .notRun(message))
+        case let other:
+            return BatchResult(customId: id, outcome: .notRun(other ?? "unknown"))   // canceled or expired
+        }
+    }
+
+    private func call(_ url: URL, method: String, body: Data?) async throws -> Data {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.setValue(try ClaudeClient.key(secrets), forHTTPHeaderField: "x-api-key")
+        req.setValue(ClaudeClient.apiVersion, forHTTPHeaderField: "anthropic-version")
+        req.httpBody = body
+        let (data, response) = try await session.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            if status == 401 { throw ClaudeError.badKey }
+            let message = JSONValue.parse(String(decoding: data.prefix(2000), as: UTF8.self))?["error"]?["message"]?.string ?? ""
+            if status == 429 || status >= 500 {
+                let wait = ((response as? HTTPURLResponse)?.value(forHTTPHeaderField: "retry-after")).flatMap(Double.init)
+                throw ClaudeError.busy(status, message, wait)
+            }
+            throw ClaudeError.http(status, message)
+        }
+        return data
+    }
+}

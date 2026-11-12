@@ -21,17 +21,24 @@ public final class Engine: @unchecked Sendable {
     public private(set) var mail: MailService!
     public private(set) var prices: PriceUpdater!
     public private(set) var backup: BackupManager!
+    /// The weekly half-price reading of uploaded files; nil where files are read at once (tests, the sample family).
+    public private(set) var weekly: WeeklyReader?
     let model: ReadingModel
+    let batches: BatchReading?
     /// Set only for the made-up sample family: its mailboxes are folders of made-up emails, never real ones.
     public let sampleMail: URL?
     public var isSample: Bool { sampleMail != nil }
 
-    public init(paths: AppPaths = .standard(), secrets: SecretStore = Keychain(), model: ReadingModel? = nil, sampleMail: URL? = nil) {
+    /// The real app reads uploads weekly through Claude's batch service; a stand-in reader (tests, the sample family)
+    /// reads at once unless a stand-in batch service is given too.
+    public init(paths: AppPaths = .standard(), secrets: SecretStore = Keychain(), model: ReadingModel? = nil, sampleMail: URL? = nil,
+                batches: BatchReading? = nil) {
         self.paths = paths
         self.secrets = secrets
         self.server = PostgresServer(paths: paths)
         self.model = model ?? ClaudeClient(secrets: secrets)
         self.sampleMail = sampleMail
+        self.batches = batches ?? (model == nil ? ClaudeBatchClient(secrets: secrets) : nil)
     }
 
     public func start() async throws {
@@ -45,6 +52,7 @@ public final class Engine: @unchecked Sendable {
         mail = MailService(db: db, secrets: secrets, reader: reader, sampleMail: sampleMail)
         prices = PriceUpdater(db: db)
         backup = BackupManager(server: server, paths: paths, secrets: secrets)
+        weekly = batches.map { WeeklyReader(db: db, store: store, reader: reader, batches: $0) }
         backup.clearLeftovers()
         AppLog.shared.note("started")
     }
@@ -80,7 +88,8 @@ public final class Engine: @unchecked Sendable {
                     results.append(.init(fileName: url.lastPathComponent, documentId: added.id, outcome: .duplicate(existingId: added.id)))
                     continue
                 }
-                let outcome = await reader.read(added.id)
+                // Weekly reading on: the file waits for Sunday (opened now, so a locked PDF asks for its password at once).
+                let outcome = weekly != nil ? await reader.queue(added.id) : await reader.read(added.id)
                 results.append(.init(fileName: url.lastPathComponent, documentId: added.id, outcome: outcome))
             } catch {
                 results.append(.init(fileName: url.lastPathComponent, documentId: nil, outcome: .failed(error.localizedDescription)))
@@ -96,7 +105,10 @@ public final class Engine: @unchecked Sendable {
         let locked = try await db.rows(DocumentRow.self, "select * from documents where status = 'locked'")
         var opened = 0
         for d in locked {
-            if case .done = await reader.read(d.id) { opened += 1 }
+            // An email's file is read at once; an uploaded file joins the weekly run.
+            if weekly != nil && d.source != "email" {
+                if case .waiting = await reader.queue(d.id) { opened += 1 }
+            } else if case .done = await reader.read(d.id) { opened += 1 }
         }
         try? await markTransfers()
         return opened
@@ -114,6 +126,17 @@ public final class Engine: @unchecked Sendable {
     }
 
     public func removePDFPassword(label: String) throws { try secrets.delete(service: SecretService.pdfPassword, account: label) }
+
+    /// "Read this now": reads a waiting file at once, at the normal price.
+    public func readNow(document id: Int) async -> ReadOutcome { await retry(document: id) }
+
+    /// Collects finished weekly runs and, after Sunday 7 PM, sends the waiting files.
+    public func runWeekly(now: Date = Date()) async -> WeeklyReader.Summary? {
+        guard let weekly else { return nil }
+        let s = await weekly.tick(now: now)
+        if s.saved > 0 { try? await markTransfers() }
+        return s
+    }
 
     public func retry(document id: Int) async -> ReadOutcome {
         let r = await reader.read(id)

@@ -18,6 +18,7 @@ struct UploadView: View {
             PageHeader(title: "Upload") { EmptyView() }
             dropZone
             if !lastResults.isEmpty { resultsTile }
+            if !waiting.isEmpty { waitingTile }
             mailTile
             filesTile
         }
@@ -47,6 +48,11 @@ struct UploadView: View {
         }
     }
 
+    /// Files waiting for (or out in) the weekly run.
+    var waiting: [DocumentRow] { docs.filter { Self.weeklyStatuses.contains($0.status) } }   // shown whenever there are any
+    static let weeklyStatuses: Set<String> = ["waiting", "batched", "reread"]
+    var weeklyOn: Bool { app.engine.weekly != nil && !app.sampleMode }
+
     func load() async {
         docs = (try? await app.store.documents(limit: 200)) ?? []
         mailboxes = (try? await app.store.mailboxes()) ?? []
@@ -54,7 +60,7 @@ struct UploadView: View {
 
     func upload(_ urls: [URL]) {
         working = true
-        app.busy = "Reading \(urls.count) file\(urls.count == 1 ? "" : "s")"
+        app.busy = "\(weeklyOn ? "Saving" : "Reading") \(urls.count) file\(urls.count == 1 ? "" : "s")"
         Task {
             var local: [URL] = []
             for url in urls {
@@ -79,8 +85,11 @@ struct UploadView: View {
     var dropZone: some View {
         VStack(spacing: 14) {
             IconBox(name: "up", fill: .lime, size: 56, radius: 16)
-            Text(working ? "Reading…" : "Drop statements here").font(.tsp(22, 800))
+            Text(working ? (weeklyOn ? "Saving…" : "Reading…") : "Drop statements here").font(.tsp(22, 800))
             Text("PDF, CSV or Excel (.xlsx). Locked PDFs are fine.").font(.body).foregroundStyle(Color.muted)
+            if weeklyOn {
+                Text("Files are read together every Sunday at 7 PM, at half price.").font(.body).foregroundStyle(Color.muted)
+            }
             Button { importing = true } label: { HStack { Icon(name: "folder", size: 16); Text("Choose files") } }
                 .buttonStyle(.primary).disabled(working)
             HStack(spacing: 6) {
@@ -109,7 +118,7 @@ struct UploadView: View {
 
     var resultsTile: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TileHeader(icon: "check", title: "Just read", iconFill: .lime) {
+            TileHeader(icon: "check", title: lastResults.contains { $0.outcome == .waiting } ? "Just added" : "Just read", iconFill: .lime) {
                 Button("Hide") { lastResults = [] }.buttonStyle(.smallPlain)
             }.padding(.bottom, 6)
             ForEach(Array(lastResults.enumerated()), id: \.offset) { _, r in
@@ -117,6 +126,7 @@ struct UploadView: View {
                     switch r.outcome {
                     case .done(let s): if s.notSure > 0 { NotSureBadge() } else { DoneBadge() }
                     case .duplicate: DoneBadge()
+                    case .waiting: Icon(name: "clock", size: 16).frame(width: 20, height: 20)
                     default: AlertBadge()
                     }
                     Text(r.fileName).font(.bodyStrong).lineLimit(1)
@@ -124,6 +134,9 @@ struct UploadView: View {
                     Text(outcomeText(r.outcome)).font(.small).foregroundStyle(Color.muted).lineLimit(1)
                     if r.outcome == .locked, let id = r.documentId {
                         Button("Type password") { app.sheet = .password(id) }.buttonStyle(.smallInk)
+                    }
+                    if r.outcome == .waiting, let id = r.documentId, waiting.contains(where: { $0.id == id && $0.status == "waiting" }) {
+                        Button("Read this now") { readNow(id) }.buttonStyle(.smallPlain)
                     }
                 }
             }
@@ -134,6 +147,7 @@ struct UploadView: View {
         switch o {
         case .done(let s): return DocumentReaderSummary.line(s)
         case .duplicate: return "Already read before"
+        case .waiting: return "Waiting for Sunday's reading"
         case .locked: return "Locked: needs its password"
         case .failed(let m): return m
         }
@@ -223,11 +237,54 @@ struct UploadView: View {
         }
     }
 
+    /// "Read this now": at once, at the normal price. Says plainly if it couldn't be read.
+    func readNow(_ id: Int) {
+        app.busy = "Reading it now"
+        Task {
+            let outcome = await app.engine.readNow(document: id)
+            app.busy = nil
+            if let i = lastResults.firstIndex(where: { $0.documentId == id }) { lastResults[i].outcome = outcome }
+            switch outcome {
+            case .done(let s): await app.afterChange("Read: " + DocumentReaderSummary.line(s))
+            case .failed(let m): await app.afterChange("Couldn't read it: " + m)
+            case .locked: await app.afterChange(); app.sheet = .password(id)
+            default: await app.afterChange()
+            }
+        }
+    }
+
+    var waitingTile: some View {
+        let next = WeeklyReader.nextSlot(after: Date())
+        return VStack(alignment: .leading, spacing: 0) {
+            TileHeader(icon: "clock", title: "Waiting for Sunday", iconFill: .lime) {
+                Chip(text: "\(Dates.dayLabel(next)), 7 PM", size: 12)
+            }.padding(.bottom, 6)
+            Text("These are read together on Sunday evening at half price. Need one sooner? Read it now at the normal price.")
+                .font(.small).foregroundStyle(Color.muted).padding(.bottom, 8)
+            ForEach(waiting) { d in
+                ListRow {
+                    Icon(name: "clock", size: 16).frame(width: 20, height: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(d.fileName).font(.bodyStrong).lineLimit(1)
+                        Text(d.statusNote ?? "").font(.small).foregroundStyle(Color.muted).lineLimit(1)
+                    }
+                    Spacer()
+                    if d.status == "waiting" {
+                        Button("Read this now") { readNow(d.id) }.buttonStyle(.smallPlain)
+                    } else {
+                        Chip(text: "Being read", fill: .lime, size: 11)
+                    }
+                }
+            }
+        }.tile()
+    }
+
     var filesTile: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            TileHeader(icon: "doc", title: "Files read") { Chip(text: "\(docs.count)", size: 12) }.padding(.bottom, 8)
-            if docs.isEmpty { Text("Nothing read yet.").font(.small).foregroundStyle(Color.muted).padding(.vertical, 6) }
-            ForEach(docs) { d in
+        let read = docs.filter { !Self.weeklyStatuses.contains($0.status) }
+        return VStack(alignment: .leading, spacing: 0) {
+            TileHeader(icon: "doc", title: "Files read") { Chip(text: "\(read.count)", size: 12) }.padding(.bottom, 8)
+            if read.isEmpty { Text("Nothing read yet.").font(.small).foregroundStyle(Color.muted).padding(.vertical, 6) }
+            ForEach(read) { d in
                 ListRow {
                     DocStatusBadge(status: d.status)
                     VStack(alignment: .leading, spacing: 2) {

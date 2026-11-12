@@ -2,6 +2,8 @@ import Foundation
 
 public enum ReadOutcome: Sendable, Equatable {
     case done(ImportSummary)
+    /// Saved, opened and checked on the Mac; read in the weekly run (or at once with "Read this now").
+    case waiting
     case locked
     case duplicate(existingId: Int)
     case failed(String)
@@ -71,11 +73,26 @@ public final class DocumentReader: @unchecked Sendable {
     }
 
     /// Reads one stored document. Safe to call again after a password is added.
-    public func read(_ id: Int, extraText: String? = nil) async -> ReadOutcome {
+    /// A file opened on the Mac and ready to send: its text, who's in the family, and the app's own guess.
+    struct Prepared {
+        let id: Int
+        let doc: DocumentRow
+        let extracted: ExtractedText
+        let redaction: Redaction
+        let guess: Classifier.Guess
+        let people: [Person]
+        var isEmail: Bool { doc.kind == "email" }
+        var source: String { doc.source == "email" ? "an email" : "an uploaded file" }
+    }
+    enum Preparation { case ready(Prepared), stopped(ReadOutcome) }
+
+    /// Steps 1 and 2: the text out of the file, on the Mac (a locked file stops here and asks for its password), and
+    /// the family's names, which are needed to tell whose statement this is. `marking` is the status shown meanwhile.
+    func prepare(_ id: Int, extraText: String? = nil, marking: String? = "reading") async -> Preparation {
         guard let doc = try? await db.row(DocumentRow.self, "select * from documents where id = $1", [.int(id)]) else {
-            return .failed("The file is missing.")
+            return .stopped(.failed("The file is missing."))
         }
-        await setStatus(id, "reading")
+        if let marking { await setStatus(id, marking) }
         let url = storedURL(doc)
 
         // 1. Text out of the file, on the Mac.
@@ -93,15 +110,15 @@ public final class DocumentReader: @unchecked Sendable {
             }
         } catch ExtractError.locked {
             await setStatus(id, "locked", note: "Needs its password")
-            return .locked
+            return .stopped(.locked)
         } catch {
             await setStatus(id, "failed", note: error.localizedDescription)
-            return .failed(error.localizedDescription)
+            return .stopped(.failed(error.localizedDescription))
         }
         let text = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count > 30 else {
             await setStatus(id, "failed", note: "No readable text found")
-            return .failed("No readable text found.")
+            return .stopped(.failed("No readable text found."))
         }
 
         // 2. The text goes to Claude as it is (Harsh, 2026-11-12, option A); Redactor.hideBeforeReading would clean it first.
@@ -109,17 +126,34 @@ public final class DocumentReader: @unchecked Sendable {
         let people = (try? await db.rows(Person.self, "select * from people")) ?? []
         guard !people.isEmpty else {
             await setStatus(id, "failed", note: "Add the family's names first, then try again")
-            return .failed("Add the family's names first, so the app can tell whose statement this is.")
+            return .stopped(.failed("Add the family's names first, so the app can tell whose statement this is."))
         }
         let redaction = Redactor.prepare(text, family: people.map { .init(personId: $0.id, name: $0.name) })
         // A file that came by email: the sender's address names the bank more surely than words in the text.
         let sender = try? await db.scalarText("select m.sender from mail_messages m join documents d on d.mail_message_id = m.id where d.id = $1", [.int(id)])
         let guess = Classifier.guess(text: text, fileName: doc.fileName, sender: sender ?? nil)
+        return .ready(Prepared(id: id, doc: doc, extracted: extracted, redaction: redaction, guess: guess, people: people))
+    }
+
+    /// Saves the file to be read in the weekly run: opened and checked on the Mac now (so a locked PDF asks for its
+    /// password straight away), read on Sunday at half price, or at once with "Read this now".
+    public func queue(_ id: Int) async -> ReadOutcome {
+        if case .stopped(let outcome) = await prepare(id, marking: nil) { return outcome }
+        await setStatus(id, "waiting", note: "Waiting for Sunday's reading")
+        return .waiting
+    }
+
+    public func read(_ id: Int, extraText: String? = nil) async -> ReadOutcome {
+        let p: Prepared
+        switch await prepare(id, extraText: extraText) {
+        case .stopped(let outcome): return outcome
+        case .ready(let ready): p = ready
+        }
+        let doc = p.doc, redaction = p.redaction, guess = p.guess
 
         // 3. Claude reads the text (in parts if it is long): a quicker model first, and the stronger one only when the
         // ReReadRule says so (for statements: the numbers don't add up), or when the first model fails outright.
-        let isEmail = doc.kind == "email"
-        let source = doc.source == "email" ? "an email" : "an uploaded file"
+        let isEmail = p.isEmail, source = p.source
         let first = ModelMix.first(forEmail: isEmail), second = ModelMix.recheck(forEmail: isEmail)
         let raw: JSONValue
         var readBy: String
@@ -163,9 +197,13 @@ public final class DocumentReader: @unchecked Sendable {
             if cost > 0 { try? await db.execute("update documents set read_cost = $2 where id = $1", [.int(id), .double(cost)]) }
             return .failed(error.localizedDescription)
         }
-        let restored = redaction.restore(raw)
+        return await finish(p, raw: raw, readBy: readBy, cost: cost)
+    }
 
-        // 4. Check and save in one undoable batch.
+    /// Step 4: check the answer and save it in one undoable batch, then record who read it and what it cost.
+    func finish(_ p: Prepared, raw: JSONValue, readBy: String, cost: Double) async -> ReadOutcome {
+        let id = p.id, doc = p.doc, people = p.people, extracted = p.extracted, guess = p.guess
+        let restored = p.redaction.restore(raw)
         do {
             let rules = try await db.rows(CategoryRule.self, "select * from category_rules")
             let (summary, batchId) = try await db.batch("Read \(doc.fileName)", source: doc.source) { tx in
@@ -178,7 +216,8 @@ public final class DocumentReader: @unchecked Sendable {
             try await db.execute("""
             update documents set status = $2, status_note = $3, doc_type = coalesce(doc_type, $4), institution = coalesce($5, institution),
                    pages = $6, password_label = $7, batch_id = $8, read_at = now(),
-                   period_start = $9::date, period_end = $10::date, read_by = $11, read_cost = $12
+                   period_start = $9::date, period_end = $10::date, read_by = $11, read_cost = $12,
+                   weekly_batch_id = null, first_answer = null
             where id = $1
             """, [.int(id), .text(status), .text(note), .text(summary.docType), .opt(summary.institution ?? guess.institution),
                   .int(extracted.pages), .opt(extracted.passwordLabel), .int(batchId),
@@ -224,7 +263,10 @@ public final class DocumentReader: @unchecked Sendable {
 
     /// Splits long text by pages so each part fits comfortably, then joins the answers. Each request is priced on
     /// its own, at the rates of the model that actually answered it.
-    func readInChunks(_ text: String, guess: Classifier.Guess, source: String, with choice: ModelChoice, limit: Int = 90_000) async throws -> ChunkedRead {
+    /// Long text is read in parts of at most this many characters, both now and in the weekly run.
+    static let chunkLimit = 90_000
+
+    func readInChunks(_ text: String, guess: Classifier.Guess, source: String, with choice: ModelChoice, limit: Int = chunkLimit) async throws -> ChunkedRead {
         let chunks = Self.chunk(text, limit: limit)
         var results: [JSONValue] = []
         var cost = 0.0

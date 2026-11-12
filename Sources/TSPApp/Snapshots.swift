@@ -55,6 +55,15 @@ enum Snapshots {
             try? await Task.sleep(nanoseconds: 1_600_000_000)
             captureSheet(to: out.appendingPathComponent("history.png"))
             app.sheet = nil
+            // The weekly reading's waiting list: two made-up files marked as waiting (throwaway data only).
+            try? await app.engine.db.execute("""
+            update documents set status = 'waiting', status_note = 'Waiting for Sunday''s reading'
+            where id in (select id from documents where source = 'upload' order by id limit 2)
+            """)
+            app.screen = .upload
+            await app.afterChange()
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            capture(to: out.appendingPathComponent("upload-waiting.png"))
             app.locked = true
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             capture(to: out.appendingPathComponent("lock.png"))
