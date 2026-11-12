@@ -69,6 +69,25 @@ public struct Importer {
         return best?.0
     }
 
+    /// A "couldn't be read" note for one item, only while nothing good is saved for it and no such note is already
+    /// open, so a later statement with a smudged amount doesn't fill Needs you with stale notes. True when added.
+    func unreadNote(_ message: String, table: String, id: Int, saved: Double?) async throws -> Bool {
+        if let saved, saved != 0 { return false }
+        let open = try await tx.scalarInt("""
+        select count(*)::int from review_items where entity_table = $1 and entity_id = $2 and status = 'open' and message = $3
+        """, [.text(table), .int(id), .text(message)]) ?? 0
+        guard open == 0 else { return false }
+        try await review(message, table: table, id: id)
+        return true
+    }
+
+    /// A good amount was read for an item: its open "couldn't be read" notes are done.
+    func closeUnreadNotes(table: String, id: Int) async throws {
+        try await tx.execute("""
+        update review_items set status = 'fixed' where entity_table = $1 and entity_id = $2 and status = 'open' and message like '%couldn''t be read%'
+        """, [.text(table), .int(id)])
+    }
+
     func review(_ message: String, table: String? = nil, id: Int? = nil) async throws {
         try await tx.insert("review_items", ["document_id": .from(documentId), "entity_table": .from(table),
                                              "entity_id": .from(id), "message": .string(message)])
@@ -262,15 +281,21 @@ public struct Importer {
             select id from fixed_deposits where lower(bank) = lower($1)
               and (($2::text is not null and \(Self.numberIs("$2")))
                    or ($5 and principal = $3 and start_date is not distinct from $4::date)
+                   -- an earlier statement whose amount couldn't be read saved it at 0: this read fills it in
+                   or ($5 and principal = 0 and start_date is not distinct from $4::date and (number is null or $2::text is null))
                    or ($2::text is null and not $5 and (($4::date is not null and start_date = $4::date)
                                                         or ($4::date is null and number is null and start_date is null and principal = 0)))) limit 1
             """, [.text(bank), .opt(Self.numberKey(number)), .double(principal), .opt(values["start_date"]?.string), .bool(read != nil)])
             let id: Int
+            var saved: Double?
             if let existing {
+                saved = try await tx.scalarDouble("select principal from fixed_deposits where id = $1", [.int(existing)])
                 try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull && (read != nil || $0.key != "principal") })
                 id = existing
             } else { id = try await tx.insert("fixed_deposits", values) }
-            if read == nil { try await review("\(bank) fixed deposit: the amount couldn't be read.", table: "fixed_deposits", id: id); reviews += 1 }
+            if read == nil {
+                if try await unreadNote("\(bank) fixed deposit: the amount couldn't be read.", table: "fixed_deposits", id: id, saved: saved) { reviews += 1 }
+            } else if read != 0 { try await closeUnreadNotes(table: "fixed_deposits", id: id) }
             summary.others += 1
         }
         for p in x["insurance_policies"]?.array ?? [] {
@@ -303,8 +328,10 @@ public struct Importer {
                 "source_doc_id": .from(documentId),
             ]
             var id: Int?
+            var saved: Double?
             if let existing = try await tx.row(Loan.self, "select * from loans where lower(lender) = lower($1) and \(Self.sameNumber("$2")) limit 1",
                                                [.text(lender), .opt(Self.numberKey(number))]) {
+                saved = existing.outstanding
                 // Without a readable amount, the date stays too: the saved amount is still "as of" its own date.
                 // An older statement changes nothing, so it has nothing to flag either.
                 if (existing.asOf ?? "") <= asOf {
@@ -314,7 +341,9 @@ public struct Importer {
             } else {
                 id = try await tx.insert("loans", values)
             }
-            if read == nil, let id { try await review("\(lender) loan: the amount still owed couldn't be read.", table: "loans", id: id); reviews += 1 }
+            if read == nil, let id {
+                if try await unreadNote("\(lender) loan: the amount still owed couldn't be read.", table: "loans", id: id, saved: saved) { reviews += 1 }
+            } else if let id { try await closeUnreadNotes(table: "loans", id: id) }
             summary.others += 1
         }
         for p in x["ppf_accounts"]?.array ?? [] {
@@ -330,8 +359,10 @@ public struct Importer {
                 "deposited_this_year": .from(p["deposited_this_year"]?.double), "source_doc_id": .from(documentId),
             ]
             var id: Int?
+            var saved: Double?
             if let existing = try await tx.row(PPFAccount.self, "select * from ppf_accounts where lower(institution) = lower($1) and \(Self.sameNumber("$2")) limit 1",
                                                [.text(inst), .opt(Self.numberKey(number))]) {
+                saved = existing.balance
                 if (existing.asOf ?? "") <= asOf {
                     try await tx.update("ppf_accounts", id: existing.id, values.filter { !$0.value.isNull && (read != nil || !["balance", "as_of"].contains($0.key)) })
                     id = existing.id
@@ -339,7 +370,9 @@ public struct Importer {
             } else {
                 id = try await tx.insert("ppf_accounts", values)
             }
-            if read == nil, let id { try await review("\(inst) PPF: the balance couldn't be read.", table: "ppf_accounts", id: id); reviews += 1 }
+            if read == nil, let id {
+                if try await unreadNote("\(inst) PPF: the balance couldn't be read.", table: "ppf_accounts", id: id, saved: saved) { reviews += 1 }
+            } else if read != 0, let id { try await closeUnreadNotes(table: "ppf_accounts", id: id) }
             summary.others += 1
         }
 

@@ -31,9 +31,11 @@ final class ModelMixRound2Tests: XCTestCase {
         let (engine, root) = try await engine(model, "w")
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         _ = await upload(engine, root, "september.txt", "September advice, made up, with enough text to read")
+        let firstNotes = try await engine.db.scalarInt("select count(*)::int from review_items where entity_table in ('fixed_deposits', 'loans', 'ppf_accounts')")
+        XCTAssertEqual(firstNotes, 0)
         model.answer = answer("", date: "2026-10-31")
         guard case .done(let s)? = await upload(engine, root, "october.txt", "October advice, made up, amount smudged")?.outcome else { return XCTFail() }
-        XCTAssertEqual(s.notSure, 3)
+        XCTAssertEqual(s.notSure, 0, "a good amount is already saved, so there is nothing to flag")
         let fd = try await engine.store.fixedDeposits(person: nil)
         let loan = try await engine.store.loans(person: nil)
         let ppf = try await engine.store.ppfAccounts(person: nil)
@@ -41,8 +43,33 @@ final class ModelMixRound2Tests: XCTestCase {
         XCTAssertEqual(loan.map(\.outstanding), [50000])
         XCTAssertEqual(loan.first?.asOf, "2026-09-30", "the saved amount keeps its own date")
         XCTAssertEqual(ppf.map(\.balance), [50000])
-        let linked = try await engine.db.scalarInt("select count(*)::int from review_items where entity_table in ('fixed_deposits', 'loans', 'ppf_accounts') and entity_id is not null")
-        XCTAssertEqual(linked, 3, "each note opens its item")
+        let notes = try await engine.db.scalarInt("select count(*)::int from review_items where entity_table in ('fixed_deposits', 'loans', 'ppf_accounts')")
+        XCTAssertEqual(notes, 0, "no stale notes")
+        await engine.stop()
+    }
+
+    /// An unnumbered FD first saved at 0 (amount unread) is filled in by a later readable statement: one row, and its
+    /// note is closed. A second unreadable statement doesn't add a second note.
+    func testAnUnreadFDIsFilledInLater() async throws {
+        func fd(_ amount: String, _ date: String) -> JSONValue {
+            ["doc_type": "fd", "institution": "Test Bank", "holder": "Rohan Testkumar", "statement_date": .string(date),
+             "other_items": [["kind": "fd", "institution": "Test Bank", "amount": .string(amount), "start_date": "2026-01-15"]]]
+        }
+        let model = FakeModel(fd("", "2026-08-31"))
+        let (engine, root) = try await engine(model, "f")
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = await upload(engine, root, "aug.txt", "FD advice August, made up, amount smudged")
+        model.answer = fd("", "2026-09-30")
+        guard case .done(let again)? = await upload(engine, root, "sep.txt", "FD advice September, made up, amount smudged")?.outcome else { return XCTFail() }
+        XCTAssertEqual(again.notSure, 0, "the note from August is still open; no second one")
+        let open = try await engine.db.scalarInt("select count(*)::int from review_items where entity_table = 'fixed_deposits' and status = 'open'")
+        XCTAssertEqual(open, 1)
+        model.answer = fd("75000", "2026-10-31")
+        _ = await upload(engine, root, "oct.txt", "FD advice October, made up, amount readable")
+        let fds = try await engine.store.fixedDeposits(person: nil)
+        XCTAssertEqual(fds.map(\.principal), [75000], "the readable statement fills in the row saved at 0")
+        let stillOpen = try await engine.db.scalarInt("select count(*)::int from review_items where entity_table = 'fixed_deposits' and status = 'open'")
+        XCTAssertEqual(stillOpen, 0, "and its note is closed")
         await engine.stop()
     }
 
