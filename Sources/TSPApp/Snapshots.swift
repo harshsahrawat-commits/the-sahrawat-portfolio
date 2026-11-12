@@ -7,7 +7,8 @@ import AppKit
 @MainActor
 enum Snapshots {
     static func runIfRequested(_ app: AppState) {
-        guard let dir = ProcessInfo.processInfo.environment["TSP_SNAPSHOT_DIR"] else { return }
+        // Only ever photographs a throwaway folder of made-up data, never the real data.
+        guard let dir = ProcessInfo.processInfo.environment["TSP_SNAPSHOT_DIR"], AppState.throwaway != nil else { return }
         let out = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         Task { @MainActor in
@@ -15,6 +16,18 @@ enum Snapshots {
             if let w = NSApp.windows.first(where: { $0.isVisible }) {
                 w.setContentSize(NSSize(width: 1440, height: 900))
                 w.center()
+            }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_SWITCH"] == "1" {
+                // Settings → "Show the sample family", then "Remove sample data", as Harsh would.
+                app.locked = false
+                await app.showSample()
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("switch-1-sample.png"))
+                await app.removeSample()
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("switch-2-real.png"))
+                NSApp.terminate(nil)
+                return
             }
             for screen in Screen.allCases {
                 app.screen = screen
@@ -28,6 +41,13 @@ enum Snapshots {
             capture(to: out.appendingPathComponent("property-detail.png"))
             app.openProperty = nil
             app.screen = .home
+            // The folded menu and the hidden "Needs you" tile.
+            let defaults = UserDefaults.standard
+            let navWide = defaults.object(forKey: "tsp.navWide"), needsOpen = defaults.object(forKey: "tsp.needsOpen")
+            defaults.set(false, forKey: "tsp.navWide"); defaults.set(false, forKey: "tsp.needsOpen")
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            capture(to: out.appendingPathComponent("home-folded.png"))
+            defaults.set(navWide ?? true, forKey: "tsp.navWide"); defaults.set(needsOpen ?? true, forKey: "tsp.needsOpen")
             app.sheet = .settings
             try? await Task.sleep(nanoseconds: 1_600_000_000)
             captureSheet(to: out.appendingPathComponent("settings.png"))

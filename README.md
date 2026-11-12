@@ -11,9 +11,9 @@ Only code lives here. No statements, figures, account numbers, passwords or keys
   through a socket file in that folder (no network port). FileVault protects it on disk.
 - **Every change is logged and can be undone** (History). Database triggers record each change, so nothing skips the log.
 - **Reading files.** Drop in a PDF, CSV or Excel statement. macOS's own PDF engine opens it (locked PDFs too, with a password
-  from the keychain) and pulls out the text. PAN, account/folio/card numbers, Aadhaar, phone numbers, UPI ids, emails
-  and postal addresses are swapped for placeholders before Claude (Fable 5.2) reads it; names, shop names and
-  fund names go as they are (Harsh's decision, 2026-11-11). The answer is checked on the Mac
+  from the keychain) and pulls out the text, which goes to Claude (Fable 5.2) as it is (Harsh's decision, 2026-11-12:
+  only passwords stay private; the cleaning code is kept, switched off with `Redactor.hideBeforeReading`). The answer is
+  checked on the Mac
   (opening + money in − money out = closing; units × price = value; CAS totals), duplicates are skipped, and anything that
   doesn't add up is marked "not sure".
 - **Email.** Gmail through Google's read-only permission (desktop sign-in in the browser); Yahoo through an app password,
@@ -21,6 +21,11 @@ Only code lives here. No statements, figures, account numbers, passwords or keys
 - **Prices.** Mutual funds from AMFI's daily NAV file (downloaded whole, nothing about holdings is sent). Shares from Yahoo
   Finance's public feed (only the ticker is sent). The dollar rate from the European Central Bank (Frankfurter).
 - **Backups.** "Back up now" writes an AES-256 encrypted disk image to the pen drive. Passwords are never in it.
+- **Sample family.** Settings → "Show the sample family" loads a made-up household (Kabir, Lata and Riya Sample) into its own
+  folder, `~/Library/Application Support/TSP Sample`, with its own database. Their statements (Excel, CSV, locked PDFs, a phone
+  scan), emails in three made-up mailboxes, property and gold go through the same steps as real files, except that a script
+  answers instead of Claude, so it costs nothing. A banner shows on every screen while it is loaded. "Remove sample data" deletes
+  that folder in one step and reopens the real data, which is never touched.
 
 ## Secrets
 
@@ -62,10 +67,12 @@ has expired the script skips it.
 swift test
 ```
 
-Tests use made-up statements and made-up passwords only. `TSP_LIVE=1 swift test --filter LivePriceTests` checks the real
-public price sources with public security codes.
+Tests use made-up statements and made-up passwords only. `SampleHouseholdTests` runs the whole app end to end on the
+sample family. `TSP_LIVE=1 swift test --filter LivePriceTests` checks the real public price sources with public security
+codes. `TSP_LIVE_CLAUDE=1 swift test --filter LiveClaudeSampleTests` reads four made-up sample files with the real Claude key
+(macOS asks once before the test may use the key) and compares the answers with what the sample expects.
 
-A debug build can run on made-up data (never in the installed app):
+A debug build can open straight on the sample family in a throwaway folder:
 
 ```bash
 TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"

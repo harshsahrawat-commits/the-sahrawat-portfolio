@@ -208,7 +208,7 @@ enum Specs {
         .init(key: "institution", label: "Bank", required: true),
         .init(key: "kind", label: "Kind", kind: .choice([("bank", "Bank account"), ("cash", "Cash at home"), ("wallet", "Wallet")])),
         .init(key: "name", label: "Name", hint: "e.g. Savings"),
-        .init(key: "number", label: "Account number", hint: "Stays on this Mac"),
+        .init(key: "number", label: "Account number"),
         .init(key: "person_id", label: "Whose", kind: .person),
         .init(key: "note", label: "Note"),
     ])
@@ -226,7 +226,7 @@ enum Specs {
         .init(key: "maturity_date", label: "Maturity date", kind: .date),
         .init(key: "maturity_amount", label: "Amount at maturity", kind: .number),
         .init(key: "payout", label: "Interest paid", kind: .choice([("cumulative", "At the end"), ("monthly", "Monthly"), ("quarterly", "Quarterly"), ("yearly", "Yearly")])),
-        .init(key: "number", label: "FD number", hint: "Stays on this Mac"),
+        .init(key: "number", label: "FD number"),
         .init(key: "person_id", label: "Whose", kind: .person),
         .init(key: "note", label: "Note"),
     ])
@@ -238,7 +238,7 @@ enum Specs {
         .init(key: "opened_on", label: "Opened on", kind: .date),
         .init(key: "maturity_date", label: "Matures on", kind: .date),
         .init(key: "deposited_this_year", label: "Put in this year", kind: .number),
-        .init(key: "number", label: "Account number", hint: "Stays on this Mac"),
+        .init(key: "number", label: "Account number"),
         .init(key: "person_id", label: "Whose", kind: .person),
     ])
 
@@ -265,7 +265,7 @@ enum Specs {
         .init(key: "next_due", label: "Next premium due", kind: .date),
         .init(key: "end_date", label: "Ends on", kind: .date),
         .init(key: "fund_value", label: "Cash value now", kind: .number, hint: "Only for plans that build savings"),
-        .init(key: "number", label: "Policy number", hint: "Stays on this Mac"),
+        .init(key: "number", label: "Policy number"),
         .init(key: "person_id", label: "Who is covered", kind: .person),
         .init(key: "note", label: "Note"),
     ])
@@ -284,7 +284,7 @@ enum Specs {
             .init(key: "end_date", label: "Ends", kind: .date),
             .init(key: "property_id", label: "For property", kind: .choice([("", "None")] + properties.map { (String($0.id), $0.name) })),
             .init(key: "person_id", label: "Whose", kind: .person),
-            .init(key: "number", label: "Loan number", hint: "Stays on this Mac"),
+            .init(key: "number", label: "Loan number"),
             .init(key: "note", label: "Note"),
         ])
     }
@@ -293,7 +293,7 @@ enum Specs {
         .init(key: "name", label: "Name", required: true, hint: "e.g. Flat in Kochi"),
         .init(key: "kind", label: "Kind", kind: .choice([("house", "House"), ("flat", "Flat"), ("land", "Land"), ("plot", "Plot"), ("shop", "Shop"), ("other", "Other")])),
         .init(key: "city", label: "City"),
-        .init(key: "address", label: "Address", hint: "Stays on this Mac"),
+        .init(key: "address", label: "Address"),
         .init(key: "area", label: "Area", kind: .number),
         .init(key: "area_unit", label: "Area unit", kind: .choice([("sqft", "Square feet"), ("sqm", "Square metres"), ("acre", "Acres"), ("gaj", "Gaj"), ("bigha", "Bigha")])),
         .init(key: "bought_on", label: "Bought on", kind: .date),

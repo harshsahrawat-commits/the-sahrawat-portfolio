@@ -75,14 +75,14 @@ struct HoldingTable: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ColumnHeader(titles: [("Name", nil, .leading), ("Units", 90, .trailing), ("Paid", 120, .trailing),
-                                  ("Price", 120, .trailing), ("Worth now", 130, .trailing), ("Gain", 150, .trailing)])
+            ColumnHeader(titles: [("Name", nil, .leading), ("Units", 84, .trailing), ("Paid", 106, .trailing),
+                                  ("Price", 106, .trailing), ("Worth now", 118, .trailing), ("Gain", 112, .trailing)])
             ForEach(holdings) { h in
                 ListRow {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             if h.notSure { NotSureBadge() }
-                            Text(h.name).font(.bodyStrong).lineLimit(1)
+                            Text(h.name).font(.bodyStrong).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         }
                         HStack(spacing: 6) {
                             if let s = h.symbol { Chip(text: s, size: 11) }
@@ -91,22 +91,22 @@ struct HoldingTable: View {
                             OwnerLabel(personId: h.personId)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(Money.units(h.units)).font(.tsp(14, 600)).frame(width: 90, alignment: .trailing)
-                    Text(amount(h.cost, h)).font(.tsp(14, 600)).frame(width: 120, alignment: .trailing)
+                    .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
+                    Text(Money.units(h.units)).font(.tsp(14, 600)).frame(width: 84, alignment: .trailing)
+                    Text(amount(h.cost, h)).font(.tsp(14, 600)).frame(width: 106, alignment: .trailing)
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(h.lastPrice.map { dollars ? Money.dollars($0) : Money.full($0, paise: true) } ?? "—").font(.tsp(14, 600))
                         AsOf(date: h.valueDate)
-                    }.frame(width: 120, alignment: .trailing)
+                    }.frame(width: 106, alignment: .trailing)
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(amount(h.value, h)).font(.tsp(15, 800))
                         if dollars, let v = Portfolio.rupees(h, fx: fx) { Text(Money.full(v)).font(.tsp(11.5, 700)).foregroundStyle(Color.muted) }
-                    }.frame(width: 130, alignment: .trailing)
+                    }.frame(width: 118, alignment: .trailing)
                     Group {
                         if let v = h.value, let c = h.cost, c > 0 {
-                            HStack(spacing: 6) { ChangeChip(amount: v - c); PercentChip(value: (v - c) / c * 100) }
+                            VStack(alignment: .trailing, spacing: 4) { ChangeChip(amount: v - c); PercentChip(value: (v - c) / c * 100) }
                         } else { Text("—") }
-                    }.frame(width: 150, alignment: .trailing)
+                    }.frame(width: 112, alignment: .trailing)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { onEdit(h) }

@@ -4,11 +4,16 @@ import TSPCore
 /// The right-hand tile: what needs Harsh's attention. (The Ask panel arrives with the AI stage.)
 struct NeedsYouPanel: View {
     @EnvironmentObject var app: AppState
+    /// Folds the tile away; the bell in the top bar brings it back.
+    var onClose: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                IconBox(name: "bell", fill: .lime, size: 42, radius: 12)
+                Button { onClose?() } label: { IconBox(name: "bell", fill: .lime, size: 42, radius: 12) }
+                    .buttonStyle(.plain)
+                    .help("Hide Needs you")
+                    .accessibilityLabel("Hide Needs you")
                 Text("Needs you").font(.tsp(19, 800))
                 Spacer()
                 if !app.needs.isEmpty { Chip(text: "\(app.needs.count)", fill: .coral) }
@@ -69,6 +74,7 @@ struct NeedsCard: View {
             }
             HStack(spacing: 8) { actions }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .card(dashed: item.kind == .notSure)
     }
 

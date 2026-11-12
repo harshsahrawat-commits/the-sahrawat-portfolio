@@ -28,14 +28,12 @@ public final class BackupManager: @unchecked Sendable {
         try secrets.write(service: SecretService.backup, account: "passphrase", value: value)
     }
 
-    /// Removes unencrypted backup copies left behind if the app stopped mid-backup.
+    /// Removes unencrypted backup copies this data folder left behind if the app stopped mid-backup. Only its own
+    /// cache folder is touched, so another copy of the app (a debug run, say) never deletes a backup in progress.
     public func clearLeftovers() {
         let fm = FileManager.default
         for name in (try? fm.contentsOfDirectory(atPath: paths.cache.path)) ?? [] where name.hasPrefix("backup-staging-") {
             try? fm.removeItem(at: paths.cache.appendingPathComponent(name))
-        }
-        for name in (try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? [] where name.hasPrefix("tsp-backup-") {
-            try? fm.removeItem(at: fm.temporaryDirectory.appendingPathComponent(name))
         }
     }
 

@@ -20,6 +20,7 @@ struct Chip: View {
         .padding(.horizontal, 10).padding(.vertical, 3)
         .background(Capsule().fill(fill))
         .overlay(Capsule().strokeBorder(border, lineWidth: 2))
+        .fixedSize()
     }
 }
 
@@ -39,6 +40,7 @@ struct ChangeChip: View {
         .padding(.horizontal, 10).padding(.vertical, 3)
         .background(Capsule().fill(up ? Color.lime : Color.coral))
         .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+        .fixedSize()
     }
 }
 
@@ -53,6 +55,7 @@ struct PercentChip: View {
         .padding(.horizontal, 8).padding(.vertical, 2)
         .background(Capsule().fill(up ? Color.lime : Color.coral))
         .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+        .fixedSize()
     }
 }
 
@@ -95,6 +98,9 @@ struct AsOf: View {
                 Text(Dates.short(date)).font(.tsp(11.5, 700))
             }
             .foregroundStyle(onDark ? Color.paper : Color.muted)
+        } else {
+            // Keeps its column when there is no date, so the rest of the row stays lined up.
+            Color.clear.frame(height: 1)
         }
     }
 }
@@ -105,9 +111,10 @@ struct OwnerLabel: View {
     @EnvironmentObject var app: AppState
     var body: some View {
         if let p = app.people.first(where: { $0.id == personId }) {
-            Text(p.label).font(.tsp(11, 700)).foregroundStyle(Color.muted)
+            Text(p.label).font(.tsp(11, 700)).foregroundStyle(Color.muted).lineLimit(1)
                 .padding(.horizontal, 6).padding(.vertical, 1)
                 .overlay(Capsule().strokeBorder(Color.line, lineWidth: 1.5))
+                .fixedSize()
         }
     }
 }

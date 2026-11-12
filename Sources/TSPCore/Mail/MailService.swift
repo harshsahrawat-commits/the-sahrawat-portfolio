@@ -141,15 +141,20 @@ public final class MailService: @unchecked Sendable {
     let secrets: SecretStore
     let reader: DocumentReader
     public let google: GoogleSignIn
+    /// Sample mode only: each mailbox is a folder of made-up emails, so no real mailbox can ever be reached.
+    let sampleMail: URL?
 
-    public init(db: DB, secrets: SecretStore, reader: DocumentReader) {
-        self.db = db; self.secrets = secrets; self.reader = reader
+    public init(db: DB, secrets: SecretStore, reader: DocumentReader, sampleMail: URL? = nil) {
+        self.db = db; self.secrets = secrets; self.reader = reader; self.sampleMail = sampleMail
         google = GoogleSignIn(secrets: secrets)
     }
+
+    static let notInSample = "Real mailboxes can't be added while the sample family is shown. Remove the sample data first."
 
     // MARK: - Adding mailboxes
 
     public func addGmail(person: Int, open: @escaping @Sendable (URL) -> Void) async throws -> Int {
+        guard sampleMail == nil else { throw DatabaseError.message(Self.notInSample) }
         let (refresh, email) = try await google.signIn(open: open)
         let account = "gmail-" + UUID().uuidString
         try secrets.write(service: SecretService.mail, account: account, value: refresh)
@@ -165,6 +170,7 @@ public final class MailService: @unchecked Sendable {
 
     /// Checks the Yahoo app password works before keeping it.
     public func addYahoo(person: Int, address: String, appPassword: String) async throws -> Int {
+        guard sampleMail == nil else { throw DatabaseError.message(Self.notInSample) }
         let source = YahooSource(user: address, password: appPassword)
         try await source.ensure()
         await source.close()
@@ -181,6 +187,7 @@ public final class MailService: @unchecked Sendable {
     }
 
     func source(for m: Mailbox) throws -> MailSource {
+        if let sampleMail { return SampleMailSource(folder: sampleMail.appendingPathComponent(m.secretAccount, isDirectory: true)) }
         guard let secret = secrets.read(service: SecretService.mail, account: m.secretAccount) else { throw MailError.needsSignIn }
         if m.provider == "gmail" {
             let google = self.google
@@ -361,10 +368,14 @@ public final class MailService: @unchecked Sendable {
         let existing = try await db.scalarText("select coalesce(processed_at::text, '') from mail_messages where mailbox_id = $1 and provider_id = $2",
                                                [.int(m.id), .text(h.id)])
         if let existing, !existing.isEmpty { return false }
-        let messageId = try await db.scalarInt("""
-        insert into mail_messages(mailbox_id, provider_id, sender, subject, sent_at) values ($1, $2, $3, $4, $5::timestamptz)
-        on conflict (mailbox_id, provider_id) do update set subject = excluded.subject returning id
+        // An insert can't sit inside a scalar select, so it runs in a WITH and its id is read back.
+        let messageId = Int(try await db.jsonText("""
+        with ins as (
+          insert into mail_messages(mailbox_id, provider_id, sender, subject, sent_at) values ($1, $2, $3, $4, $5::timestamptz)
+          on conflict (mailbox_id, provider_id) do update set subject = excluded.subject returning id)
+        select to_json((select id from ins))::text
         """, [.int(m.id), .text(h.id), .text(h.address), .text(h.subject), .opt(h.date.map { ISO8601DateFormatter().string(from: $0) })])
+            .trimmingCharacters(in: .whitespacesAndNewlines))
 
         let raw = try await src.raw(id: h.id)
         let mail = MIME.parse(raw)
