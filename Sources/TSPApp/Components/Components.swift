@@ -127,22 +127,74 @@ struct TSPButtonStyle: ButtonStyle {
     var small = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let fill: Color = switch kind { case .primary: .lime; case .ink: .ink; case .plain: .paper; case .coral: .coral }
+        TSPButtonBody(configuration: configuration, kind: kind, small: small)
+    }
+}
+
+/// A button that lifts on hover (its shadow grows by a point) and presses flat into its shadow when clicked.
+/// White buttons also turn light grey on hover, so every button shows it can be clicked.
+private struct TSPButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let kind: TSPButtonStyle.Kind
+    let small: Bool
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        let base: Color = switch kind { case .primary: .lime; case .ink: .ink; case .plain: .paper; case .coral: .coral }
+        let lifted = hovering && enabled && !configuration.isPressed
+        let fill = kind == .plain && lifted ? Color.track : base
         let pressed = configuration.isPressed
+        let depth: CGFloat = small ? 2 : 3
+        let shadow: CGFloat = pressed ? 0 : (lifted ? depth + 1 : depth)
+        let shape = RoundedRectangle(cornerRadius: small ? 10 : 14, style: .continuous)
         configuration.label
             .font(.tsp(small ? 13 : 14, 800))
             .foregroundStyle(kind == .ink ? Color.paper : Color.ink)
             .padding(.horizontal, small ? 12 : 16)
             .frame(minHeight: small ? 32 : 44)
-            .background(
-                RoundedRectangle(cornerRadius: small ? 10 : 14, style: .continuous).fill(fill)
-                    .background(RoundedRectangle(cornerRadius: small ? 10 : 14, style: .continuous).fill(Color.ink)
-                        .offset(x: pressed ? 0 : (small ? 2 : 3), y: pressed ? 0 : (small ? 2 : 3)))
-            )
-            .overlay(RoundedRectangle(cornerRadius: small ? 10 : 14, style: .continuous).strokeBorder(Color.ink, lineWidth: 2))
-            .offset(x: pressed ? (small ? 2 : 3) : 0, y: pressed ? (small ? 2 : 3) : 0)
+            .background(shape.fill(fill).background(shape.fill(Color.ink).offset(x: shadow, y: shadow)))
+            .overlay(shape.strokeBorder(Color.ink, lineWidth: 2))
+            .offset(x: pressed ? depth : (lifted ? -1 : 0), y: pressed ? depth : (lifted ? -1 : 0))
+            .opacity(enabled ? 1 : 0.45)
             .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .pointerStyle(enabled ? .link : .default)
+            .animation(.easeOut(duration: 0.12), value: lifted)
+            .animation(.easeOut(duration: 0.08), value: pressed)
     }
+}
+
+/// Hover feedback for anything clickable that isn't a styled button: list rows, menu items, cards and tiles.
+enum HoverLook { case row, item, tile }
+
+struct Hoverable: ViewModifier {
+    var look: HoverLook
+    var enabled: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        let on = hovering && enabled
+        Group {
+            switch look {
+            case .row:
+                // A light grey band behind the row, a little wider than its content.
+                content.background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.track : .clear).padding(.horizontal, -8))
+            case .item:
+                content.background(Capsule().fill(on ? Color.track : .clear))
+            case .tile:
+                // Tiles lift slightly and darken a touch.
+                content.scaleEffect(on ? 1.012 : 1).brightness(on ? -0.025 : 0)
+            }
+        }
+        .onHover { hovering = $0 }
+        .pointerStyle(enabled ? .link : .default)
+        .animation(.easeOut(duration: 0.12), value: on)
+    }
+}
+
+extension View {
+    func hoverable(_ look: HoverLook = .row, enabled: Bool = true) -> some View { modifier(Hoverable(look: look, enabled: enabled)) }
 }
 
 extension ButtonStyle where Self == TSPButtonStyle {
@@ -159,13 +211,16 @@ struct IconButton: View {
     let icon: String
     let label: String
     var badge: Int = 0
+    /// Lit (lime) while what it opens is showing.
+    var active = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Icon(name: icon, size: 20).frame(width: 40, height: 40)
         }
-        .buttonStyle(TSPButtonStyle(kind: .plain))
+        .buttonStyle(TSPButtonStyle(kind: active ? .primary : .plain))
+        .animation(.easeOut(duration: 0.2), value: active)
         .overlay(alignment: .topTrailing) {
             if badge > 0 {
                 Text("\(badge)").font(.tsp(12, 800)).padding(.horizontal, 5).frame(minWidth: 22, minHeight: 22)
@@ -296,6 +351,7 @@ struct PersonSwitch: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(Capsule().fill(on ? Color.navy : Color.clear))
             .contentShape(Capsule())
+            .hoverable(.item, enabled: !on)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -349,6 +405,7 @@ struct TSPPicker: View {
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
+        .hoverable(.tile)
     }
 }
 

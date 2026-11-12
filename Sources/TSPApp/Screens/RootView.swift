@@ -81,7 +81,7 @@ struct FailedView: View {
 struct MainLayout: View {
     @EnvironmentObject var app: AppState
     @State private var showPanelPopover = false
-    /// The right-hand "Needs you" tile can be folded away with the bell and comes back with the bell in the top bar.
+    /// The right-hand "Needs you" tile slides in and out with the bell, which stays put at the far right of the top bar.
     @AppStorage("tsp.needsOpen") private var needsOpen = true
 
     var body: some View {
@@ -93,23 +93,39 @@ struct MainLayout: View {
                     if app.sampleMode {
                         SampleBanner().padding(.horizontal, 24).padding(.top, 16)
                     }
+                    // The top bar runs the full width, above the panel too, so the bell is always at the far right.
                     TopBar(wide: wide, panelOpen: wide && needsOpen, showPanel: $showPanelPopover) {
-                        withAnimation(.easeOut(duration: 0.2)) { needsOpen = true }
+                        needsOpen.toggle()
                     }
                         .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 14)
-                    ScrollView {
-                        content
-                            .padding(.horizontal, 24).padding(.bottom, 32).padding(.top, 4)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    HStack(alignment: .top, spacing: 0) {
+                        ScrollView {
+                            content
+                                .padding(.horizontal, 24).padding(.bottom, 32).padding(.top, 4)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                        .frame(maxWidth: .infinity)
+                        // Opens and closes the way the left menu does: its width eases between 0 and 384 while the
+                        // panel inside keeps its size, so it slides out from under the edge instead of jumping.
+                        if wide {
+                            NeedsYouPanel()
+                                .frame(width: 360)
+                                .padding(.top, 4).padding(.bottom, 16).padding(.trailing, 24)
+                                .frame(width: needsOpen ? 384 : 0, alignment: .leading)
+                                .clipped()
+                                .allowsHitTesting(needsOpen)
+                                .accessibilityHidden(!needsOpen)
+                        }
                     }
+                    .clipped()
+                    .animation(.easeOut(duration: 0.18), value: needsOpen)
                 }
                 .frame(maxWidth: .infinity)
-                if wide && needsOpen {
-                    NeedsYouPanel(onClose: { withAnimation(.easeOut(duration: 0.2)) { needsOpen = false } })
-                        .frame(width: 360)
-                        .padding(.vertical, 16).padding(.trailing, 16)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
+            }
+            // Widening the window past the point where the panel fits closes the small popover, and the panel shows
+            // instead, so "Needs you" never appears twice.
+            .onChange(of: wide) { _, isWide in
+                if isWide && showPanelPopover { showPanelPopover = false; needsOpen = true }
             }
         }
         .overlay(alignment: .bottom) {
@@ -154,6 +170,7 @@ struct MainLayout: View {
 struct NavRail: View {
     @EnvironmentObject var app: AppState
     @AppStorage("tsp.navWide") private var wide = true
+    @State private var hoveredNav: Screen?
 
     var body: some View {
         VStack(alignment: wide ? .leading : .center, spacing: 0) {
@@ -211,9 +228,13 @@ struct NavRail: View {
             .background(shape.fill(on ? Color.lime : Color.clear)
                 .background(shape.fill(on ? Color.ink : .clear).offset(x: 2, y: 2)))
             .overlay(shape.strokeBorder(on ? Color.ink : .clear, lineWidth: 2))
+            .background(shape.fill(Color.track).opacity(hoveredNav == s && !on ? 1 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { inside in hoveredNav = inside ? s : (hoveredNav == s ? nil : hoveredNav) }
+        .pointerStyle(.link)
+        .animation(.easeOut(duration: 0.12), value: hoveredNav)
         .help(wide ? "" : s.title)
         .accessibilityLabel(s.title)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -261,18 +282,20 @@ struct TopBar: View {
             if let busy = app.busy { Chip(text: busy, fill: .lime, icon: "refresh") }
             Spacer()
             if !app.people.isEmpty { PersonSwitch() }
-            if !panelOpen {
-                IconButton(icon: "bell", label: "Needs you", badge: app.needs.count) { if wide { openPanel() } else { showPanel.toggle() } }
-                    .popover(isPresented: $showPanel) {
-                        NeedsYouPanel(onClose: { showPanel = false }).frame(width: 360, height: 560).padding(10).environmentObject(app)
-                    }
-            }
             IconButton(icon: "hist", label: "History: undo any change") { app.sheet = .history }
             IconButton(icon: "gear", label: "Settings") { app.sheet = .settings }
             Button { app.screen = .upload; app.openProperty = nil } label: {
                 HStack(spacing: 8) { Icon(name: "up", size: 18, weight: 2.4); Text("Upload") }
             }
             .buttonStyle(.primary)
+            // Always here, at the far right: it shows or hides "Needs you" and stays lit while the panel is open.
+            IconButton(icon: "bell", label: panelOpen || showPanel ? "Hide Needs you" : "Show Needs you", badge: app.needs.count,
+                       active: panelOpen || showPanel) {
+                if wide { openPanel() } else { showPanel.toggle() }
+            }
+            .popover(isPresented: $showPanel, arrowEdge: .bottom) {
+                NeedsYouPanel().frame(width: 360, height: 560).padding(10).environmentObject(app)
+            }
         }
     }
 }

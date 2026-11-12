@@ -22,7 +22,7 @@ struct HoldingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("You owe").font(.small)
                     Text(Money.full(snap?.loans ?? 0)).font(.tileNumber).kerning(-0.6)
-                }.tile(.coral).onTapGesture { app.screen = .loans }
+                }.tile(.coral).hoverable(.tile).onTapGesture { app.screen = .loans }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Net worth").font(.small)
                     Text(Money.full(snap?.net ?? 0)).font(.tileNumber).kerning(-0.6)
@@ -42,7 +42,7 @@ struct HoldingsView: View {
                         AsOf(date: line.oldestDate).frame(width: 90, alignment: .trailing)
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { if let s = Self.screenFor[line.kind] { app.screen = s } }
+                    .hoverable().onTapGesture { if let s = Self.screenFor[line.kind] { app.screen = s } }
                 }
                 if (snap?.lines ?? []).isEmpty {
                     EmptyState(icon: "hold", title: "Nothing yet", detail: "Upload a statement or add items on each page.")
@@ -109,7 +109,7 @@ struct HoldingTable: View {
                     }.frame(width: 112, alignment: .trailing)
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { onEdit(h) }
+                .hoverable().onTapGesture { onEdit(h) }
             }
         }
     }
@@ -181,6 +181,7 @@ struct StocksView: View {
             Text(label).font(.tsp(13, 700)).foregroundStyle(market == id ? Color.paper : Color.ink)
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background(Capsule().fill(market == id ? Color.navy : .clear))
+                .hoverable(.item, enabled: market != id)
         }.buttonStyle(.plain)
     }
 }
