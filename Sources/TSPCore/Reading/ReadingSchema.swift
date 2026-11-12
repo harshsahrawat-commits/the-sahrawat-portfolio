@@ -18,13 +18,18 @@ public enum ReadingSchema {
     public static let docTypes = ["cas", "bank_statement", "broker_holdings", "contract_note", "fund_confirmation", "us_stocks",
                                   "fd", "insurance", "loan", "ppf", "other"]
 
+    /// Claude's API compiles the answer format into a grammar and refuses one that is too large. On 2026-11-12 it refused
+    /// the first format (94 fields) and a 68-field one, and accepted this 62-field one on Haiku 5.5, Sonnet 5.5 and Fable 5.2.
+    /// Keep it at or under 62 fields (ReadingSchemaTests checks). FDs, policies, loans and PPF share one list, other_items,
+    /// which the app turns back into its own records (expandOtherItems).
+    public static let maxFields = 62
+
     public static var schema: JSONValue {
         let date = optDate()
         let account = obj([
             "ref": str(),
             "kind": en(["bank", "demat", "folio", "broker_us", "ppf", "loan", "card", "wallet", "other"]),
             "institution": optText(),
-            "name": optText(),
             "holder": optText(),
             "opening_balance": optNum(),
             "closing_balance": optNum(),
@@ -36,15 +41,11 @@ public enum ReadingSchema {
             "name": str(),
             "isin": optText(),
             "symbol": optText(),
-            "plan": optEnum(["direct", "regular"]),
-            "metal": optEnum(["gold", "silver"]),
             "units": num(),
             "price": optNum(),
             "value": optNum(),
             "invested": optNum(),
-            "avg_cost": optNum(),
             "currency": en(["INR", "USD"]),
-            "as_of": date,
         ])
         let txn = obj([
             "account_ref": str(),
@@ -64,29 +65,23 @@ public enum ReadingSchema {
             "symbol": optText(),
             "kind": en(["stock_in", "stock_us", "mutual_fund", "etf", "bond", "gold_bond", "other"]),
             "units": optNum(),
-            "price": optNum(),
             "amount": optNum(),
             "ref": optText(),
         ])
-        let fd = obj([
-            "bank": str(), "number_ref": optText(), "principal": num(), "rate": optNum(),
-            "start_date": date, "maturity_date": date, "maturity_amount": optNum(),
-            "payout": optEnum(["cumulative", "monthly", "quarterly", "yearly"]),
-        ])
-        let policy = obj([
-            "insurer": str(), "kind": en(["life", "term", "health", "vehicle", "home", "other"]), "name": optText(),
-            "number_ref": optText(), "sum_assured": optNum(), "premium": optNum(),
-            "frequency": optEnum(["yearly", "half_yearly", "quarterly", "monthly", "single"]),
-            "next_due": date, "start_date": date, "end_date": date, "fund_value": optNum(),
-        ])
-        let loan = obj([
-            "lender": str(), "kind": en(["home", "car", "personal", "education", "gold", "card", "other"]), "number_ref": optText(),
-            "principal": optNum(), "outstanding": num(), "as_of": date, "rate": optNum(), "emi": optNum(),
-            "start_date": date, "end_date": date,
-        ])
-        let ppf = obj([
-            "institution": str(), "number_ref": optText(), "balance": num(), "as_of": date,
-            "opened_on": date, "maturity_date": date, "deposited_this_year": optNum(),
+        let other = obj([
+            "kind": en(["fd", "insurance", "loan", "ppf"]),
+            "institution": str(),
+            "number_ref": optText(),
+            "type": ["type": "string", "description": "Insurance: life, term, health, vehicle, home or other. Loan: home, car, personal, education, gold, card or other. FD: cumulative, monthly, quarterly or yearly payout. Empty for PPF."],
+            "name": optText(),
+            "amount": ["type": "string", "description": "FD: principal. Insurance: sum assured. Loan: outstanding. PPF: balance. A plain number."],
+            "rate": optNum(),
+            "start_date": date,
+            "end_date": ["type": "string", "description": "FD: maturity date. Insurance: end date. Loan: last EMI date. PPF: maturity date. YYYY-MM-DD, or empty."],
+            "payment": ["type": "string", "description": "Insurance: premium. Loan: EMI. PPF: deposited this financial year. A plain number, or empty."],
+            "frequency": ["type": "string", "description": "Insurance premium frequency: yearly, half_yearly, quarterly, monthly or single. Otherwise empty."],
+            "next_due": ["type": "string", "description": "Insurance: next premium due date. YYYY-MM-DD, or empty."],
+            "value": ["type": "string", "description": "FD: maturity amount. Insurance: fund or surrender value. Loan: amount first borrowed. A plain number, or empty."],
         ])
         let unsure = obj(["what": str(), "why": str()])
         return obj([
@@ -101,12 +96,111 @@ public enum ReadingSchema {
             "holdings": arr(holding),
             "transactions": arr(txn),
             "investment_transactions": arr(itxn),
-            "fixed_deposits": arr(fd),
-            "insurance_policies": arr(policy),
-            "loans": arr(loan),
-            "ppf_accounts": arr(ppf),
+            "other_items": arr(other),
             "unsure": arr(unsure),
         ])
+    }
+
+    /// The app's own words for each free-text kind (the same choices as the edit forms).
+    static let tidyWords: [String: [String]] = [
+        "insurance": ["life", "term", "health", "vehicle", "home", "other"],
+        "loan": ["home", "car", "personal", "education", "gold", "card", "other"],
+        "fd": ["cumulative", "monthly", "quarterly", "yearly"],
+        "frequency": ["yearly", "half_yearly", "quarterly", "monthly", "single"],
+    ]
+    /// What models write instead, checked in order (so "term life" is term, and "half yearly" is not yearly).
+    static let tidyHints: [String: [(String, [String])]] = [
+        "insurance": [("term", ["term"]), ("health", ["health", "medical", "mediclaim"]),
+                      ("vehicle", ["vehicle", "motor", "car", "bike", "two_wheeler"]), ("home", ["home", "house", "property"]),
+                      ("life", ["life", "endowment", "ulip", "money_back", "pension", "savings"])],
+        "loan": [("home", ["home", "housing", "mortgage"]), ("car", ["car", "auto", "vehicle"]), ("education", ["education", "student"]),
+                 ("gold", ["gold"]), ("card", ["card", "credit"]), ("personal", ["personal"])],
+        "fd": [("cumulative", ["cumulat", "reinvest", "maturity", "at_the_end", "end_of_term"]), ("monthly", ["month"]),
+               ("quarterly", ["quarter"]), ("yearly", ["year", "annual"])],
+        "frequency": [("half_yearly", ["half", "semi", "six_month", "6_month"]), ("single", ["single", "one_time", "once", "lump"]),
+                      ("monthly", ["month"]), ("quarterly", ["quarter"]), ("yearly", ["year", "annual"])],
+    ]
+    /// The app's word for what a model wrote, or nil when it can't tell.
+    static func tidy(_ raw: String, _ list: String) -> String? {
+        let t = raw.lowercased().trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+        if tidyWords[list]?.contains(t) == true { return t }
+        // Whole words, so "car" doesn't match "card" or "care"; a hint of 4 letters or more may start a word ("monthly").
+        let words = t.split(separator: "_").map(String.init)
+        func has(_ h: String) -> Bool {
+            h.contains("_") ? t.contains(h) : words.contains { $0 == h || (h.count >= 4 && $0.hasPrefix(h)) }
+        }
+        return tidyHints[list]?.first { _, hints in hints.contains(where: has) }?.0
+    }
+
+    /// Turns the shared other_items list back into the app's own lists (fixed_deposits, insurance_policies, loans,
+    /// ppf_accounts), and fills in what the app works out itself instead of asking for it (the format has no room):
+    /// a fund's plan from its name, a holding's average cost (invested ÷ units) and a purchase's price (amount ÷ units).
+    /// Free-text kinds are tidied to the app's own words ("Term life" → "term", "On maturity" → "cumulative", "Half
+    /// yearly" → "half_yearly"). A word the app doesn't know is saved as "other" (or left empty) and listed as "not sure".
+    public static func expandOtherItems(_ answer: JSONValue) -> JSONValue {
+        guard var o = answer.object else { return answer }
+        var lists: [String: [JSONValue]] = [:]
+        var unsure = o["unsure"]?.array ?? []
+        for item in o["other_items"]?.array ?? [] {
+            let kind = item["kind"]?.string ?? ""
+            func f(_ k: String) -> JSONValue {
+                let v = item[k] ?? .null
+                let list = k == "frequency" ? "frequency" : k == "type" ? kind : nil
+                guard let list, let raw = v.string?.trimmingCharacters(in: .whitespaces), !raw.isEmpty,
+                      let words = tidyWords[list] else { return v }
+                if let w = tidy(raw, list) { return .string(w) }
+                let label = ["fd": "fixed deposit", "insurance": "policy", "loan": "loan", "frequency": "policy"][list] ?? list
+                let what = k == "frequency" ? "how often the premium is paid" : list == "fd" ? "how interest is paid" : "the kind of \(label)"
+                unsure.append(["what": .string("\(item["institution"]?.string ?? "An item") \(label): \(what)"),
+                               "why": .string("it says \"\(raw)\", which isn't one of \(words.joined(separator: ", "))")])
+                return words.contains("other") ? "other" : .null
+            }
+            switch item["kind"]?.string {
+            case "fd":
+                lists["fixed_deposits", default: []].append(["bank": f("institution"), "number_ref": f("number_ref"), "principal": f("amount"),
+                    "rate": f("rate"), "start_date": f("start_date"), "maturity_date": f("end_date"), "maturity_amount": f("value"), "payout": f("type")])
+            case "insurance":
+                lists["insurance_policies", default: []].append(["insurer": f("institution"), "kind": f("type"), "name": f("name"),
+                    "number_ref": f("number_ref"), "sum_assured": f("amount"), "premium": f("payment"), "frequency": f("frequency"),
+                    "next_due": f("next_due"), "start_date": f("start_date"), "end_date": f("end_date"), "fund_value": f("value")])
+            case "loan":
+                lists["loans", default: []].append(["lender": f("institution"), "kind": f("type"), "number_ref": f("number_ref"),
+                    "principal": f("value"), "outstanding": f("amount"), "rate": f("rate"), "emi": f("payment"),
+                    "start_date": f("start_date"), "end_date": f("end_date")])
+            case "ppf":
+                lists["ppf_accounts", default: []].append(["institution": f("institution"), "number_ref": f("number_ref"), "balance": f("amount"),
+                    "opened_on": f("start_date"), "maturity_date": f("end_date"), "deposited_this_year": f("payment")])
+            default:
+                continue
+            }
+        }
+        for (k, v) in lists { o[k] = .array((o[k]?.array ?? []) + v) }
+        o.removeValue(forKey: "other_items")
+        if !unsure.isEmpty { o["unsure"] = .array(unsure) }
+        if let holdings = o["holdings"]?.array {
+            o["holdings"] = .array(holdings.map { h in
+                guard var x = h.object else { return h }
+                let name = (x["name"]?.string ?? "").lowercased()
+                if x["plan"] == nil || x["plan"]!.isNull {
+                    if name.contains("direct") { x["plan"] = "direct" } else if name.contains("regular") { x["plan"] = "regular" }
+                }
+                if x["avg_cost"] == nil || x["avg_cost"]!.isNull, let inv = x["invested"]?.double, let u = x["units"]?.double, u > 0 {
+                    x["avg_cost"] = .number((inv / u * 10_000).rounded() / 10_000)
+                }
+                return .object(x)
+            })
+        }
+        if let txns = o["investment_transactions"]?.array {
+            o["investment_transactions"] = .array(txns.map { t in
+                guard var x = t.object else { return t }
+                if x["price"] == nil || x["price"]!.isNull, let a = x["amount"]?.double, let u = x["units"]?.double, u > 0 {
+                    x["price"] = .number((a / u * 10_000).rounded() / 10_000)
+                }
+                return .object(x)
+            })
+        }
+        return .object(o)
     }
 
     /// The instructions Claude reads with. They follow Redactor.hideBeforeReading, so the two can't disagree.
@@ -135,16 +229,20 @@ public enum ReadingSchema {
     - accounts: one entry per account, demat, folio or policy in the statement. \(hiding ? "ref is the placeholder or masked number shown" : "ref is the account number (or masked number) shown")
       for it. Every transaction and holding names its account with account_ref, using the same ref.
     - holdings: the units held on the statement date. kind stock_in for Indian shares, stock_us for US shares, mutual_fund for
-      fund units, etf for exchange traded funds, gold_bond for sovereign gold bonds. metal is "gold" or "silver" for gold or
-      silver funds, ETFs and gold bonds, otherwise null. plan is "direct" or "regular" for mutual funds when the scheme name says so.
-      value is the market value printed on the statement; price is the NAV or closing price printed.
+      fund units, etf for exchange traded funds, gold_bond for sovereign gold bonds. value is the market value printed on the
+      statement; price is the NAV or closing price printed; invested is the amount invested or cost, if printed.
     - For a CAS, list every holding in every demat account and every mutual fund folio, and put the total portfolio value in
       statement_total if printed.
     - investment_transactions: purchases, SIP instalments, redemptions, switches and trades shown in the statement or email.
+      amount is the total paid or received, including charges, when printed.
+    - A bank's transaction alert (money debited or credited) is doc_type bank_statement, with that one transaction.
+    - other_items: one entry per fixed deposit, insurance policy, loan or PPF account. Each field's description says what goes
+      in it for each kind.
     - Leave a list empty if the statement has none of that kind. Leave a field as an empty string if it is not printed.
       Do not invent anything that is not printed.
-    - unsure: list anything you could not read clearly or that looks inconsistent, in plain words, e.g. what="closing balance",
-      why="two different values are printed".
+    - unsure: list only values you returned that may be wrong because the text is unclear, cut off or contradictory, in plain
+      words, e.g. what="closing balance", why="two different values are printed". Don't list things that are simply not
+      printed.
     """
     }
 

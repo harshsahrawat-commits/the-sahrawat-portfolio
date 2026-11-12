@@ -96,6 +96,25 @@ public struct Importer {
         return best?.0
     }
 
+    /// A "couldn't be read" note for one item, only while nothing good is saved for it and no such note is already
+    /// open, so a later statement with a smudged amount doesn't fill Needs you with stale notes. True when added.
+    func unreadNote(_ message: String, table: String, id: Int, saved: Double?) async throws -> Bool {
+        if let saved, saved != 0 { return false }
+        let open = try await tx.scalarInt("""
+        select count(*)::int from review_items where entity_table = $1 and entity_id = $2 and status = 'open' and message = $3
+        """, [.text(table), .int(id), .text(message)]) ?? 0
+        guard open == 0 else { return false }
+        try await review(message, table: table, id: id)
+        return true
+    }
+
+    /// A good amount was read for an item: its open "couldn't be read" notes are done.
+    func closeUnreadNotes(table: String, id: Int) async throws {
+        try await tx.execute("""
+        update review_items set status = 'fixed' where entity_table = $1 and entity_id = $2 and status = 'open' and message like '%couldn''t be read%'
+        """, [.text(table), .int(id)])
+    }
+
     func review(_ message: String, table: String? = nil, id: Int? = nil) async throws {
         try await tx.insert("review_items", ["document_id": .from(documentId), "entity_table": .from(table),
                                              "entity_id": .from(id), "message": .string(message)])
@@ -116,10 +135,13 @@ public struct Importer {
         var statementAccounts: Set<Int> = []   // every account in this file, for rows that name none
         var accountPeople: [Int: Int?] = [:]
         var accountTotals: [Int: (opening: Double?, closing: Double?)] = [:]
+        var accountKinds: [Int: String] = [:]
+        // Loans and PPF are saved from their own items below; their rows (EMIs, deposits) are not bank spending.
+        var notBankRefs: Set<String> = []
         for a in x["accounts"]?.array ?? [] {
             let ref = a["ref"]?.string ?? ""
             let kind = a["kind"]?.string ?? "other"
-            guard !["loan", "ppf"].contains(kind) else { continue }
+            guard !["loan", "ppf"].contains(kind) else { if !Self.norm(ref).isEmpty { notBankRefs.insert(Self.norm(ref)) }; continue }
             let institution = a["institution"]?.string ?? summary.institution ?? "Unknown"
             let owner = person(for: a["holder"]?.string) ?? holderPerson
             let id = try await findOrCreateAccount(ref: ref, kind: kind, institution: institution, name: a["name"]?.string,
@@ -127,6 +149,7 @@ public struct Importer {
             if !Self.norm(ref).isEmpty { accountIds[Self.norm(ref)] = id }
             statementAccounts.insert(id)
             accountPeople[id] = owner
+            accountKinds[id] = kind
             // Two entries can be one account (parts of a long statement with no number printed, or a full number in one
             // part and a masked one in the other): keep the first opening balance and the last closing balance.
             let earlier = accountTotals[id]
@@ -157,6 +180,8 @@ public struct Importer {
         // Bank transactions
         var byAccount: [Int: [(id: Int?, amount: Double, direction: String, balance: Double?)]] = [:]
         for t in x["transactions"]?.array ?? [] {
+            let tref = Self.norm(t["account_ref"]?.string)
+            if notBankRefs.contains(tref) || (tref.isEmpty && statementAccounts.isEmpty && x["accounts"]?.array?.isEmpty == false) { continue }
             guard let accountId = try await account(for: t["account_ref"]?.string, fallbackKind: "bank"),
                   let date = t["date"]?.string.flatMap(Dates.normalize),
                   let amount = t["amount"]?.double.map(abs), amount > 0 else { continue }
@@ -190,7 +215,8 @@ public struct Importer {
         // Check that each statement adds up, on the Mac.
         for (accountId, rows) in byAccount {
             if let totals = accountTotals[accountId], let opening = totals.opening, let closing = totals.closing {
-                let net = rows.reduce(0.0) { $0 + ($1.direction == "in" ? $1.amount : -$1.amount) }
+                // Money owed (cards, loans) goes up with spending: ReadingCheck.signed, the same rule as before saving.
+                let net = rows.reduce(0.0) { $0 + ReadingCheck.signed($1.amount, direction: $1.direction, kind: accountKinds[accountId]) }
                 let off = (opening + net) - closing
                 if abs(off) > 1.0 {
                     try await review("The statement's totals don't add up: off by \(Money.full(abs(off))).", table: "accounts", id: accountId)
@@ -200,11 +226,9 @@ public struct Importer {
             var flagged = 0
             for i in 1..<max(rows.count, 1) where i < rows.count {
                 guard let prev = rows[i - 1].balance, let cur = rows[i].balance else { continue }
-                let expectedUp = prev + rows[i].amount, expectedDown = prev - rows[i].amount
-                let ok = rows[i].direction == "in" ? abs(expectedUp - cur) < 1 : abs(expectedDown - cur) < 1
-                // Some banks list newest first; accept the reverse order too.
-                let okReverse = rows[i - 1].direction == "in" ? abs(cur + rows[i - 1].amount - prev) < 1 : abs(cur - rows[i - 1].amount - prev) < 1
-                if !ok && !okReverse, let id = rows[i].id {
+                let follows = ReadingCheck.followsBalance(prevBalance: prev, balance: cur, amount: rows[i].amount, direction: rows[i].direction,
+                                                          prevAmount: rows[i - 1].amount, prevDirection: rows[i - 1].direction, kind: accountKinds[accountId])
+                if !follows, let id = rows[i].id {
                     try await tx.execute("update transactions set not_sure = true where id = $1", [.int(id)])
                     flagged += 1
                 }
@@ -267,9 +291,13 @@ public struct Importer {
         // Fixed deposits, policies, loans, PPF
         var depositsThisStatement: [Int] = []   // two entries in one statement are always two deposits
         for f in x["fixed_deposits"]?.array ?? [] {
-            guard let written = f["bank"]?.string, let principal = f["principal"]?.double else { continue }
+            // An item whose amount couldn't be read is still saved, at 0, and marked "not sure" rather than left out.
+            // A later statement whose amount can't be read never wipes the amount already saved.
+            guard let written = f["bank"]?.string else { try await review("A fixed deposit without a bank name was left out."); reviews += 1; continue }
             let bank = Self.institutionName(written)
             let banks = try await savedNames("fixed_deposits", "bank", sameAs: written)
+            let read = f["principal"]?.double
+            let principal = read ?? 0
             let number = f["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             // "FD 0012 345" and "0012345" are one deposit: with four or more digits, the digits decide.
             let numberDigits = number.map(Self.digits).flatMap { $0.count >= 4 ? $0 : nil }
@@ -279,28 +307,42 @@ public struct Importer {
                 "maturity_date": .from(f["maturity_date"]?.string.flatMap(Dates.normalize)),
                 "maturity_amount": .from(f["maturity_amount"]?.double), "payout": .from(f["payout"]?.string), "source_doc_id": .from(documentId),
             ]
+            // The same deposit is: the same number (letters and digits only, or the digits when one side has no letters);
+            // or, when one side has no number, the same amount and start date, or a row saved at 0 because its amount
+            // couldn't be read; or, with no amount and no number here, the same start date (or the earlier unread row).
+            // Never a deposit already saved from this statement, unless by number. A match by number comes first, then
+            // a row without a number.
             let existing = try await tx.scalarInt("""
             select id from fixed_deposits where lower(bank) = any(string_to_array($5, chr(31)))
               and (($2::text is not null and \(Self.numberIs("$2")))
                    -- "FD 0012 345" and "0012345": the digits decide when one of the two has no letters, so "FD/2026/0001"
                    -- and "TD/2026/0001" stay two deposits.
                    or ($6::text is not null and regexp_replace(coalesce(number, ''), '[^0-9]', '', 'g') = $6 and ($8 or number !~ '[A-Za-z]'))
-                   -- Same amount and start date is the same deposit only when one side has no number, and never one
-                   -- already saved from this statement: two deposits listed alike in one statement are two deposits.
-                   or (principal = $3 and start_date is not distinct from $4::date and (number is null or $2::text is null)
-                       and not (id = any(string_to_array($7, ',')::int[]))))
+                   or (not (id = any(string_to_array($7, ',')::int[])) and (
+                          ($9 and principal = $3 and start_date is not distinct from $4::date and (number is null or $2::text is null))
+                       or ($9 and principal = 0 and start_date is not distinct from $4::date and (number is null or $2::text is null))
+                       or ($2::text is null and not $9 and (($4::date is not null and start_date = $4::date)
+                                                            or ($4::date is null and number is null and start_date is null and principal = 0))))))
+            order by coalesce($2::text is not null and \(Self.numberIs("$2")), false) desc, (number is null) desc, id
             limit 1
             """, [.text(bank), .opt(Self.numberKey(number)), .double(principal), .opt(values["start_date"]?.string), .text(banks),
                   .opt(numberDigits), .text(depositsThisStatement.map(String.init).joined(separator: ",")),
-                  .bool(!(number ?? "").contains { $0.isLetter })])
+                  .bool(!(number ?? "").contains { $0.isLetter }), .bool(read != nil)])
             let id: Int
-            if let existing { try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull }); id = existing }
-            else { id = try await tx.insert("fixed_deposits", values) }
+            var saved: Double?
+            if let existing {
+                saved = try await tx.scalarDouble("select principal from fixed_deposits where id = $1", [.int(existing)])
+                try await tx.update("fixed_deposits", id: existing, values.filter { !$0.value.isNull && (read != nil || $0.key != "principal") })
+                id = existing
+            } else { id = try await tx.insert("fixed_deposits", values) }
             depositsThisStatement.append(id)
+            if read == nil {
+                if try await unreadNote("\(bank) fixed deposit: the amount couldn't be read.", table: "fixed_deposits", id: id, saved: saved) { reviews += 1 }
+            } else if read != 0 { try await closeUnreadNotes(table: "fixed_deposits", id: id) }
             summary.others += 1
         }
         for p in x["insurance_policies"]?.array ?? [] {
-            guard let written = p["insurer"]?.string else { continue }
+            guard let written = p["insurer"]?.string else { try await review("An insurance policy without an insurer's name was left out."); reviews += 1; continue }
             let insurer = Self.institutionName(written, shortNames: false)
             let insurers = try await savedNames("insurance_policies", "insurer", sameAs: written, shortNames: false)
             let number = p["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
@@ -318,9 +360,11 @@ public struct Importer {
             summary.others += 1
         }
         for l in x["loans"]?.array ?? [] {
-            guard let written = l["lender"]?.string, let outstanding = l["outstanding"]?.double else { continue }
+            guard let written = l["lender"]?.string else { try await review("A loan without a lender's name was left out."); reviews += 1; continue }
             let lender = Self.institutionName(written)
             let lenders = try await savedNames("loans", "lender", sameAs: written)
+            let read = l["outstanding"]?.double
+            let outstanding = read ?? 0
             let number = l["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             let asOf = l["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [
@@ -330,18 +374,31 @@ public struct Importer {
                 "start_date": .from(l["start_date"]?.string.flatMap(Dates.normalize)), "end_date": .from(l["end_date"]?.string.flatMap(Dates.normalize)),
                 "source_doc_id": .from(documentId),
             ]
+            var id: Int?
+            var saved: Double?
             if let existing = try await tx.row(Loan.self, "select * from loans where lower(lender) = any(string_to_array($3, chr(31))) and \(Self.sameNumber("$2")) limit 1",
                                                [.text(lender), .opt(Self.numberKey(number)), .text(lenders)]) {
-                if (existing.asOf ?? "") <= asOf { try await tx.update("loans", id: existing.id, values.filter { !$0.value.isNull }) }
+                saved = existing.outstanding
+                // Without a readable amount, the date stays too: the saved amount is still "as of" its own date.
+                // An older statement changes nothing, so it has nothing to flag either.
+                if (existing.asOf ?? "") <= asOf {
+                    try await tx.update("loans", id: existing.id, values.filter { !$0.value.isNull && (read != nil || !["outstanding", "as_of"].contains($0.key)) })
+                    id = existing.id
+                }
             } else {
-                try await tx.insert("loans", values)
+                id = try await tx.insert("loans", values)
             }
+            if read == nil, let id {
+                if try await unreadNote("\(lender) loan: the amount still owed couldn't be read.", table: "loans", id: id, saved: saved) { reviews += 1 }
+            } else if let id { try await closeUnreadNotes(table: "loans", id: id) }
             summary.others += 1
         }
         for p in x["ppf_accounts"]?.array ?? [] {
-            guard let written = p["institution"]?.string, let balance = p["balance"]?.double else { continue }
+            guard let written = p["institution"]?.string else { try await review("A PPF account without a bank name was left out."); reviews += 1; continue }
             let inst = Self.institutionName(written)
             let insts = try await savedNames("ppf_accounts", "institution", sameAs: written)
+            let read = p["balance"]?.double
+            let balance = read ?? 0
             let number = p["number_ref"]?.string.flatMap { Self.numberKey($0) == nil ? nil : $0 }   // "-" or "//" is no number
             let asOf = p["as_of"]?.string.flatMap(Dates.normalize) ?? statementDate
             let values: [String: JSONValue] = [
@@ -350,12 +407,21 @@ public struct Importer {
                 "maturity_date": .from(p["maturity_date"]?.string.flatMap(Dates.normalize)),
                 "deposited_this_year": .from(p["deposited_this_year"]?.double), "source_doc_id": .from(documentId),
             ]
+            var id: Int?
+            var saved: Double?
             if let existing = try await tx.row(PPFAccount.self, "select * from ppf_accounts where lower(institution) = any(string_to_array($3, chr(31))) and \(Self.sameNumber("$2")) limit 1",
                                                [.text(inst), .opt(Self.numberKey(number)), .text(insts)]) {
-                if (existing.asOf ?? "") <= asOf { try await tx.update("ppf_accounts", id: existing.id, values.filter { !$0.value.isNull }) }
+                saved = existing.balance
+                if (existing.asOf ?? "") <= asOf {
+                    try await tx.update("ppf_accounts", id: existing.id, values.filter { !$0.value.isNull && (read != nil || !["balance", "as_of"].contains($0.key)) })
+                    id = existing.id
+                }
             } else {
-                try await tx.insert("ppf_accounts", values)
+                id = try await tx.insert("ppf_accounts", values)
             }
+            if read == nil, let id {
+                if try await unreadNote("\(inst) PPF: the balance couldn't be read.", table: "ppf_accounts", id: id, saved: saved) { reviews += 1 }
+            } else if read != 0, let id { try await closeUnreadNotes(table: "ppf_accounts", id: id) }
             summary.others += 1
         }
 

@@ -204,4 +204,35 @@ final class BankNameTests: XCTestCase {
         XCTAssertEqual(fds.map(\.principal).sorted(), [10_000, 20_000, 30_000, 40_000, 50_000])
         await engine.stop()
     }
+
+    // MARK: Review of #9, round 2
+
+    /// The letters-only fallback is only for text that lost its spaces; it prefers the name that comes first; and a
+    /// curly apostrophe reads like a straight one.
+    func testTheLettersOnlyFallbackIsOnlyForTextWithoutSpaces() {
+        XCTAssertNil(Classifier.guess(text: "Please keep for your records. Thank you.").institution, "not EPFO")
+        XCTAssertNil(Classifier.canonical("eyes bank"), "not Yes Bank")
+        XCTAssertEqual(Classifier.canonical("HDFCBANKLTD"), "HDFC Bank")
+        XCTAssertEqual(Classifier.flatMatch(in: "axisbankstatementpaytohdfcbank")?.name, "Axis Bank", "the first name wins")
+        XCTAssertEqual(Classifier.canonical("Punjab & Sind Bank"), Classifier.canonical("Punjab and Sind Bank"))
+        XCTAssertNil(Classifier.guess(text: "Member of the Indian Banks\u{2019} Association").institution, "a curly apostrophe is an apostrophe")
+    }
+
+    /// An unnumbered advice that matches both a numbered and an unnumbered saved deposit updates the unnumbered one.
+    func testAnUnnumberedAdvicePrefersTheUnnumberedDeposit() async throws {
+        let model = FakeModel([:])
+        let (engine, root) = try await engine(model, "u")
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("fixed_deposits", ["bank": "Test Bank", "number": "FD-1", "principal": 60_000, "start_date": "2026-05-01", "rate": 6.0], label: "made up")
+        _ = try await engine.store.add("fixed_deposits", ["bank": "Test Bank", "principal": 60_000, "start_date": "2026-05-01", "rate": 6.0], label: "made up")
+        model.answer = ["doc_type": "fd", "institution": "Test Bank", "holder": "Rohan Testkumar",
+                        "fixed_deposits": [["bank": "Test Bank", "principal": 60_000, "rate": 7.5, "start_date": "2026-05-01"]]]
+        let file = root.appendingPathComponent("u.txt")
+        try Data("Fixed deposit advice, made up, no number printed".utf8).write(to: file)
+        _ = await engine.upload([file])
+        let fds = try await engine.store.fixedDeposits(person: nil)
+        XCTAssertEqual(fds.first { $0.number == "FD-1" }?.rate, 6.0, "the numbered deposit is left alone")
+        XCTAssertEqual(fds.first { $0.number == nil }?.rate, 7.5)
+        await engine.stop()
+    }
 }

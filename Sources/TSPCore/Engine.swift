@@ -54,9 +54,13 @@ public final class Engine: @unchecked Sendable {
         server.stop()
     }
 
-    public var hasClaudeKey: Bool {
+    public var hasClaudeKey: Bool { Self.hasClaudeKey(secrets) }
+
+    /// Whether the Claude key is there. The real keychain is asked without reading the key (CLAUDE.md); the made-up
+    /// stores used in tests and sample mode are simply read.
+    public static func hasClaudeKey(_ secrets: SecretStore) -> Bool {
         if let k = secrets as? Keychain { return k.exists(service: SecretService.claudeKey) }
-        return secrets.read(service: SecretService.claudeKey, account: nil) != nil
+        return secrets.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false
     }
 
     // MARK: - Upload

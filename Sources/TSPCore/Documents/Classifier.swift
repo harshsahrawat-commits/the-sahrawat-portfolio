@@ -103,8 +103,9 @@ public enum Classifier {
         guard !n.isEmpty else { return nil }
         if let whole = known.first(where: { $0.name == n || (shortNames && $0.aliases.contains(n)) }) { return whole.inst.name }
         if let named = matches(in: n).first { return named.name }
-        // Text pulled from some PDFs loses its spaces ("HDFCBANKLIMITED"): compare letters and digits only, longest first.
-        return flatMatch(in: flat(n))?.name
+        // Text pulled from some PDFs loses its spaces ("HDFCBANKLIMITED"): only then compare letters and digits alone,
+        // so a name with spaces ("eyes bank") is never read as another ("Yes Bank").
+        return n.contains(" ") ? nil : flatMatch(in: flat(n))?.name
     }
 
     /// Letters and digits only, for comparing.
@@ -114,7 +115,8 @@ public enum Classifier {
     /// so words keep their edges ("Bank of India" is never found inside "Reserve Bank of India" once that is removed,
     /// and "Indian Bank" is not found in "Indian Banks' Association").
     static func words(_ s: String) -> String {
-        let t = s.lowercased().replacingOccurrences(of: "&", with: " and ").replacingOccurrences(of: "'", with: "")
+        let t = s.lowercased().replacingOccurrences(of: "&", with: " and ")
+            .replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: "").replacingOccurrences(of: "\u{2018}", with: "")
         return t.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).joined(separator: " ")
     }
 
@@ -171,18 +173,21 @@ public enum Classifier {
     /// The institution named first in the text, so the bank at the top of a statement wins over a payee further down.
     static func bestKeywordMatch(in text: String) -> Institution? { matches(in: text).first }
 
-    /// Letters-only match for text whose spaces were lost, non-banks removed, longest keyword first.
+    /// Letters-only match for text whose spaces were lost, non-banks removed: the name that appears first, the longer
+    /// where two start together.
     static func flatMatch(in flatText: String) -> Institution? {
         var t = flatText
         for n in notBanks { t = t.replacingOccurrences(of: flat(n), with: "") }
-        var best: (Institution, Int)?
+        var best: (inst: Institution, start: Int, length: Int)?
         for k in known {
             for wk in k.keywords {
                 let fk = flat(wk)
-                if !fk.isEmpty, t.contains(fk), fk.count > (best?.1 ?? 0) { best = (k.inst, fk.count) }
+                guard !fk.isEmpty, let r = t.range(of: fk) else { continue }
+                let start = t.distance(from: t.startIndex, to: r.lowerBound)
+                if best == nil || start < best!.start || (start == best!.start && fk.count > best!.length) { best = (k.inst, start, fk.count) }
             }
         }
-        return best?.0
+        return best?.inst
     }
 
     /// Brokers, depositories and registrars: for a contract note or holdings statement, one of these named near the top
@@ -200,7 +205,12 @@ public enum Classifier {
     public static func guess(text: String, fileName: String = "", sender: String? = nil) -> Guess {
         let t = (fileName + "\n" + text.prefix(6000)).lowercased()
         let named = matches(in: words(t))
-        var institution = sender.flatMap(Self.institution(forEmail:)) ?? named.first?.name ?? flatMatch(in: flat(String(t.prefix(600))))?.name
+        // The letters-only fallback is for text whose spaces were lost (line breaks often survive): fewer than one
+        // character in 25 is a space.
+        let head = String(t.prefix(600))
+        let spacesLost = head.count > 20 && head.filter { $0 == " " }.count * 25 < head.count
+        var institution = sender.flatMap(Self.institution(forEmail:)) ?? named.first?.name
+            ?? (spacesLost ? flatMatch(in: flat(head))?.name : nil)
 
         func has(_ words: [String]) -> Bool { words.contains { t.contains($0) } }
 
