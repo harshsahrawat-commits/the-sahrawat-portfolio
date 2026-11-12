@@ -53,24 +53,26 @@ PLIST
 # Only certificate names, fingerprints and expiry dates are looked up; no key is read or exported.
 
 # Prints the fingerprint of the signing identity whose listing contains $1 and whose certificate ($2, by name) expires
-# last. Expired or revoked ones are skipped. "Not trusted" is allowed: a self-made certificate is listed that way, and
-# `security find-identity -v` would hide it.
+# last. Expired or revoked ones are skipped. With $3 = "valid", only identities macOS trusts count (an Apple certificate
+# whose intermediate is missing would make codesign fail); without it, "not trusted" is allowed, as a self-made
+# certificate is always listed that way and `security find-identity -v` would hide it.
 pick_identity() {
-  local listing="$1" name="$2" best="" best_end=0 fp end secs
-  local -a fps
-  fps=(${(f)"$(security find-identity -p codesigning 2>/dev/null \
+  local listing="$1" name="$2" valid="${3:-}" best="" best_end=0 fp end secs
+  local -a fps flags
+  flags=(-p codesigning); [[ "$valid" == "valid" ]] && flags=(-v -p codesigning)
+  fps=(${(f)"$(security find-identity $flags 2>/dev/null \
     | awk -v p="$listing" '$1 ~ /\)$/ && index($0, p) && $0 !~ /EXPIRED|REVOKED/ { print $2 }' | sort -u || true)"})
   for fp in $fps; do
     end="$(security find-certificate -a -Z -p -c "$name" 2>/dev/null \
       | awk -v fp="$fp" '/^SHA-1 hash:/ { on = ($3 == fp) } on' | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2 || true)"
-    secs="$(date -j -f "%b %d %T %Y %Z" "$end" +%s 2>/dev/null || echo 0)"
+    secs="$(LC_ALL=C date -j -f "%b %d %T %Y %Z" "$end" +%s 2>/dev/null || echo 0)"
     if [[ -z "$best" ]] || (( secs > best_end )); then best="$fp"; best_end=$secs; fi
   done
   print -r -- "$best"
 }
 
 SIGNER="Apple Development"
-FINGERPRINT="$(pick_identity '"Apple Development: ' 'Apple Development')"
+FINGERPRINT="$(pick_identity '"Apple Development: ' 'Apple Development' valid)"
 if [[ -z "$FINGERPRINT" ]]; then
   SIGNER="TSP Signing"
   FINGERPRINT="$(pick_identity '"TSP Signing"' 'TSP Signing')"
@@ -85,6 +87,16 @@ if [[ -n "$FINGERPRINT" ]]; then
     exit 1
   fi
 else
+  if security find-identity -p codesigning 2>/dev/null | grep '"TSP Signing"' | grep -q EXPIRED; then
+    echo "The \"TSP Signing\" certificate has expired. Make a new one (README), or use an Apple Development certificate."
+  fi
+  INSTALLED="$HOME/Applications/$APP_NAME.app"
+  if [[ "${1:-}" != "--no-install" && -z "${TSP_SIGN_AD_HOC:-}" ]] && codesign -dv "$INSTALLED" 2>&1 | grep -q "^Authority="; then
+    # The installed app is signed with a certificate; an ad-hoc build over it would bring back every keychain box.
+    echo "No usable signing certificate, and the installed app is signed with one, so nothing was installed."
+    echo "Fix the certificate, or run again with TSP_SIGN_AD_HOC=1 to install an app signed for this Mac only."
+    exit 1
+  fi
   echo "Signing for this Mac only (no signing certificate found)…"
   codesign --force --deep --sign - "$OUT" >/dev/null
 fi
