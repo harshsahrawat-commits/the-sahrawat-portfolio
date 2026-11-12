@@ -235,7 +235,7 @@ public final class Engine: @unchecked Sendable {
         var items: [NeedsYou] = []
         let people = (try? await store.people()) ?? []
         if people.isEmpty {
-            items.append(.init(id: "people", kind: .people, title: "Add the family", detail: "Names stay on this Mac", refId: nil))
+            items.append(.init(id: "people", kind: .people, title: "Add the family", detail: "So the app can tell whose statement is whose", refId: nil))
         }
         if !isSample && !hasClaudeKey {
             items.append(.init(id: "key", kind: .key, title: "Claude key missing", detail: "Files can't be read yet", refId: nil))

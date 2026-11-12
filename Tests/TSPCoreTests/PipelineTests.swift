@@ -4,26 +4,22 @@ import PDFKit
 @testable import TSPCore
 
 /// End-to-end reading with made-up statements and made-up passwords. Claude is replaced by a stand-in
-/// that reads the cleaned text, so the test also proves what would leave the Mac.
+/// that reads the text it is sent, so the test also shows exactly what would go to Claude.
 final class PipelineTests: XCTestCase {
     var engine: Engine!
     var root: URL!
     var model: ScriptedModel!
 
-    /// A stand-in for Claude: builds its answer from the cleaned text it receives.
+    /// A stand-in for Claude: builds its answer from the text it receives, and records everything it was sent
+    /// (instructions, text and answer format), so a password sent by any route would show up.
     final class ScriptedModel: ReadingModel, @unchecked Sendable {
         var seen: [String] = []
         var script: (String) -> JSONValue
         init(_ script: @escaping (String) -> JSONValue) { self.script = script }
         func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue {
-            seen.append(user)
+            seen.append(system + "\n" + user + "\n" + schema.encodedString())
             return script(user)
         }
-    }
-
-    static func placeholder(_ kind: String, in text: String) -> String? {
-        guard let r = text.range(of: "\\[\(kind)_\\d+\\]", options: .regularExpression) else { return nil }
-        return String(text[r])
     }
 
     override func setUp() async throws {
@@ -80,8 +76,8 @@ final class PipelineTests: XCTestCase {
     ]
 
     func bankAnswer(_ text: String) -> JSONValue {
-        let acct = Self.placeholder("ACCT", in: text) ?? "unknown"
-        // Names now go as they are (option b), so the stand-in reads the holder's name straight from the text.
+        // Statements go to Claude as they are (option A), so the stand-in copies the printed account number and names.
+        let acct = text.range(of: #"\b\d{12}\b"#, options: .regularExpression).map { String(text[$0]) } ?? "unknown"
         let holder: JSONValue = text.contains("ROHAN TESTKUMAR") ? "ROHAN TESTKUMAR" : .null
         let payee = text.contains("ANAND KRISHNAN") ? "ANAND KRISHNAN" : "someone"
         return [
@@ -98,7 +94,7 @@ final class PipelineTests: XCTestCase {
         ]
     }
 
-    func testBankStatementIsCleanedReadCheckedAndUndoable() async throws {
+    func testBankStatementIsReadCheckedAndUndoable() async throws {
         model.script = bankAnswer
         let file = root.appendingPathComponent("sbi-october.pdf")
         try Self.makePDF(Self.statementLines, to: file)
@@ -108,15 +104,13 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(summary.transactions, 3)
         XCTAssertEqual(summary.notSure, 0, "totals should add up")
 
-        // Nothing personal went out.
+        // The statement goes to Claude as it is (Harsh, 2026-11-12, option A).
         let sent = model.seen.joined()
-        for secret in ["001234567890", "ABCDE1234F", "9876543210"] {
-            XCTAssertFalse(sent.contains(secret), "sent \(secret)")
+        for printed in ["001234567890", "ABCDE1234F", "9876543210", "25,000.00", "ROHAN TESTKUMAR"] {
+            XCTAssertTrue(sent.contains(printed), "\(printed) should go as printed")
         }
-        XCTAssertTrue(sent.contains("25,000.00"))
-        XCTAssertTrue(sent.contains("ROHAN TESTKUMAR"), "names go as they are (option b)")
 
-        // Saved with the real values restored on the Mac.
+        // Saved as printed.
         let accounts = try await engine.store.accounts()
         XCTAssertEqual(accounts.count, 1)
         XCTAssertEqual(accounts.first?.number, "001234567890")
@@ -196,7 +190,93 @@ final class PipelineTests: XCTestCase {
         XCTAssertFalse(dump.contains("made-up-pass-1"))
         let logs = try await engine.db.jsonText("select coalesce(string_agg(to_jsonb(c)::text, ' '), '')::text from change_log c", [])
         XCTAssertFalse(logs.contains("made-up-pass-1"))
+        // The check can fail: the stand-in recorded the statement's own text, so a password sent by any route would be seen.
+        XCTAssertTrue(model.seen.joined().contains("PENSION CREDIT PCDA"), "the recorder saw the text")
         XCTAssertFalse(model.seen.joined().contains("made-up-pass-1"))
+    }
+
+    /// The accepted exception (Harsh, 2026-11-12: "I don't think this is an issue."): when a statement's password is a number
+    /// printed in it, such as the PAN on a CAS, that number goes to Claude as printed, with the rest of the text.
+    func testAPasswordPrintedInTheStatementGoesAsPrinted() async throws {
+        model.script = bankAnswer
+        let file = root.appendingPathComponent("pan-locked.pdf")
+        // A made-up customer id printed only in the added line, and also the file's password.
+        XCTAssertFalse(Self.statementLines.joined().contains("CUST778899"), "the number appears only in the added line")
+        try Self.makePDF(Self.statementLines + ["Customer ID: CUST778899"], to: file, password: "CUST778899")
+        _ = try await engine.addPDFPassword(label: "SBI · Me", secret: "CUST778899")
+        let r = await engine.upload([file])
+        guard case .done? = r.first?.outcome else { return XCTFail("\(String(describing: r.first?.outcome))") }
+        XCTAssertTrue(model.seen.joined().contains("Customer ID: CUST778899"), "printed in the statement, so it goes as printed")
+    }
+
+    /// A policy, loan, PPF or FD number written with slashes one month and without the next is one item, not two.
+    func testNumbersWrittenTwoWaysAreOneItem() async throws {
+        func answer(_ policy: String, _ loan: String, _ ppf: String, _ fd: String, _ date: String, fdAmount: Double = 100000, fdStart: String = "2026-01-15") -> JSONValue {
+            ["doc_type": "insurance", "institution": "Test Life", "holder": "Rohan Testkumar", "statement_date": .string(date),
+             "accounts": [], "holdings": [], "transactions": [], "investment_transactions": [], "unsure": [],
+             "insurance_policies": [["insurer": "Test Life", "kind": "term", "number_ref": .string(policy), "sum_assured": 5000000]],
+             "loans": [["lender": "Test Bank", "kind": "home", "number_ref": .string(loan), "outstanding": 900000, "as_of": .string(date)]],
+             "ppf_accounts": [["institution": "Test Bank", "number_ref": .string(ppf), "balance": 150000, "as_of": .string(date)]],
+             "fixed_deposits": [["bank": "Test Bank", "number_ref": .string(fd), "principal": .number(fdAmount), "start_date": .string(fdStart)]]]
+        }
+        let file1 = root.appendingPathComponent("september.txt"), file2 = root.appendingPathComponent("october.txt")
+        try Data("Made-up policy, loan, PPF and FD advice for September".utf8).write(to: file1)
+        try Data("Made-up policy, loan, PPF and FD advice for October".utf8).write(to: file2)
+        model.script = { _ in answer("P/161114/01/2026/003456", "HL-0042-77", "PPF 1234 5678", "FD/99/01", "2026-09-30") }
+        _ = await engine.upload([file1])
+        // The FD's amount and start date differ too, so only the number can match it.
+        model.script = { _ in answer("P161114012026003456", "HL004277", "PPF12345678", "fd9901", "2026-10-31", fdAmount: 100750, fdStart: "2026-01-20") }
+        _ = await engine.upload([file2])
+        let policies = try await engine.db.scalarInt("select count(*)::int from insurance_policies")
+        let loans = try await engine.db.scalarInt("select count(*)::int from loans")
+        let ppf = try await engine.db.scalarInt("select count(*)::int from ppf_accounts")
+        let fds = try await engine.db.scalarInt("select count(*)::int from fixed_deposits")
+        XCTAssertEqual([policies, loans, ppf, fds], [1, 1, 1, 1])
+        XCTAssertNil(Importer.numberKey(" / "), "no letters or digits is no number")
+
+        // A "number" that is only punctuation is saved as no number, so the next read finds the same policy.
+        let file3 = root.appendingPathComponent("november.txt"), file4 = root.appendingPathComponent("december.txt")
+        try Data("Made-up policy advice for November".utf8).write(to: file3)
+        try Data("Made-up policy advice for December".utf8).write(to: file4)
+        model.script = { _ in answer("-", "HL004277", "PPF12345678", "fd9901", "2026-11-30") }
+        _ = await engine.upload([file3])
+        model.script = { _ in answer("//", "HL004277", "PPF12345678", "fd9901", "2026-12-31") }
+        _ = await engine.upload([file4])
+        let dashes = try await engine.db.scalarInt("select count(*)::int from insurance_policies where number is null")
+        XCTAssertEqual(dashes, 1)
+    }
+
+    /// A long statement with no account number printed, read in two parts, gives two half entries for one account; the
+    /// totals check still runs on the first opening and the last closing balance.
+    func testHalfEntriesForOneAccountKeepBothTotals() async throws {
+        func row(_ date: String, _ amount: Double, _ balance: Double) -> JSONValue {
+            ["account_ref": "", "date": .string(date), "description": "UPI made up", "amount": .number(amount), "direction": "out", "balance_after": .number(balance)]
+        }
+        func answer(closing: Double) -> JSONValue {
+            ["doc_type": "bank_statement", "institution": "Test Bank", "holder": "Rohan Testkumar", "statement_date": "2026-10-31",
+             "accounts": [["ref": "", "kind": "bank", "institution": "Test Bank", "opening_balance": 1000, "closing_balance": nil, "currency": "INR"],
+                          ["ref": "", "kind": "bank", "institution": "Test Bank", "opening_balance": nil, "closing_balance": .number(closing), "currency": "INR"]],
+             "holdings": [], "investment_transactions": [], "fixed_deposits": [], "insurance_policies": [], "loans": [], "ppf_accounts": [], "unsure": [],
+             "transactions": [row("2026-10-03", 100, 900), row("2026-10-20", 200, 700)]]
+        }
+        let ok = root.appendingPathComponent("long-ok.txt"), off = root.appendingPathComponent("long-off.txt")
+        try Data("A long made-up statement with no account number, adds up".utf8).write(to: ok)
+        try Data("A long made-up statement with no account number, doesn't add up".utf8).write(to: off)
+        model.script = { _ in answer(closing: 700) }
+        guard case .done(let good)? = await engine.upload([ok]).first?.outcome else { return XCTFail() }
+        XCTAssertEqual(good.notSure, 0, "first opening + rows = last closing")
+        model.script = { _ in answer(closing: 650) }
+        guard case .done(let bad)? = await engine.upload([off]).first?.outcome else { return XCTFail() }
+        XCTAssertGreaterThan(bad.notSure, 0, "the opening balance from the first part is kept, so the gap is caught")
+    }
+
+    /// Two accounts whose refs have no letters or digits ("", "-") are never merged into one.
+    func testBlankRefsDontMergeAccounts() {
+        let merged = DocumentReader.merge([
+            ["accounts": [["ref": "", "kind": "bank", "institution": "A Bank"]]],
+            ["accounts": [["ref": "-", "kind": "card", "institution": "B Bank"]]],
+        ])
+        XCTAssertEqual(merged["accounts"]?.array?.count, 2)
     }
 
     func testCASThenPurchaseThenOlderCASIsChecked() async throws {
@@ -205,9 +285,9 @@ final class PipelineTests: XCTestCase {
             [
                 "doc_type": "cas", "institution": "CDSL", "holder": "Rohan Testkumar", "statement_date": .string(date), "period_start": nil,
                 "period_end": .string(date), "statement_total": .number(units * 50),
-                "accounts": [["ref": "[ACCT_1]", "kind": "folio", "institution": "Test AMC", "name": nil, "holder": "Rohan Testkumar",
+                "accounts": [["ref": "99887766/12", "kind": "folio", "institution": "Test AMC", "name": nil, "holder": "Rohan Testkumar",
                               "opening_balance": nil, "closing_balance": nil, "currency": "INR"]],
-                "holdings": [["account_ref": "[ACCT_1]", "kind": "mutual_fund", "name": "Test Gold Fund - Direct Growth", "isin": "INF000T01GD1",
+                "holdings": [["account_ref": "99887766/12", "kind": "mutual_fund", "name": "Test Gold Fund - Direct Growth", "isin": "INF000T01GD1",
                               "symbol": nil, "plan": "direct", "metal": "gold", "units": .number(units), "price": 50, "value": .number(units * 50),
                               "invested": nil, "avg_cost": nil, "currency": "INR", "as_of": .string(date)]],
                 "transactions": [], "investment_transactions": [], "fixed_deposits": [], "insurance_policies": [], "loans": [], "ppf_accounts": [], "unsure": [],
