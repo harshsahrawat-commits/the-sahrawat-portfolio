@@ -236,6 +236,10 @@ struct UploadView: View {
                             if let inst = d.institution { Text(inst).font(.small).foregroundStyle(Color.muted) }
                             if let t = d.docType { Chip(text: Self.typeLabel(t), size: 10.5) }
                             Chip(text: d.source == "email" ? "Mail" : "Upload", size: 10.5)
+                            if let by = d.readBy {
+                                Text("Read by \(by)" + (d.readCost.map { $0 > 0 ? String(format: " · $%.3f", $0) : "" } ?? ""))
+                                    .font(.tsp(11, 600)).foregroundStyle(Color.muted).lineLimit(1)
+                            }
                         }
                     }
                     Spacer()

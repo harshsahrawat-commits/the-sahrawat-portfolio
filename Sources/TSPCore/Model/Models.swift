@@ -117,7 +117,7 @@ public struct FixedDeposit: Codable, Identifiable, Hashable, Sendable {
 
     /// Value today: interest added quarterly for cumulative deposits, otherwise the principal.
     public func valueToday(_ today: String = Dates.today()) -> Double {
-        guard payout == nil || payout == "cumulative", let rate, let start = startDate,
+        guard payout == nil || payout?.lowercased() == "cumulative", let rate, let start = startDate,
               let days = Dates.daysBetween(start, min(today, maturityDate ?? today)), days > 0 else { return principal }
         let years = Double(days) / 365.0
         return principal * pow(1 + rate / 400.0, 4 * years)
@@ -251,6 +251,8 @@ public struct DocumentRow: Codable, Identifiable, Hashable, Sendable {
     public var batchId: Int?
     public var addedAt: String
     public var readAt: String?
+    public var readBy: String?
+    public var readCost: Double?
 }
 
 public struct ReviewItem: Codable, Identifiable, Hashable, Sendable {
