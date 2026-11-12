@@ -1,7 +1,7 @@
 # The Sahrawat Portfolio (TSP)
 
 A private Mac app for Harsh to see and manage everything the family (Harsh, his mother and his sister) owns and owes.
-Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude reads statements after personal details are removed.
+Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude reads statements as they are; passwords are never sent to it.
 
 ## Memory rules (Supermemory)
 
@@ -13,9 +13,9 @@ Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude read
 ## Hard rules
 
 - Never ask for, print, log or read real passwords, API keys or tokens. The Claude API key lives in the keychain item `finance-platform-claude-key`; check it exists without reading it.
-- Email passes and PDF passwords live only in the Mac keychain, typed in by Harsh inside the app. Never in the database, backups, logs, GitHub, chat, or anything sent to Claude.
+- Email passes and PDF passwords live only in the Mac keychain, typed in by Harsh inside the app. Never in the database, backups, logs, GitHub, chat, or anything sent to Claude. Known exception, accepted by Harsh (2026-11-12: "I don't think this is an issue."): a number printed in a statement, such as a PAN or customer id, may also be that PDF's password, and it goes to Claude as printed with the rest of the text. The saved password itself is never sent.
 - Build and test with made-up files and made-up passwords only. Never commit statements, figures, account numbers or folio numbers.
-- Before anything goes to Claude, PAN, account, folio and card numbers, Aadhaar, phone numbers, UPI ids, emails and postal addresses are replaced on the Mac. Names, shop names and fund names go as they are (Harsh, 2026-11-11: "yes lets go with b"). Only security names or codes go out for prices, never amounts.
+- Statements and emails go to Claude as they are, PAN, account numbers, phone and address included (Harsh, 2026-11-12: "lets go with option A", after "if no credential or password is being sent or shared to Claude, no one can actually do anything with that information"). The cleaning code stays, switched off (`Redactor.hideBeforeReading`). These details go to no other outside service: only security names or codes go out for prices, never amounts, and Firecrawl gets no personal details.
 - Email access is read-only. Never sign in to, open or change a real mailbox.
 - App wording is simple, direct and jargon-free, and follows the final look (Friendly tiles, high contrast, Bricolage Grotesque).
 
@@ -34,7 +34,7 @@ Reviewing and merging follow REVIEW.md. Read it before you review or merge.
 
 "Your go first" list. A pull request that touches any of these waits for Harsh's go:
 
-- Cleaning statements before Claude reads them: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/DocumentReader.swift`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`, and any new code that calls Claude
+- What is sent to Claude: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/DocumentReader.swift`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`, and any new code that calls Claude
 - Passwords and the keychain: `Sources/TSPCore/Secrets/`, `Sources/TSPCore/Documents/TextExtractor.swift` (opens locked PDFs), and any new code that reads the keychain
 - Email reading: `Sources/TSPCore/Mail/`
 - How data is stored, the change history and undo: `Sources/TSPCore/Database/`, `Sources/TSPCore/Model/Store.swift`
