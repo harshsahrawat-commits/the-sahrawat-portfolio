@@ -181,7 +181,9 @@ final class AppState: ObservableObject {
         #if DEBUG
         // Debug test runs on a throwaway folder of made-up data never ask for Touch ID. The real data always does.
         let env = ProcessInfo.processInfo.environment
-        if Self.throwaway != nil && (env["TSP_DEMO"] == "1" || env["TSP_SNAPSHOT_DIR"] != nil) { locked = false; startDailyWork(); return }
+        if Self.throwaway != nil && (env["TSP_DEMO"] == "1" || env["TSP_SNAPSHOT_DIR"] != nil) {
+            locked = false; startDailyWork(); if people.isEmpty { sheet = .people }; return
+        }
         #endif
         let context = LAContext()
         context.localizedCancelTitle = "Not now"
@@ -189,6 +191,7 @@ final class AppState: ObservableObject {
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             unlockMessage = "This Mac has no password set, so the app can't be locked."
             locked = false
+            if people.isEmpty { sheet = .people }
             return
         }
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "open The Sahrawat Portfolio") { ok, _ in
@@ -198,6 +201,8 @@ final class AppState: ObservableObject {
                     self.unlockMessage = nil
                     self.lastActive = Date()
                     self.startDailyWork()
+                    // The first time, ask for the family's names now (asked while locked, the request was refused).
+                    if self.people.isEmpty { self.sheet = .people }
                 } else {
                     self.unlockMessage = "Not unlocked."
                 }
