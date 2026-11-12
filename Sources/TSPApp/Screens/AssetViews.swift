@@ -519,7 +519,9 @@ struct MetalsView: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
                     VStack(alignment: .leading, spacing: 14) {
                         TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
-                        PlainLine(icon: "gold", text: "\(Money.full(physical + viaFunds)) in gold and silver: \(Money.full(physical)) as jewellery, coins and bars, \(Money.full(viaFunds)) through funds and bonds.")
+                        PlainLine(icon: "gold", text: "\(Money.full(physical + viaFunds)) in gold and silver: "
+                            + [physical > 0 ? "\(Money.full(physical)) as jewellery, coins and bars" : nil,
+                               viaFunds > 0 ? "\(Money.full(viaFunds)) through funds and bonds" : nil].compactMap { $0 }.joined(separator: ", ") + ".")
                         if goldGrams + silverGrams > 0 {
                             PlainLine(icon: "plus", text: [goldGrams > 0 ? "\(Money.units(goldGrams)) g of gold" : nil, silverGrams > 0 ? "\(Money.units(silverGrams)) g of silver" : nil]
                                 .compactMap { $0 }.joined(separator: " and ") + " in hand.")
@@ -563,6 +565,13 @@ struct MetalsView: View {
                     .hoverable().onTapGesture { app.screen = h.kind == "mutual_fund" || h.kind == "etf" ? .funds : .stocks }
                 }
             }.tile()
+            if !items.isEmpty || !funds.isEmpty {
+                EachPersonTile(empty: "No gold or silver") { pid in
+                    let pieces: Double = items.filter { $0.personId == pid }.compactMap { (m: MetalItem) -> Double? in m.value ?? m.cost }.reduce(0, +)
+                    let viaFunds: Double = funds.filter { $0.personId == pid }.compactMap(\.value).reduce(0, +)
+                    return pieces + viaFunds > 0 ? Money.full(pieces + viaFunds) : nil
+                }
+            }
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.metal, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {

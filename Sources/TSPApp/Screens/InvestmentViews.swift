@@ -73,10 +73,24 @@ struct HoldingTable: View {
     var dollars = false
     let onEdit: (Holding) -> Void
 
+    /// The full table where it fits; in a narrow window (menu open and "Needs you" showing) a shorter one with only
+    /// what matters most, so the page never grows wider than the window.
+    @State private var width: CGFloat = 1000
+
+    /// Below this width the full table would be wider than the space it has (about 150 for the name, the five number
+    /// columns, gaps and padding).
+    static let fullWidth: CGFloat = 780
+
     var body: some View {
+        table(compact: width < Self.fullWidth)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    func table(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ColumnHeader(titles: [("Name", nil, .leading), ("Units", 84, .trailing), ("Paid", 106, .trailing),
-                                  ("Price", 106, .trailing), ("Worth now", 118, .trailing), ("Gain", 112, .trailing)])
+            ColumnHeader(titles: compact ? [("Name", nil, .leading), ("Worth now", 118, .trailing), ("Gain", 112, .trailing)]
+                                         : [("Name", nil, .leading), ("Units", 84, .trailing), ("Paid", 106, .trailing),
+                                            ("Price", 106, .trailing), ("Worth now", 118, .trailing), ("Gain", 112, .trailing)])
             ForEach(holdings) { h in
                 ListRow {
                     VStack(alignment: .leading, spacing: 4) {
@@ -92,12 +106,14 @@ struct HoldingTable: View {
                         }
                     }
                     .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
-                    Text(Money.units(h.units)).font(.tsp(14, 600)).frame(width: 84, alignment: .trailing)
-                    Text(amount(h.cost, h)).font(.tsp(14, 600)).frame(width: 106, alignment: .trailing)
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(h.lastPrice.map { dollars ? Money.dollars($0) : Money.full($0, paise: true) } ?? "—").font(.tsp(14, 600))
-                        AsOf(date: h.valueDate)
-                    }.frame(width: 106, alignment: .trailing)
+                    if !compact {
+                        Text(Money.units(h.units)).font(.tsp(14, 600)).frame(width: 84, alignment: .trailing)
+                        Text(amount(h.cost, h)).font(.tsp(14, 600)).frame(width: 106, alignment: .trailing)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(h.lastPrice.map { dollars ? Money.dollars($0) : Money.full($0, paise: true) } ?? "—").font(.tsp(14, 600))
+                            AsOf(date: h.valueDate)
+                        }.frame(width: 106, alignment: .trailing)
+                    }
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(amount(h.value, h)).font(.tsp(15, 800))
                         if dollars, let v = Portfolio.rupees(h, fx: fx) { Text(Money.full(v)).font(.tsp(11.5, 700)).foregroundStyle(Color.muted) }
@@ -185,9 +201,11 @@ struct StocksView: View {
 
     /// Where the money is, and what it means (the PPF page's layout).
     func pictureAndWords(_ list: [Holding]) -> some View {
-        let worth = list.map { ($0, Portfolio.rupees($0, fx: fx) ?? 0) }
+        // The largest first, and only holdings whose worth is known.
+        let worth = list.compactMap { h in Portfolio.rupees(h, fx: fx).map { (h, $0) } }.sorted { $0.1 > $1.1 }
         let total = worth.map(\.1).reduce(0, +)
-        let top = worth.max { $0.1 < $1.1 }
+        let top = worth.first
+        let companies = worth.filter { ["stock_in", "stock_us"].contains($0.0.kind) }.count
         return HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 16) {
                 TileHeader(icon: "chartUp", title: "Where the money is")
@@ -198,12 +216,17 @@ struct StocksView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
             VStack(alignment: .leading, spacing: 14) {
                 TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
-                PlainLine(icon: "chartUp", text: "\(Money.full(total)) in \(list.count) compan\(list.count == 1 ? "y" : "ies")"
-                    + ((top.map { total > 0 && list.count > 1 ? ". The largest, \($0.0.name), is \(Int(($0.1 / total * 100).rounded()))% of it." : "." }) ?? "."))
+                PlainLine(icon: "chartUp", text: "\(Money.full(total)) in "
+                    + (companies == worth.count ? "\(companies) compan\(companies == 1 ? "y" : "ies")" : "\(worth.count) holdings")
+                    + ((top.map { total > 0 && worth.count > 1 ? ". The largest, \($0.0.name), is \(Int(($0.1 / total * 100).rounded()))% of it." : "." }) ?? "."))
                 PlainLine(icon: "clock", text: market == "us"
                     ? "Prices are the last closing prices, shown in rupees at today's exchange rate."
                     : "Prices are the last closing prices, fetched once a day.")
-                PlainLine(icon: "plus", text: "Shares sold after more than a year count as a long-term gain, which is taxed less than a sale within a year.")
+                // Checked 2026-11-13 (incometaxindia.gov.in, Sale of shares): Indian listed shares are long-term after 12
+                // months; other assets, US shares included, after 24 months, taxed at 12.5%; short-term at the slab.
+                PlainLine(icon: "plus", text: market == "us"
+                    ? "US shares held more than two years count as long-term, taxed at 12.5%; sold sooner, the gain is taxed at your slab."
+                    : "Shares sold after more than a year count as a long-term gain, which is taxed less than a sale within a year.")
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
         }
         .fixedSize(horizontal: false, vertical: true)
