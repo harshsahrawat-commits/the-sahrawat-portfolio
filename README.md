@@ -48,8 +48,24 @@ brew install postgresql@18
 scripts/build-app.sh
 ```
 
-This builds `The Sahrawat Portfolio.app` and copies it into `~/Applications`. The app is signed for this Mac only, so after
-each update macOS asks once to allow access to the keychain items; choose "Always Allow".
+This builds `The Sahrawat Portfolio.app` and copies it into `~/Applications`, signed with the best certificate on this
+Mac: an "Apple Development" one if there is one (free: add an Apple ID in Xcode → Settings → Accounts), otherwise the
+self-made "TSP Signing", otherwise for this Mac only. If a certificate is there but signing fails, nothing is installed
+and the script shows codesign's error.
+
+Keychain boxes after an update: macOS asks once for each keychain item the new build opens (the Claude key, each
+mailbox, the PDF passwords, the backup passphrase, Google sign-in); choose "Always Allow" each time. With "TSP Signing" or no certificate, it asks again
+after every update that changes the code: macOS ties "Always Allow" to that exact build unless the certificate is
+Apple-issued (tested 2026-11-12). With the "Apple Development" certificate (made 2026-11-12), the first build signed
+with it asks once per item; later updates are expected not to ask again, which the second such update will confirm.
+An Apple Development certificate counts only once macOS trusts it: Apple's "Worldwide Developer Relations - G3"
+certificate must be in the keychain (from apple.com/certificateauthority). Before building, the script refuses (and installs
+nothing) when the new app would lose what the installed one has: its team, or any certificate at all, since either
+would bring back a box for every item. `TSP_ALLOW_NEW_SIGNATURE=1` overrides that.
+
+Whoever runs this script tells Harsh first and waits until he has quit the app and is at the screen: only Harsh answers
+these boxes. A Claude session never clicks them. "TSP Signing" lasts one year (Certificate Assistant's default); once it
+has expired the script skips it and says so. The Apple Development certificate also lasts one year; Xcode renews it.
 
 ## For development
 
