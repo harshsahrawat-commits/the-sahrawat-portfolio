@@ -176,7 +176,7 @@ struct DepositsView: View {
         let weight = rated.map(\.principal).reduce(0, +)
         let averageRate = weight > 0 ? rated.map { $0.principal * ($0.rate ?? 0) }.reduce(0, +) / weight : nil
         VStack(alignment: .leading, spacing: 20) {
-            PageHeader(title: "Fixed deposits") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["payout": "cumulative"])) } }
+            PageHeader(title: "Fixed deposits") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["payout": "cumulative", "closed": "false"])) } }
             if fds.isEmpty {
                 EmptyState(icon: "fd", title: "No fixed deposits yet", detail: "Add one by hand or upload the FD receipt.").tile()
             } else {

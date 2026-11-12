@@ -92,6 +92,8 @@ struct RecordEditor: View {
         var out = spec.fixed
         for f in spec.fields {
             let raw = (values[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // A switch never touched is off, never empty: yes/no columns don't accept "not known".
+            if case .toggle = f.kind { out[f.key] = .bool(raw == "true"); continue }
             if raw.isEmpty {
                 if f.required { throw EditorError.missing(f.label) }
                 out[f.key] = .null
