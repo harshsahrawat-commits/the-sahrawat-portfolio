@@ -166,11 +166,13 @@ struct DepositsView: View {
                               "yearly": "Interest yearly"]
 
     var body: some View {
-        let putIn = fds.map(\.principal).reduce(0, +)
         let today = Dates.today()
+        // A matured deposit has been paid out (or renewed as a new one), so it leaves the totals; its card stays.
+        let live = fds.filter { ($0.maturityDate ?? "9999") >= today }
+        let putIn = live.map(\.principal).reduce(0, +)
         let coming = fds.filter { ($0.maturityDate ?? "") >= today }.sorted { ($0.maturityDate ?? "") < ($1.maturityDate ?? "") }
         let next = coming.first
-        let rated = fds.filter { $0.rate != nil && $0.principal > 0 }
+        let rated = live.filter { $0.rate != nil && $0.principal > 0 }
         let weight = rated.map(\.principal).reduce(0, +)
         let averageRate = weight > 0 ? rated.map { $0.principal * ($0.rate ?? 0) }.reduce(0, +) / weight : nil
         VStack(alignment: .leading, spacing: 20) {
@@ -181,7 +183,7 @@ struct DepositsView: View {
                 // 1. Headline numbers.
                 HStack(alignment: .top, spacing: 20) {
                     Stat(label: "Put in", value: Money.full(putIn), big: true).frame(maxWidth: .infinity, alignment: .leading).tile()
-                    Stat(label: "Worth today", value: Money.full(fds.map { $0.valueToday() }.reduce(0, +)), big: true)
+                    Stat(label: "Worth today", value: Money.full(live.map { $0.valueToday() }.reduce(0, +)), big: true)
                         .frame(maxWidth: .infinity, alignment: .leading).tile(.lime)
                     VStack(alignment: .leading, spacing: 8) {
                         Stat(label: "Next to mature", value: next?.maturityDate.map { Dates.short($0) } ?? "None due", big: true)
@@ -198,7 +200,7 @@ struct DepositsView: View {
                                     Text(f.bank).font(.bodyStrong).lineLimit(1)
                                     OwnerLabel(personId: f.personId)
                                     Spacer()
-                                    Text(Money.short(f.maturityAmount ?? f.principal)).font(.tsp(14, 800))
+                                    Text(f.maturityAmount.map { Money.short($0) } ?? "At maturity: not known").font(.tsp(14, 800))
                                 }
                                 TimeTrack(start: f.startDate, end: f.maturityDate)
                                 HStack {
@@ -213,12 +215,12 @@ struct DepositsView: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
                     VStack(alignment: .leading, spacing: 14) {
                         TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
-                        PlainLine(icon: "plus", text: "\(Money.full(putIn)) is in \(fds.count) fixed deposit\(fds.count == 1 ? "" : "s")"
+                        PlainLine(icon: "plus", text: "\(Money.full(putIn)) is in \(live.count) fixed deposit\(live.count == 1 ? "" : "s")"
                             + (averageRate.map { ", earning about \(Money.percent($0, digits: 2)) a year on average." } ?? "."))
                         if let next, let d = next.maturityDate {
                             PlainLine(icon: "clock", text: "\(Money.full(next.principal)) at \(next.bank) matures on \(Dates.short(d)), \(untilText(d)). Decide whether to renew it or move the money.")
                         }
-                        PlainLine(icon: "refresh", text: "A cumulative deposit adds its interest to the deposit and pays it all at the end; the others pay it out monthly or quarterly.")
+                        PlainLine(icon: "refresh", text: "A cumulative deposit adds its interest to the deposit and pays it all at the end; the others pay it out monthly, quarterly or yearly.")
                         PlainLine(icon: "shield", text: "The interest counts as income and is taxed at your slab, under either tax regime.")
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
                 }
@@ -241,7 +243,7 @@ struct DepositsView: View {
                             }
                             TimeTrack(start: f.startDate, end: f.maturityDate)
                             HStack {
-                                Text("At maturity \(Money.full(f.maturityAmount ?? f.principal))").font(.small)
+                                Text(f.maturityAmount.map { "At maturity \(Money.full($0))" } ?? "At maturity: not known").font(.small)
                                 Spacer()
                                 if let m = f.maturityDate, let left = Dates.daysBetween(today, m) {
                                     Text(left <= 0 ? "Matured" : "\(left) days left").font(.tsp(12, 800))
@@ -254,7 +256,7 @@ struct DepositsView: View {
                 }
                 // 5. Each person.
                 EachPersonTile(empty: "No fixed deposit") { pid in
-                    let mine = fds.filter { $0.personId == pid }
+                    let mine = live.filter { $0.personId == pid }
                     return mine.isEmpty ? nil : Money.full(mine.map { $0.valueToday() }.reduce(0, +))
                 }
             }
@@ -581,11 +583,13 @@ struct InsuranceView: View {
     static func isLife(_ p: InsurancePolicy) -> Bool { ["life", "term"].contains(p.kind) }
 
     var body: some View {
-        let cover = policies.compactMap(\.sumAssured).reduce(0, +)
-        let lifeCover = policies.filter(Self.isLife).compactMap(\.sumAssured).reduce(0, +)
-        let healthCover = policies.filter { $0.kind == "health" }.compactMap(\.sumAssured).reduce(0, +)
         let today = Dates.today()
-        let next = policies.filter { ($0.nextDue ?? "") >= today }.sorted { ($0.nextDue ?? "") < ($1.nextDue ?? "") }.first
+        // A policy that has ended no longer covers anyone or costs anything, so it leaves the totals; its card stays.
+        let active = policies.filter { ($0.endDate ?? "9999") >= today }
+        let cover = active.compactMap(\.sumAssured).reduce(0, +)
+        let lifeCover = active.filter(Self.isLife).compactMap(\.sumAssured).reduce(0, +)
+        let healthCover = active.filter { $0.kind == "health" }.compactMap(\.sumAssured).reduce(0, +)
+        let next = active.filter { ($0.nextDue ?? "") >= today }.sorted { ($0.nextDue ?? "") < ($1.nextDue ?? "") }.first
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "Insurance") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["kind": "health", "frequency": "yearly"])) } }
             if policies.isEmpty {
@@ -594,7 +598,7 @@ struct InsuranceView: View {
                 // 1. Headline numbers.
                 HStack(alignment: .top, spacing: 20) {
                     Stat(label: "Total cover", value: Money.short(cover), big: true).frame(maxWidth: .infinity, alignment: .leading).tile(.lime)
-                    Stat(label: "Premiums a year", value: Money.full(policies.map(yearlyPremium).reduce(0, +)), big: true)
+                    Stat(label: "Premiums a year", value: Money.full(active.map(yearlyPremium).reduce(0, +)), big: true)
                         .frame(maxWidth: .infinity, alignment: .leading).tile()
                     VStack(alignment: .leading, spacing: 8) {
                         Stat(label: "Next premium", value: next?.nextDue.map { Dates.short($0) } ?? "None due", big: true)
@@ -605,7 +609,7 @@ struct InsuranceView: View {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 16) {
                         TileHeader(icon: "shield", title: "What each policy covers")
-                        AmountBars(items: policies.compactMap { p in
+                        AmountBars(items: active.compactMap { p in
                             p.sumAssured.map { AmountBars.Item(id: p.id, label: p.insurer + " · " + p.kind.capitalized, personId: p.personId,
                                                                 amount: $0, fill: Self.isLife(p) ? .navy : (p.kind == "health" ? .lime : .paper)) }
                         })
@@ -645,7 +649,7 @@ struct InsuranceView: View {
                             ChipRows {
                                 if let premium = p.premium { Chip(text: Money.full(premium) + " " + freq(p.frequency), size: 11) }
                                 due(p.nextDue)
-                                if let end = p.endDate { Chip(text: "Ends \(Dates.short(end))", size: 11) }
+                                if let end = p.endDate { Chip(text: end < today ? "Ended \(Dates.short(end))" : "Ends \(Dates.short(end))", size: 11) }
                             }
                         }
                         .card(padding: 16)
@@ -654,8 +658,9 @@ struct InsuranceView: View {
                 }
                 // 5. Each person.
                 EachPersonTile(empty: "No policy") { pid in
-                    let mine = policies.filter { $0.personId == pid }
-                    return mine.isEmpty ? nil : Money.short(mine.compactMap(\.sumAssured).reduce(0, +)) + " cover"
+                    let mine = active.filter { $0.personId == pid }
+                    let known = mine.compactMap(\.sumAssured)
+                    return mine.isEmpty ? nil : (known.isEmpty ? "Cover not known" : Money.short(known.reduce(0, +)) + " cover")
                 }
             }
         }
@@ -672,7 +677,8 @@ struct InsuranceView: View {
     }
     @ViewBuilder func due(_ d: String?) -> some View {
         if let d, let days = Dates.daysBetween(Dates.today(), d) {
-            Chip(text: days < 0 ? "Overdue" : (days <= 30 ? "Due in \(days) days" : "Due \(Dates.short(d))"), fill: days <= 30 ? .coral : .paper, size: 11)
+            Chip(text: days < 0 ? "Overdue" : days == 0 ? "Due today" : days == 1 ? "Due tomorrow" : (days <= 30 ? "Due in \(days) days" : "Due \(Dates.short(d))"),
+                 fill: days <= 30 ? .coral : .paper, size: 11)
         }
     }
 }
@@ -714,7 +720,7 @@ struct LoansView: View {
                                     OwnerLabel(personId: l.personId)
                                     Spacer()
                                     if let p = l.principal, p > 0, !(l.outstanding == 0 && unread.contains(l.id)) {
-                                        Text("\(Int(((p - l.outstanding) / p * 100).rounded()))% repaid").font(.tsp(14, 800))
+                                        Text(l.outstanding > p ? "More owed than borrowed" : "\(Int(((p - l.outstanding) / p * 100).rounded()))% repaid").font(.tsp(14, 800))
                                     }
                                 }
                                 if let p = l.principal, p > 0, !(l.outstanding == 0 && unread.contains(l.id)) {
@@ -768,7 +774,7 @@ struct LoansView: View {
                         }
                         if !notRead, let p = l.principal, p > 0 {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Repaid \(Int(((p - l.outstanding) / p * 100).rounded()))% of \(Money.short(p))").font(.small)
+                                Text(l.outstanding > p ? "More owed than the \(Money.short(p)) borrowed" : "Repaid \(Int(((p - l.outstanding) / p * 100).rounded()))% of \(Money.short(p))").font(.small)
                                 BlockMeter(fraction: max(0, min(1, (p - l.outstanding) / p)), fill: .navy)
                             }
                         }
