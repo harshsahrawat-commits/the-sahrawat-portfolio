@@ -46,7 +46,7 @@ final class SampleHouseholdTests: XCTestCase {
         let me = try await person("Me"), mum = try await person("Mother"), sis = try await person("Sister")
         let banks = try await store.bankAccounts(person: nil)
         XCTAssertEqual(banks.count, 3, banks.map(\.institution).description)
-        let expected: [(String, Double, Int)] = [("Kotak", book.kotakLedger.closing, me), ("State Bank", book.sbiLedger.closing, mum),
+        let expected: [(String, Double, Int)] = [("Kotak", book.kotakLedger.closing, me), ("SBI", book.sbiLedger.closing, mum),
                                                   ("HDFC", book.hdfcLedger.closing, sis)]
         for (name, closing, owner) in expected {
             let b = banks.first { $0.institution.contains(name) }
