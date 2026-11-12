@@ -220,12 +220,12 @@ struct PPFView: View {
 
     var body: some View {
         let total = accounts.map(\.balance).reduce(0, +)
-        let putIn = accounts.compactMap(\.depositedThisYear).reduce(0, +)
+        let putIn = accounts.compactMap(Self.thisYear).reduce(0, +)
         // The yearly limit is per person, across all their PPF accounts. A person with an account whose deposit this
         // year isn't known is left out of "room left", rather than counted as having put in nothing.
         let owners = Dictionary(grouping: accounts) { $0.personId ?? -1 }
-        let known = owners.values.filter { $0.allSatisfy { $0.depositedThisYear != nil } }
-        let room = known.map { max(Self.yearlyLimit - $0.compactMap(\.depositedThisYear).reduce(0, +), 0) }.reduce(0, +)
+        let known = owners.values.filter { $0.allSatisfy { Self.thisYear($0) != nil } }
+        let room = known.map { max(Self.yearlyLimit - $0.compactMap(Self.thisYear).reduce(0, +), 0) }.reduce(0, +)
         let someUnknown = known.count < owners.count
         let soonest = accounts.compactMap(\.maturityDate).min()
         VStack(alignment: .leading, spacing: 20) {
@@ -265,7 +265,7 @@ struct PPFView: View {
                                 ? "\(Money.full(room)) more can go in before \(Dates.short(Dates.financialYear().end))."
                                 : "This year's limit has all gone in.")
                             + " Each person can put in up to \(Money.full(Self.yearlyLimit)) a year, across all their PPF accounts."
-                            + (someUnknown && !known.isEmpty ? " Accounts whose deposit this year isn't known are left out." : ""))
+                            + (someUnknown && !known.isEmpty ? " People with an account whose deposit this year isn't known are left out." : ""))
                         if let soonest {
                             let due = Self.until(soonest) == "already due"
                             PlainLine(icon: "clock", text: due
@@ -291,7 +291,7 @@ struct PPFView: View {
                             }
                             Text(Money.full(a.balance)).font(.cardNumber)
                             HStack { AsOf(date: a.asOf); Spacer(); if let m = a.maturityDate { Chip(text: "Matures \(Dates.short(m))", size: 11) } }
-                            if let d = a.depositedThisYear {
+                            if let d = Self.thisYear(a) {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("Put in this year: \(Money.full(d)) of \(Money.full(Self.yearlyLimit))").font(.small)
                                     BlockMeter(fraction: min(d / Self.yearlyLimit, 1), fill: .navy)
@@ -327,6 +327,13 @@ struct PPFView: View {
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.ppf, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { accounts = (try? await app.store.ppfAccounts(person: app.person)) ?? [] }
+    }
+
+    /// What an account's last statement says was put in this financial year, but only when that statement is from this
+    /// financial year: after 1 April, a passbook last read in March shows last year's deposits.
+    static func thisYear(_ a: PPFAccount) -> Double? {
+        guard let d = a.depositedThisYear, let asOf = a.asOf, asOf >= Dates.financialYear().start else { return nil }
+        return d
     }
 
     /// "in 4 years 4 months", "in 3 months", "next month", "this month", "already due". Calendar months, so a date early
