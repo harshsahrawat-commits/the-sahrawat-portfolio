@@ -7,8 +7,8 @@ public enum ReadOutcome: Sendable, Equatable {
     case failed(String)
 }
 
-/// The whole path for one file: keep a copy on the Mac, open it (with a keychain password if locked),
-/// clean out personal details, have Claude read it, check it, and save it in one undoable batch.
+/// The whole path for one file: keep a copy on the Mac, open it (with a keychain password if locked), have Claude read
+/// its text (as it is; see Redactor.hideBeforeReading), check the answer, and save it in one undoable batch.
 public final class DocumentReader: @unchecked Sendable {
     let db: DB
     let paths: AppPaths
@@ -104,15 +104,14 @@ public final class DocumentReader: @unchecked Sendable {
             return .failed("No readable text found.")
         }
 
-        // 2. Identifiers out (PAN, account and card numbers, phones, emails, addresses) before anything leaves the Mac.
+        // 2. The text goes to Claude as it is (Harsh, 2026-11-12, option A); Redactor.hideBeforeReading would clean it first.
         // The family's names are needed first, so the app can tell whose statement this is.
         let people = (try? await db.rows(Person.self, "select * from people")) ?? []
         guard !people.isEmpty else {
             await setStatus(id, "failed", note: "Add the family's names first, then try again")
             return .failed("Add the family's names first, so the app can tell whose statement this is.")
         }
-        let redactor = Redactor(family: people.map { .init(personId: $0.id, name: $0.name) })
-        let redaction = redactor.redact(text)
+        let redaction = Redactor.prepare(text, family: people.map { .init(personId: $0.id, name: $0.name) })
         let guess = Classifier.guess(text: text, fileName: doc.fileName)
 
         // 3. Claude reads the text (in parts if it is long): a quicker model first, and the stronger one only when the
@@ -302,7 +301,9 @@ public final class DocumentReader: @unchecked Sendable {
                 } else if k == "accounts" {
                     var accounts = out[k]?.array ?? []
                     for a in v.array ?? [] {
-                        if let i = accounts.firstIndex(where: { $0["ref"] == a["ref"] }), var existing = accounts[i].object {
+                        // A ref with no letters or digits ("", "-") can't tell two accounts apart, so it matches nothing.
+                        let key = Importer.norm(a["ref"]?.string)
+                        if !key.isEmpty, let i = accounts.firstIndex(where: { Importer.norm($0["ref"]?.string) == key }), var existing = accounts[i].object {
                             if let c = a["closing_balance"], !c.isNull { existing["closing_balance"] = c }
                             if existing["opening_balance"]?.isNull ?? true, let o = a["opening_balance"] { existing["opening_balance"] = o }
                             accounts[i] = .object(existing)

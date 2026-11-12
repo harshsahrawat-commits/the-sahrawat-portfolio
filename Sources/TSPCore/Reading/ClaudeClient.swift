@@ -1,6 +1,6 @@
 import Foundation
 
-/// Something that turns cleaned statement text into structured JSON. The real one is Claude;
+/// Something that turns statement text into structured JSON. The real one is Claude;
 /// tests use a made-up stand-in.
 public protocol ReadingModel: Sendable {
     func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue

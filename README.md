@@ -11,12 +11,11 @@ Only code lives here. No statements, figures, account numbers, passwords or keys
   through a socket file in that folder (no network port). FileVault protects it on disk.
 - **Every change is logged and can be undone** (History). Database triggers record each change, so nothing skips the log.
 - **Reading files.** Drop in a PDF, CSV or Excel statement. macOS's own PDF engine opens it (locked PDFs too, with a password
-  from the keychain) and pulls out the text. PAN, account/folio/card numbers, Aadhaar, phone numbers, UPI ids, emails
-  and postal addresses are swapped for placeholders before Claude reads it; names, shop names and
-  fund names go as they are (Harsh's decision, 2026-11-11). Which model reads what lives in one place,
-  `Reading/ModelMix.swift` (Harsh's choice, 2026-11-12): statements by Sonnet 5.5 first, read again by Fable 5.2 only
-  when the numbers below don't add up (or Sonnet fails outright), with Sonnet's doubts shown in Needs you; emails by
-  Haiku 5.5 first, then Sonnet 5.5 on a doubt (`ReReadRule`). The answer is checked on the Mac
+  from the keychain) and pulls out the text, which goes to Claude as it is (Harsh's decision, 2026-11-12: only passwords
+  stay private; the cleaning code is kept, switched off with `Redactor.hideBeforeReading`). Which model reads what lives in
+  one place, `Reading/ModelMix.swift` (Harsh's choice, 2026-11-12): statements by Sonnet 5.5 first, read again by Fable 5.2
+  only when the numbers below don't add up (or Sonnet's answer can't be used), with Sonnet's doubts shown in Needs you;
+  emails by Haiku 5.5 first, then Sonnet 5.5 on a doubt (`ReReadRule`). The answer is checked on the Mac
   (opening + money in − money out = closing; units × price = value; CAS totals), duplicates are skipped, and anything that
   doesn't add up is marked "not sure".
 - **Email.** Gmail through Google's read-only permission (desktop sign-in in the browser); Yahoo through an app password,

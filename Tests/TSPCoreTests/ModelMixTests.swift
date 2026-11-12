@@ -124,14 +124,16 @@ final class ModelMixTests: XCTestCase {
         XCTAssertEqual(ReadingCheck.problems(cas).count, 1, "holdings don't add up to the printed total")
     }
 
-    /// The model test's files are the sample's, cleaned the way the app cleans them.
-    func testTheQuickSetIsCleanedLikeRealFiles() throws {
+    /// The model test's files are the sample's, prepared the way the app prepares real files: as printed (option A),
+    /// with no password in them.
+    func testTheQuickSetIsPreparedLikeRealFiles() throws {
         let cases = try ModelCheck.cases(quick: true)
         XCTAssertEqual(cases.filter { !$0.email }.count, 6)
         XCTAssertEqual(cases.filter(\.email).count, 4)
         let sent = cases.map(\.text).joined(separator: "\n")
-        for secret in ["ABCPS1234K", "AQWPS5678L", "4512309876", "50100234567891", "kabir.sample@example.com", "122003", "98110 23456"] {
-            XCTAssertFalse(sent.contains(secret), "\(secret) would be sent")
+        XCTAssertTrue(sent.contains("ABCPS1234K"), "printed numbers go as printed")
+        for password in SampleHousehold.savedPasswords.map(\.secret) + [SampleHousehold.lockedFilePassword] {
+            XCTAssertFalse(sent.contains(password), "a saved password is never sent")
         }
         for c in cases { XCTAssertNotNil(SampleReader.marker(in: c.text), c.name) }
         XCTAssertTrue(cases.contains { $0.text.contains("Maturity value") }, "the scan was read by text recognition")

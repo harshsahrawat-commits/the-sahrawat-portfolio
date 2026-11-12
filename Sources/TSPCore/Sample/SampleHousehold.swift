@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Sample data lives in its own folder with its own database ("TSP Sample" next to "TSP"), so it never mixes with
 /// real data, and removing it is one step: the folder is deleted. Its files go through the same reading steps as real
-/// ones (opening locked PDFs, reading scans, cleaning out personal details, checking totals, skipping duplicates),
+/// ones (opening locked PDFs, reading scans, checking totals, skipping duplicates),
 /// except that the answers come from a script instead of Claude, so trying it costs nothing.
 public enum SampleHousehold {
     public struct Member: Sendable { public let name: String; public let label: String }
@@ -158,7 +158,7 @@ final class SampleReader: ReadingModel, @unchecked Sendable {
     let answersFile: URL
     private var answers: [String: JSONValue]?
     private let lock = NSLock()
-    /// Every text it was sent, so tests can check that no personal detail reached it.
+    /// Every text it was sent, so tests can check what reached it (the text as printed, never a password).
     private(set) var seen: [String] = []
 
     init(answersFile: URL) { self.answersFile = answersFile }

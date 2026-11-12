@@ -34,10 +34,10 @@ public struct Redaction: Sendable {
     }
 }
 
-/// Hides what a fraudster could use before anything is sent to Claude: PAN, account, folio and card numbers,
+/// Can hide what a fraudster could use before text is sent to Claude: PAN, account, folio and card numbers,
 /// Aadhaar, phone numbers (and UPI ids built on them), email addresses and postal addresses.
-/// Names, shop names and fund names go as they are (Harsh's decision, 2026-11-11, option b).
-/// Cleaning only swaps text for placeholders; it never removes a line, and amounts and dates are never touched.
+/// Switched off since 2026-11-12: statements and emails go to Claude as they are (see `hideBeforeReading`).
+/// When on, cleaning only swaps text for placeholders; it never removes a line, and amounts and dates are never touched.
 public final class Redactor {
     public struct FamilyMember: Sendable {
         public var personId: Int
@@ -286,5 +286,18 @@ public final class Redactor {
             out += above + [p] + below
         }
         return out
+    }
+}
+
+public extension Redactor {
+    /// Harsh, 2026-11-12: "lets go with option A" (statements and emails go to Claude exactly as they are; only passwords
+    /// stay private), after "if no credential or password is being sent or shared to Claude, no one can actually do anything
+    /// with that information." The cleaning stays here, switched off; set this to true to bring it back. The reading prompt
+    /// follows this switch on its own.
+    static let hideBeforeReading = false
+
+    /// The text sent to Claude: as it is, or with identifiers swapped for placeholders when hiding is on.
+    static func prepare(_ text: String, family: [FamilyMember]) -> Redaction {
+        hideBeforeReading ? Redactor(family: family).redact(text) : Redaction(text: text, map: [:])
     }
 }

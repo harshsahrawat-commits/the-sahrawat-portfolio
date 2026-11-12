@@ -173,7 +173,7 @@ struct SettingsView: View {
                 Text("security add-generic-password -a \"$USER\" -s \"finance-platform-claude-key\" -w")
                     .font(.system(size: 12, design: .monospaced)).textSelection(.enabled).padding(8).outlined(8)
             }
-            Text("PAN, account, folio and card numbers, phone numbers, emails and addresses are removed on this Mac first. Statements are read by \(ModelMix.statementFirst.name), and again by \(ModelMix.statementRecheck.name) when the numbers don't add up. Emails are read by \(ModelMix.emailFirst.name), then \(ModelMix.emailRecheck.name) when unsure.")
+            Text("Files go to Claude as they are, to be read. Your saved passwords are never sent to Claude. Statements are read by \(ModelMix.statementFirst.name), and again by \(ModelMix.statementRecheck.name) when the numbers don't add up. Emails are read by \(ModelMix.emailFirst.name), then \(ModelMix.emailRecheck.name) when unsure.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
             ModelTestCard()
         }
@@ -322,7 +322,7 @@ struct HistoryView: View {
     }
 }
 
-/// Names of the family. They stay on this Mac and are removed from anything sent to Claude.
+/// Names of the family, used to tell whose statement is whose. Statements go to Claude as they are, names included.
 struct PeopleSheet: View {
     @EnvironmentObject var app: AppState
     @Environment(\.dismiss) private var dismiss

@@ -2,7 +2,7 @@ import Foundation
 
 /// A repeatable test of the model mix on the made-up household's files, whose right answers are known.
 ///
-/// Each file is opened and cleaned exactly as the app does for real files, then read by each model. Every answer is
+/// Each file is opened and prepared exactly as the app does for real files, then read by each model. Every answer is
 /// scored field by field against the right answer (transactions, amounts, dates, balances, units, deposit and policy
 /// details), checked with the app's own checks (which decide a re-read), and costed from the tokens used.
 /// The mix's result is worked out from the single-model reads, so it costs no extra calls.
@@ -10,7 +10,7 @@ public enum ModelCheck {
     public struct Case: Sendable {
         public var name: String
         public var email: Bool
-        public var text: String        // cleaned text, as sent to Claude
+        public var text: String        // the text as sent to Claude (as printed)
         public var guess: Classifier.Guess
         public var expected: JSONValue
     }
@@ -49,7 +49,7 @@ public enum ModelCheck {
 
     // MARK: Cases
 
-    /// The made-up files and emails, opened and cleaned the way the app does it.
+    /// The made-up files and emails, opened and prepared the way the app does it.
     public static func cases(quick: Bool = true, today: Date = Date()) throws -> [Case] {
         let book = try SampleBook(today: today)
         let family = SampleHousehold.members.enumerated().map { Redactor.FamilyMember(personId: $0.offset + 1, name: $0.element.name) }
@@ -63,7 +63,7 @@ public enum ModelCheck {
             let url = dir.appendingPathComponent(name)
             try data.write(to: url)
             let text = try TextExtractor.extract(url, passwords: passwords).text
-            return Case(name: name, email: false, text: Redactor(family: family).redact(text).text,
+            return Case(name: name, email: false, text: Redactor.prepare(text, family: family).text,
                         guess: Classifier.guess(text: text, fileName: name), expected: expected)
         }
 
@@ -86,7 +86,7 @@ public enum ModelCheck {
             guard mail.attachments.isEmpty, let n = SampleReader.marker(in: mail.text), let expected = book.answers[n] else { continue }
             let content = "From: \(mail.from)\nSubject: \(mail.subject)\nDate: \(mail.date.map { Dates.iso($0) } ?? "")\n\n\(mail.text)"
             let name = "Email \(String(format: "%02d", n)): \(mail.subject)"
-            out.append(Case(name: name, email: true, text: Redactor(family: family).redact(content).text,
+            out.append(Case(name: name, email: true, text: Redactor.prepare(content, family: family).text,
                             guess: Classifier.guess(text: content, fileName: "email.txt"), expected: expected))
         }
         return out
@@ -371,7 +371,7 @@ public enum ModelCheck {
             guard s.files > 0 else { return "" }
             return "| \(s.name) | \(pct(s.accuracy)) | \(s.perfect) of \(s.files)\(s.failed > 0 ? " (\(s.failed) failed)" : "") | \(dollars(s.cost / Double(s.files))) | \(Int((s.seconds / Double(s.files)).rounded())) s |\n"
         }
-        var out = "# Model test on the made-up household\n\n\(Dates.dayLabel(date)) \(Dates.iso(date).prefix(4)). Made-up files only, cleaned the same way as real ones.\n\n"
+        var out = "# Model test on the made-up household\n\n\(Dates.dayLabel(date)) \(Dates.iso(date).prefix(4)). Made-up files only, sent the same way as real ones (as printed).\n\n"
         for email in [false, true] {
             let mine = runs.filter { $0.email == email }
             guard !mine.isEmpty else { continue }
