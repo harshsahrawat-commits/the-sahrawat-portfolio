@@ -67,7 +67,8 @@ final class AppState: ObservableObject {
     @Published var refresh = 0
     @Published var busy: String?
     @Published var toast: String?
-    @Published var sheet: Sheet?
+    /// While the app is locked, no window can be asked for (a menu shortcut, or one queued just before locking).
+    @Published var sheet: Sheet? { didSet { if locked && sheet != nil { sheet = nil } } }
     @Published var openProperty: Int?
     @Published var openMailbox: Int?
 
@@ -205,7 +206,7 @@ final class AppState: ObservableObject {
     }
 
     /// Locking closes any open window first (Settings, History, People, a password box), so nothing stays on top of
-    /// the lock screen.
+    /// the lock screen, and none can be opened until it is unlocked.
     func lock() { sheet = nil; locked = true }
 
     private func observeLocking() {
@@ -261,7 +262,8 @@ final class AppState: ObservableObject {
     }
 
     func runDaily(force: Bool) async {
-        guard phase == .ready, busy == nil else { return }
+        // The scheduled check runs while locked (it shows nothing); a check asked for by hand waits for the unlock.
+        guard phase == .ready, busy == nil, !(force && locked) else { return }
         busy = force ? "Checking prices and mail" : nil
         let result = await engine.runDaily(force: force)
         busy = nil
