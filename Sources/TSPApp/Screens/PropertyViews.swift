@@ -14,8 +14,8 @@ struct PropertiesView: View {
             HStack(spacing: 20) {
                 Stat(label: "Worth now", value: Money.full(shown.map { ($0.value ?? $0.cost ?? 0) * $0.share(for: app.person) }.reduce(0, +)), big: true, onDark: true).tile(.navy)
                     .foregroundStyle(Color.paper)
-                Stat(label: "Rent a month", value: Money.full(shown.compactMap(\.rentMonthly).reduce(0, +)), big: true).tile(.lime)
-                Stat(label: "Property tax a year", value: Money.full(shown.compactMap(\.propertyTaxYearly).reduce(0, +)), big: true).tile()
+                Stat(label: "Rent a month", value: Money.full(shown.compactMap { p in p.rentMonthly.map { $0 * p.share(for: app.person) } }.reduce(0, +)), big: true).tile(.lime)
+                Stat(label: "Property tax a year", value: Money.full(shown.compactMap { p in p.propertyTaxYearly.map { $0 * p.share(for: app.person) } }.reduce(0, +)), big: true).tile()
             }
             if shown.isEmpty {
                 EmptyState(icon: "prop", title: "No properties yet",
@@ -23,12 +23,50 @@ struct PropertiesView: View {
                            actionTitle: "Add a property") { editing = EditTarget(recordId: nil, values: ["kind": "flat", "area_unit": "sqft"]) }
                     .tile()
             }
+            if !shown.isEmpty { pictureAndWords(shown) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 20)], spacing: 20) {
                 ForEach(shown) { p in card(p) }
+            }
+            if !shown.isEmpty {
+                EachPersonTile(empty: "No property") { pid in
+                    let worth = properties.map { ($0.value ?? $0.cost ?? 0) * $0.share(for: pid) }.reduce(0, +)
+                    return worth > 0 ? Money.full(worth) : nil
+                }
             }
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.property, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { properties = (try? await app.store.properties()) ?? [] }
+    }
+
+    /// What each is worth, and what it means (the PPF page's layout). Worth is each person's share on their own view.
+    func pictureAndWords(_ shown: [Property]) -> some View {
+        // On one person's view, worth, rent and tax are all that person's share.
+        let worth = shown.compactMap { p in (p.value ?? p.cost).map { (p, $0 * p.share(for: app.person)) } }
+        let unknown = shown.count - worth.count
+        let total = worth.map(\.1).reduce(0, +)
+        let paid = shown.compactMap { p in p.cost.map { $0 * p.share(for: app.person) } }.reduce(0, +)
+        let rent = shown.compactMap { p in p.rentMonthly.map { $0 * p.share(for: app.person) } }.reduce(0, +)
+        let tax = shown.compactMap { p in p.propertyTaxYearly.map { $0 * p.share(for: app.person) } }.reduce(0, +)
+        return HStack(alignment: .top, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
+                TileHeader(icon: "prop", title: "What each is worth")
+                AmountBars(items: worth.map { p, v in
+                    AmountBars.Item(id: p.id, label: p.name, personId: nil, amount: v, fill: (p.rentMonthly ?? 0) > 0 ? .lime : .navy)
+                })
+                HStack(spacing: 14) { Legend(fill: .lime, text: "Rented out"); Legend(fill: .navy, text: "Not rented") }
+                Spacer(minLength: 0)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+            VStack(alignment: .leading, spacing: 14) {
+                TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
+                PlainLine(icon: "prop", text: "\(Money.full(total)) in \(worth.count) propert\(worth.count == 1 ? "y" : "ies")"
+                    + (paid > 0 ? ", bought for \(Money.full(paid))." : ".")
+                    + (unknown > 0 ? " \(unknown) more \(unknown == 1 ? "has" : "have") no value entered yet." : ""))
+                if rent > 0 { PlainLine(icon: "plus", text: "\(Money.full(rent)) a month comes in as rent, \(Money.full(rent * 12)) a year.") }
+                if tax > 0 { PlainLine(icon: "clock", text: "Property tax is \(Money.full(tax)) a year.") }
+                PlainLine(icon: "chartUp", text: "What each is worth is your own estimate. Update it when you hear what nearby homes sell for.")
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     func card(_ p: Property) -> some View {
@@ -44,7 +82,7 @@ struct PropertiesView: View {
                 }
                 Spacer()
             }
-            Text(Money.full(p.value ?? p.cost ?? 0)).font(.cardNumber)
+            Text((p.value ?? p.cost).map { Money.full($0) } ?? "Value not known").font(.cardNumber)
             HStack(spacing: 8) {
                 if let v = p.value, let c = p.cost, c > 0 { ChangeChip(amount: v - c) }
                 if let r = p.rentMonthly, r > 0 { Chip(text: "Rent \(Money.short(r))", fill: .lime, size: 11) }
@@ -90,7 +128,7 @@ struct PropertyDetailView: View {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack { IconBox(name: "prop", fill: .lime); Text("Worth now").font(.tileTitle); Spacer(); AsOf(date: p.valueDate, onDark: true) }
-                        Text(Money.full(p.value ?? p.cost ?? 0)).font(.hero).kerning(-1.2).lineLimit(1).minimumScaleFactor(0.5)
+                        Text((p.value ?? p.cost).map { Money.full($0) } ?? "Value not known").font(.hero).kerning(-1.2).lineLimit(1).minimumScaleFactor(0.5)
                         HStack(spacing: 8) {
                             if let c = p.cost { Chip(text: "Paid \(Money.short(c))", fill: .navy, textColor: .paper, border: .paper) }
                             if let v = p.value, let c = p.cost, c > 0 { ChangeChip(amount: v - c) }

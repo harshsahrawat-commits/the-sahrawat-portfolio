@@ -507,6 +507,35 @@ struct MetalsView: View {
                 Stat(label: "Physical", value: Money.full(physical), big: true).tile()
                 Stat(label: "Through funds", value: Money.full(viaFunds), big: true).tile()
             }
+            if !items.isEmpty || !funds.isEmpty {
+                // The picture and what it means (the PPF page's layout).
+                let goldGrams = items.filter { $0.metal == "gold" }.compactMap(\.grams).reduce(0, +)
+                let silverGrams = items.filter { $0.metal == "silver" }.compactMap(\.grams).reduce(0, +)
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TileHeader(icon: "gold", title: "What each piece is worth", iconFill: .lime)
+                        AmountBars(items: items.compactMap { m in (m.value ?? m.cost).map {
+                            AmountBars.Item(id: m.id, label: m.description ?? m.form.capitalized, personId: m.personId, amount: $0,
+                                            fill: m.metal == "gold" ? .lime : .paper) } }
+                            + funds.compactMap { h in h.value.map { AmountBars.Item(id: -h.id, label: h.name, personId: h.personId, amount: $0, fill: .navy) } })
+                        HStack(spacing: 14) { Legend(fill: .lime, text: "Gold"); Legend(fill: .paper, text: "Silver"); Legend(fill: .navy, text: "Funds and bonds") }
+                        Spacer(minLength: 0)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                    VStack(alignment: .leading, spacing: 14) {
+                        TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
+                        PlainLine(icon: "gold", text: "\(Money.full(physical + viaFunds)) in gold and silver: "
+                            + [physical > 0 ? "\(Money.full(physical)) as jewellery, coins and bars" : nil,
+                               viaFunds > 0 ? "\(Money.full(viaFunds)) through funds and bonds" : nil].compactMap { $0 }.joined(separator: ", ") + ".")
+                        if goldGrams + silverGrams > 0 {
+                            PlainLine(icon: "plus", text: [goldGrams > 0 ? "\(Money.units(goldGrams)) g of gold" : nil, silverGrams > 0 ? "\(Money.units(silverGrams)) g of silver" : nil]
+                                .compactMap { $0 }.joined(separator: " and ") + " in hand.")
+                        }
+                        PlainLine(icon: "clock", text: "Each piece is worth what you last entered for it; update it when the price of gold moves a lot.")
+                        PlainLine(icon: "chartUp", text: "Gold funds and gold bonds also appear on the Mutual funds and Stocks pages, and are counted once in every total.")
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 TileHeader(icon: "gold", title: "Physical", iconFill: .lime).padding(.bottom, 8)
                 if items.isEmpty { Text("Nothing added yet. Add jewellery, coins or bars by hand.").font(.small).foregroundStyle(Color.muted).padding(.vertical, 6) }
@@ -540,6 +569,13 @@ struct MetalsView: View {
                     .hoverable().onTapGesture { app.screen = h.kind == "mutual_fund" || h.kind == "etf" ? .funds : .stocks }
                 }
             }.tile()
+            if !items.isEmpty || !funds.isEmpty {
+                EachPersonTile(empty: "No gold or silver") { pid in
+                    let pieces: Double = items.filter { $0.personId == pid }.compactMap { (m: MetalItem) -> Double? in m.value ?? m.cost }.reduce(0, +)
+                    let viaFunds: Double = funds.filter { $0.personId == pid }.compactMap(\.value).reduce(0, +)
+                    return pieces + viaFunds > 0 ? Money.full(pieces + viaFunds) : nil
+                }
+            }
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.metal, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
