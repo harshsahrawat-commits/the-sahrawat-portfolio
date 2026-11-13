@@ -23,7 +23,7 @@ final class HoldingSumsTests: XCTestCase {
         XCTAssertEqual(sums.gain, 50)           // (500 + 250) - (400 + 300), not 2,750 - 700
         XCTAssertEqual(sums.gainPercent!, 50.0 / 700 * 100, accuracy: 0.0001)
         XCTAssertEqual(sums.counted, 2)
-        XCTAssertEqual(sums.withoutPrice, 2)
+        XCTAssertEqual(sums.total, 4)
     }
 
     func testNoBuyingPriceAtAllMeansGainNotKnown() {
@@ -31,7 +31,9 @@ final class HoldingSumsTests: XCTestCase {
         XCTAssertEqual(sums.worth, 1_000)
         XCTAssertNil(sums.gain)
         XCTAssertNil(sums.gainPercent)
-        XCTAssertEqual(sums.withoutPrice, 1)
+        XCTAssertEqual(sums.paid, 0)
+        XCTAssertEqual(sums.counted, 0)
+        XCTAssertEqual(sums.total, 1)
     }
 
     /// A US holding counts only once the day's dollar rate is known; without it, it is in neither the worth nor the gain.
@@ -39,7 +41,9 @@ final class HoldingSumsTests: XCTestCase {
         let us = holding(1, units: 2, price: 150, invested: 200, currency: "USD")
         let without = Portfolio.sums([us], fx: nil)
         XCTAssertEqual(without.worth, 0)
+        XCTAssertEqual(without.paid, 0)
         XCTAssertNil(without.gain)
+        XCTAssertEqual(without.counted, 0)
         let with = Portfolio.sums([us], fx: 90)
         XCTAssertEqual(with.worth, 27_000)
         XCTAssertEqual(with.paid, 18_000)
@@ -47,12 +51,13 @@ final class HoldingSumsTests: XCTestCase {
         XCTAssertEqual(with.gainPercent!, 50, accuracy: 0.0001)
     }
 
-    /// A holding with a buying price but no value yet (no price fetched) adds to "Paid" but not to the gain.
-    func testAHoldingWithNoValueStaysOutOfTheGain() {
+    /// A holding with a buying price but no value yet (no price fetched) stays out of both "Paid" and the gain, so
+    /// Paid and Gain always cover the same holdings.
+    func testAHoldingWithNoValueStaysOutOfPaidAndGain() {
         let sums = Portfolio.sums([holding(1, units: 3, price: nil, invested: 600), holding(2, units: 1, price: 120, invested: 100)], fx: nil)
-        XCTAssertEqual(sums.paid, 700)
+        XCTAssertEqual(sums.paid, 100)
         XCTAssertEqual(sums.gain, 20)
         XCTAssertEqual(sums.counted, 1)
-        XCTAssertEqual(sums.withoutPrice, 0)
+        XCTAssertEqual(sums.total, 2)
     }
 }

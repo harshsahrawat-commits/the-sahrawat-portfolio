@@ -128,18 +128,19 @@ struct HoldingTotals: View {
         let sums = Portfolio.sums(holdings, fx: fx)
         HStack(spacing: 20) {
             Stat(label: "Worth now", value: Money.full(sums.worth), big: true).tile(.lime)
-            // "Not known" only when there are holdings and none has a buying price; an empty list is simply ₹0.
-            Stat(label: "Paid", value: sums.paid > 0 || sums.withoutPrice == 0 ? Money.full(sums.paid) : "Not known", big: true).tile()
+            // "Paid" and "Gain" cover the same holdings. "Not known" when there are holdings but none can be counted;
+            // an empty list is simply ₹0.
+            Stat(label: "Paid", value: sums.counted > 0 || sums.total == 0 ? Money.full(sums.paid) : "Not known", big: true).tile()
             VStack(alignment: .leading, spacing: 6) {
                 Text("Gain").font(.small).foregroundStyle(Color.muted)
                 if let gain = sums.gain {
                     HStack { ChangeChip(amount: gain, short: false); if let p = sums.gainPercent { PercentChip(value: p) } }
                 } else {
-                    Text(sums.withoutPrice > 0 ? "Not known" : "—").font(.cardNumber)
+                    Text(sums.total > 0 ? "Not known" : "—").font(.cardNumber)
                 }
-                if sums.withoutPrice > 0 {
-                    Text(sums.gain == nil ? "Add what you paid to see the gain."
-                                          : "Counts \(sums.counted) of \(sums.counted + sums.withoutPrice). Add what you paid for the rest.")
+                if sums.counted < sums.total {
+                    Text(sums.counted == 0 ? "Add what you paid to see the gain."
+                                           : "Paid and gain count \(sums.counted) of \(sums.total). The rest have no buying price or no price yet.")
                         .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }.tile()

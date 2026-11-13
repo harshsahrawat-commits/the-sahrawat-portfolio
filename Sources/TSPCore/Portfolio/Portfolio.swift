@@ -41,15 +41,15 @@ public struct PortfolioSnapshot: Sendable {
 public struct HoldingSums: Equatable, Sendable {
     /// Every holding with a value, in rupees.
     public var worth = 0.0
-    /// Every holding with a buying price, in rupees.
+    /// What was paid for the holdings in the gain (those with both a value and a buying price), in rupees.
     public var paid = 0.0
-    /// Worth minus buying price, over the holdings that have both; nil when none has both.
+    /// Their worth minus what was paid for them; nil when no holding has both.
     public var gain: Double?
     public var gainPercent: Double?
-    /// Holdings in the gain.
+    /// Holdings in the gain, out of `total`. The rest have no buying price, or no value yet (no price, or a US
+    /// holding before the day's dollar rate is known).
     public var counted = 0
-    /// Holdings with a value but no buying price, left out of the gain.
-    public var withoutPrice = 0
+    public var total = 0
     public init() {}
 }
 
@@ -76,18 +76,16 @@ public enum Portfolio {
     /// with both a value and a buying price: a holding with no buying price once showed its whole worth as gain.
     public static func sums(_ holdings: [Holding], fx: Double?) -> HoldingSums {
         var out = HoldingSums()
-        var gainWorth = 0.0, gainPaid = 0.0, both = 0
+        out.total = holdings.count
+        var gainWorth = 0.0
         for h in holdings {
             let value = rupees(h, fx: fx), cost = rupeeCost(h, fx: fx)
             if let value { out.worth += value }
-            if let cost { out.paid += cost }
-            if let value, let cost { gainWorth += value; gainPaid += cost; both += 1 }
-            else if value != nil { out.withoutPrice += 1 }
+            if let value, let cost { gainWorth += value; out.paid += cost; out.counted += 1 }
         }
-        out.counted = both
-        if both > 0 {
-            out.gain = gainWorth - gainPaid
-            if gainPaid > 0 { out.gainPercent = (gainWorth - gainPaid) / gainPaid * 100 }
+        if out.counted > 0 {
+            out.gain = gainWorth - out.paid
+            if out.paid > 0 { out.gainPercent = (gainWorth - out.paid) / out.paid * 100 }
         }
         return out
     }
@@ -100,9 +98,10 @@ public enum Portfolio {
         func holdingLine(_ kind: String, _ match: (Holding) -> Bool) {
             let hs = holdings.filter(match)
             guard !hs.isEmpty else { return }
-            let value = hs.compactMap { rupees($0, fx: fx?.rate) }.reduce(0, +)
-            let costs = hs.compactMap { rupeeCost($0, fx: fx?.rate) }
-            lines.append(.init(kind: kind, label: labels[kind]!, value: value, cost: costs.count == hs.count ? costs.reduce(0, +) : nil,
+            // A cost only when every holding has both a value and a buying price, so the gain never sets a cost
+            // against a holding with no value (or a value against no cost).
+            let sums = sums(hs, fx: fx?.rate)
+            lines.append(.init(kind: kind, label: labels[kind]!, value: sums.worth, cost: sums.counted == hs.count ? sums.paid : nil,
                                count: hs.count, oldestDate: hs.compactMap(\.valueDate).min()))
         }
         holdingLine("stock_in") { $0.kind == "stock_in" || (["gold_bond", "bond"].contains($0.kind)) }

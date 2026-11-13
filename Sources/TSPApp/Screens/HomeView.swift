@@ -12,7 +12,9 @@ struct HomeView: View {
     @State private var byPerson: [(Person, Double)] = []
     /// The page's width. With the menu and "Needs you" open, a 1,260-wide window leaves about 560 for Home; side-by-side
     /// tiles then squeezed amounts to one character per line, so narrow widths stack them instead.
-    @State private var width: CGFloat = 1_000
+    @State private var width: CGFloat = HomeView.lastWidth
+    /// Kept between visits, so Home opens in the right layout instead of switching after its first frame.
+    @MainActor static var lastWidth: CGFloat = 1_000
 
     struct Upcoming: Identifiable, Hashable {
         var id: String
@@ -57,7 +59,7 @@ struct HomeView: View {
                 .frame(width: side).frame(maxWidth: pairs ? .infinity : nil)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0; HomeView.lastWidth = $0 }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { await load() }
     }
 
@@ -80,13 +82,14 @@ struct HomeView: View {
             if let d = f.maturityDate, d >= today, d <= limit { items.append(.init(id: "fd\(f.id)", icon: "fd", title: "\(f.bank) FD matures", date: d, amount: f.maturityAmount ?? f.principal)) }
         }
         for p in (try? await store.insurance(person: app.person)) ?? [] {
-            // A policy that has ended asks for no more premiums, as the Insurance page shows it.
-            if let end = p.endDate, end < today { continue }
+            // A policy that has ended asks for no more premiums: none due after its end date.
             if let d = p.nextDue, d >= today, d <= limit, p.endDate.map({ d <= $0 }) ?? true {
                 items.append(.init(id: "in\(p.id)", icon: "shield", title: "\(p.insurer) premium", date: d, amount: p.premium))
             }
         }
         for l in (try? await store.loans(person: app.person)) ?? [] {
+            // A loan that has ended or is paid off has no more EMIs.
+            if l.outstanding <= 0 || (l.endDate.map { $0 < today } ?? false) { continue }
             if let day = l.emiDay, let emi = l.emi {
                 let c = Dates.calendar
                 var comps = c.dateComponents([.year, .month], from: Date()); comps.day = min(day, 28)

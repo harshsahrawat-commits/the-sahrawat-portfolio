@@ -305,7 +305,10 @@ struct TopBar: View {
                 .padding(.horizontal, 11).padding(.vertical, 5)
                 .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
             }
-            if let busy = app.busy { Chip(text: busy, fill: .lime, icon: "refresh").fixedSize() }
+            if let busy = app.busy {
+                if fit == .tight { Icon(name: "refresh", size: 16).help(busy).accessibilityLabel(busy) }
+                else { Chip(text: busy, fill: .lime, icon: "refresh").fixedSize() }
+            }
             Spacer(minLength: 0)
             if !app.people.isEmpty { PersonSwitch(namesOnlyWhenChosen: fit == .tight) }
             IconButton(icon: "hist", label: "History: undo any change") { app.sheet = .history }
