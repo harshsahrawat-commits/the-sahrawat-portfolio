@@ -10,6 +10,9 @@ struct HomeView: View {
     @State private var upcoming: [Upcoming] = []
     @State private var recentDocs: [DocumentRow] = []
     @State private var byPerson: [(Person, Double)] = []
+    /// The page's width. With the menu and "Needs you" open, a 1,260-wide window leaves about 560 for Home; side-by-side
+    /// tiles then squeezed amounts to one character per line, so narrow widths stack them instead.
+    @State private var width: CGFloat = 1_000
 
     struct Upcoming: Identifiable, Hashable {
         var id: String
@@ -34,20 +37,27 @@ struct HomeView: View {
                     .tile()
             }
 
-            HStack(alignment: .top, spacing: 20) {
+            let pairs = width < 900, flows = width < 720
+            let row = pairs ? AnyLayout(VStackLayout(alignment: .leading, spacing: 20)) : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
+            let side: CGFloat? = pairs ? nil : 380
+            row {
                 netWorthTile.frame(maxWidth: .infinity)
-                ownTile.frame(width: 380)
+                ownTile.frame(width: side).frame(maxWidth: pairs ? .infinity : nil)
             }
-            HStack(alignment: .top, spacing: 20) {
+            (flows ? AnyLayout(VStackLayout(alignment: .leading, spacing: 20)) : AnyLayout(HStackLayout(alignment: .top, spacing: 20))) {
                 flowTile("Money in", icon: "moneyIn", fill: .lime, values: moneyIn)
                 flowTile("Money out", icon: "moneyOut", fill: .coral, values: moneyOut)
                 savedTile
             }
-            HStack(alignment: .top, spacing: 20) {
+            row {
                 upcomingTile.frame(maxWidth: .infinity)
-                if app.person == nil && app.people.count > 1 { peopleTile.frame(width: 380) } else { filesTile.frame(width: 380) }
+                Group {
+                    if app.person == nil && app.people.count > 1 { peopleTile } else { filesTile }
+                }
+                .frame(width: side).frame(maxWidth: pairs ? .infinity : nil)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { await load() }
     }
 
@@ -70,7 +80,11 @@ struct HomeView: View {
             if let d = f.maturityDate, d >= today, d <= limit { items.append(.init(id: "fd\(f.id)", icon: "fd", title: "\(f.bank) FD matures", date: d, amount: f.maturityAmount ?? f.principal)) }
         }
         for p in (try? await store.insurance(person: app.person)) ?? [] {
-            if let d = p.nextDue, d >= today, d <= limit { items.append(.init(id: "in\(p.id)", icon: "shield", title: "\(p.insurer) premium", date: d, amount: p.premium)) }
+            // A policy that has ended asks for no more premiums, as the Insurance page shows it.
+            if let end = p.endDate, end < today { continue }
+            if let d = p.nextDue, d >= today, d <= limit, p.endDate.map({ d <= $0 }) ?? true {
+                items.append(.init(id: "in\(p.id)", icon: "shield", title: "\(p.insurer) premium", date: d, amount: p.premium))
+            }
         }
         for l in (try? await store.loans(person: app.person)) ?? [] {
             if let day = l.emiDay, let emi = l.emi {
@@ -212,14 +226,24 @@ struct HomeView: View {
                 ListRow {
                     IconBox(name: u.icon, fill: .paper, size: 32, radius: 9)
                     Text(u.title).font(.bodyStrong).lineLimit(1)
-                    Spacer()
-                    if let a = u.amount { Text(Money.full(a)).font(.tsp(13, 800)) }
+                    Spacer(minLength: 4)
+                    if let a = u.amount { Text(Money.full(a)).font(.tsp(13, 800)).lineLimit(1).fixedSize() }
                     let days = Dates.daysBetween(Dates.today(), u.date) ?? 0
-                    Chip(text: days <= 7 ? "In \(days) day\(days == 1 ? "" : "s")" : Dates.short(u.date), fill: days <= 7 ? .coral : .paper, size: 12)
+                    Chip(text: Self.when(days, u.date), fill: days <= 7 ? .coral : .paper, size: 12).fixedSize()
                 }
             }
         }
         .tile()
+    }
+
+    /// "Today", "Tomorrow", "In 3 days" within a week; the date after that.
+    static func when(_ days: Int, _ date: String) -> String {
+        switch days {
+        case ...0: "Today"
+        case 1: "Tomorrow"
+        case 2...7: "In \(days) days"
+        default: Dates.short(date)
+        }
     }
 
     var peopleTile: some View {
@@ -228,9 +252,9 @@ struct HomeView: View {
             ForEach(byPerson, id: \.0.id) { p, net in
                 ListRow {
                     IconBox(name: "person", fill: .paper, size: 32, radius: 9)
-                    Text(p.label).font(.bodyStrong)
-                    Spacer()
-                    Text(Money.short(net)).font(.tsp(14, 800))
+                    Text(p.label).font(.bodyStrong).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(Money.short(net)).font(.tsp(14, 800)).lineLimit(1).fixedSize()
                 }
                 .contentShape(Rectangle())
                 .hoverable().onTapGesture { app.person = p.id }

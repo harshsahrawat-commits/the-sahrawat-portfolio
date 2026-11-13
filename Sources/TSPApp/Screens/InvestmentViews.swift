@@ -128,13 +128,14 @@ struct HoldingTotals: View {
         let sums = Portfolio.sums(holdings, fx: fx)
         HStack(spacing: 20) {
             Stat(label: "Worth now", value: Money.full(sums.worth), big: true).tile(.lime)
-            Stat(label: "Paid", value: sums.paid > 0 ? Money.full(sums.paid) : "Not known", big: true).tile()
+            // "Not known" only when there are holdings and none has a buying price; an empty list is simply ₹0.
+            Stat(label: "Paid", value: sums.paid > 0 || sums.withoutPrice == 0 ? Money.full(sums.paid) : "Not known", big: true).tile()
             VStack(alignment: .leading, spacing: 6) {
                 Text("Gain").font(.small).foregroundStyle(Color.muted)
                 if let gain = sums.gain {
                     HStack { ChangeChip(amount: gain, short: false); if let p = sums.gainPercent { PercentChip(value: p) } }
                 } else {
-                    Text("Not known").font(.cardNumber)
+                    Text(sums.withoutPrice > 0 ? "Not known" : "—").font(.cardNumber)
                 }
                 if sums.withoutPrice > 0 {
                     Text(sums.gain == nil ? "Add what you paid to see the gain."
