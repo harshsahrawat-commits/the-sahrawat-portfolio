@@ -57,6 +57,7 @@ final class HoldingSumsTests: XCTestCase {
         XCTAssertEqual(sums.paid, 100)
         XCTAssertEqual(sums.gain, 20)
         XCTAssertEqual(sums.counted, 1)
+        XCTAssertEqual(sums.withBuyingPrice, 1)
     }
 
     /// The Holdings overview line has a cost only when every holding has both a value and a buying price. It once set
@@ -88,5 +89,6 @@ final class HoldingSumsTests: XCTestCase {
         XCTAssertEqual(sums.gain, 20)
         XCTAssertEqual(sums.counted, 1)
         XCTAssertEqual(sums.total, 2)
+        XCTAssertEqual(sums.withBuyingPrice, 2, "the one with no price yet still has a buying price")
     }
 }

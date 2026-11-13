@@ -50,6 +50,8 @@ public struct HoldingSums: Equatable, Sendable {
     /// or a US holding before the day's dollar rate is known).
     public var counted = 0
     public var total = 0
+    /// Holdings with a buying price above 0, whether or not they have a value yet.
+    public var withBuyingPrice = 0
     public init() {}
 }
 
@@ -81,6 +83,7 @@ public enum Portfolio {
         for h in holdings {
             let value = rupees(h, fx: fx), cost = rupeeCost(h, fx: fx)
             if let value { out.worth += value }
+            if let c = h.cost, c > 0 { out.withBuyingPrice += 1 }
             // A buying price of 0 counts as not known, as in each holding's row.
             if let value, let cost, cost > 0 { gainWorth += value; out.paid += cost; out.counted += 1 }
         }

@@ -299,13 +299,13 @@ struct UploadView: View {
                                     .font(.tsp(11, 600)).foregroundStyle(Color.muted).lineLimit(1)
                             }
                         }
+                        // What the read found, or what went wrong, on its own line: beside the buttons it either got
+                        // squeezed to "…" or pushed the page wider than the window.
+                        if let note = d.statusNote, !note.isEmpty {
+                            Text(note).font(.small).foregroundStyle(Color.muted).lineLimit(2).help(note)
+                        }
                     }
                     Spacer(minLength: 4)
-                    // The file name gives way first: the note keeps its own width unless the row truly has no room. A long
-                    // note (an error) is cut to about 48 characters; the whole of it shows on hover.
-                    let note = d.statusNote ?? ""
-                    Text(note.count > 48 ? String(note.prefix(46)) + "…" : note).font(.small).foregroundStyle(Color.muted)
-                        .lineLimit(1).layoutPriority(1).help(note)
                     if d.status == "locked" { Button("Type password") { app.sheet = .password(d.id) }.buttonStyle(.smallInk) }
                     if d.status == "failed" { Button("Try again") { app.perform { _ = await app.engine.retry(document: d.id) } }.buttonStyle(.smallPlain) }
                     Button { NSWorkspace.shared.open(app.engine.reader.storedURL(d)) } label: { Icon(name: "eye", size: 15) }

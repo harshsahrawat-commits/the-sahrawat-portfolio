@@ -108,7 +108,8 @@ struct HoldingTable: View {
                     .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
                     if !compact {
                         Text(Money.units(h.units)).font(.tsp(14, 600)).frame(width: 84, alignment: .trailing)
-                        Text(amount(h.cost, h)).font(.tsp(14, 600)).frame(width: 106, alignment: .trailing)
+                        // A buying price of 0 is not known, as in the totals above.
+                        Text(amount(h.cost.flatMap { $0 > 0 ? $0 : nil }, h)).font(.tsp(14, 600)).frame(width: 106, alignment: .trailing)
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(h.lastPrice.map { dollars ? Money.dollars($0) : Money.full($0, paise: true) } ?? "—").font(.tsp(14, 600))
                             AsOf(date: h.valueDate)
@@ -155,8 +156,9 @@ struct HoldingTotals: View {
                     Text(sums.total > 0 ? "Not known" : "—").font(.cardNumber)
                 }
                 if sums.counted < sums.total {
-                    Text(sums.counted == 0 ? "None has both a buying price and a price yet."
-                                           : "Paid and gain count \(sums.counted) of \(sums.total). The rest have no buying price or no price yet.")
+                    Text(sums.counted > 0 ? "Paid and gain count \(sums.counted) of \(sums.total). The rest have no buying price or no price yet."
+                         : sums.withBuyingPrice == 0 ? "Add what you paid to see the gain."
+                         : "None has both a buying price and a price yet.")
                         .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                 }
             }.tile()
