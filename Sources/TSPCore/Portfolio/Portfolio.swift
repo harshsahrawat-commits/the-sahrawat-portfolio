@@ -78,7 +78,7 @@ public enum Portfolio {
             lines.append(.init(kind: "bank", label: labels["bank"]!, value: banks.compactMap(\.balance).reduce(0, +), cost: nil,
                                count: banks.count, oldestDate: banks.compactMap(\.asOf).min()))
         }
-        let fds = try await store.fixedDeposits(person: person)
+        let fds = try await store.fixedDeposits(person: person).filter { $0.counts() }   // the same rule as the FD page
         if !fds.isEmpty {
             lines.append(.init(kind: "fd", label: labels["fd"]!, value: fds.map { $0.valueToday() }.reduce(0, +),
                                cost: fds.map(\.principal).reduce(0, +), count: fds.count, oldestDate: nil))
