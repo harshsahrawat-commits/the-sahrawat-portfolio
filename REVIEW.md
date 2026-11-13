@@ -1,6 +1,6 @@
 # Review rules for TSP
 
-Read this before reviewing or merging a pull request. The "your go first" list is in CLAUDE.md.
+Read this before reviewing or merging a pull request. The "look closer" list is in CLAUDE.md.
 
 ## Who reviews, and how deep
 
@@ -8,7 +8,7 @@ Harsh, 2026-11-11: "I'm happy with your pick for 3".
 
 - Never the Claude that wrote the change. The review runs in a fresh session.
 - Routine change: `/code-review medium`, then `/security-review`.
-- Change that touches the "your go first" list: a separate review thread runs `/code-review high`, reads the change against this file, then runs `/security-review`.
+- Change that touches the "look closer" list: a separate review thread runs `/code-review high`, reads the change against this file, then runs `/security-review`.
 - Run `/security-review` from a separate checkout of the pull request's branch (a git worktree), never from main. It takes no target and reviews the current branch's changes against main, so first check that `git diff --stat origin/main...HEAD` is not empty.
 
 ## Report as Important
@@ -44,7 +44,9 @@ Harsh, 2026-11-11: "I'm happy with your pick for 3".
 
 ## Merging
 
+Harsh, 2026-11-13: "Claude merges its own pull requests without asking me each time, once the separate review is clean and the tests pass, merging only the exact version that was reviewed."
+
 1. Bring the branch up to date with main and run `swift test` again. All tests must pass.
-2. Not on the "your go first" list: the reviewer merges with a merge commit (not squash), then tells Harsh in one line what went in.
-3. On the list: ask Harsh for a go in the project chat. In simple words, say what the change does, which item on the list needs the go, the test results, what the review found and fixed, and what the checks could miss. For a change to how data is stored, remind Harsh to press "Back up now" before the new build is installed. Merge only after the go. If a list item changes again after the go, ask again.
+2. Once the separate review is clean, and for a screen change the check in the running app is done (CLAUDE.md, step 3), the Claude that opened the pull request merges it with a merge commit (not squash), pinned to the exact version the reviewer checked: `gh pr merge <number> --merge --match-head-commit <sha>`. If anything changed after the review, the reviewer looks again first. If the Mac's permission check refuses the merge, do not work around it: tell Harsh what it asks for.
+3. Then tell Harsh in simple words what went in. For a change on the "look closer" list, also say which item it touches, what the review found and fixed, and what the checks could miss. For a change to how data is stored, remind Harsh to press "Back up now" before the new build is installed, once a backup is set up.
 4. After merging, the installed app is rebuilt with `scripts/build-app.sh`, but only once Harsh has been told, has quit the app and is at the screen: a new build can show keychain boxes that only Harsh answers (see the README). Until then, say the rebuild is waiting. If something breaks, undo the merge with `git revert -m 1 <merge commit>` in a new pull request, then fix forward.

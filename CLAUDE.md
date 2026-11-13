@@ -19,20 +19,25 @@ Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude read
 - Email access is read-only. Never sign in to, open or change a real mailbox.
 - App wording is simple, direct and jargon-free, and follows the final look (Friendly tiles, high contrast, Bricolage Grotesque).
 
-## Checking, reviewing and merging (Harsh, 2026-11-11)
+## Checking, reviewing and merging (Harsh, 2026-11-11; changed 2026-11-13)
+
+Harsh's rules, 2026-11-13, 5:33 AM IST, in his words: "One: Claude merges its own pull requests without asking me each time, once the separate review is clean and the tests pass, merging only the exact version that was reviewed. Two: Claude tests and verifies every screen change in the running app itself."
 
 Before opening a pull request:
 
 1. Keep it to one goal, well under 1,000 changed lines.
 2. Run `swift build` and `swift test`. All tests must pass.
-3. For any screen change, photograph the screens on made-up data and look at each one. Run it after step 2, and only with both `TSP_DATA_DIR` and `TSP_DEMO=1` set:
+3. For any screen change, test and verify it in the running app yourself (rule two). Run it after step 2, on made-up data only, with both `TSP_DATA_DIR` and `TSP_DEMO=1` set:
    `TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 TSP_SNAPSHOT_DIR=/tmp/tsp-shots "$(swift build --show-bin-path)/TSPApp"`
+   Press the buttons and fill in the forms the change touches, check what was saved, and look at every changed screen at full and narrow window widths, for Everyone and for one person. A debug run can click and type inside the app's own window, which needs no screen-recording or accessibility permission. Say in the pull request what you did and what you saw. Harsh is asked to look only for matters of taste, never to find bugs.
 4. Run `/code-review` on your own change and fix what it finds.
 5. Fill in the pull request template, with the test results pasted in.
 
 Reviewing and merging follow REVIEW.md. Read it before you review or merge.
 
-"Your go first" list. A pull request that touches any of these waits for Harsh's go:
+Merging (rule one): once a separate review says the pull request is clean and the tests pass, the Claude that opened it merges it without asking Harsh, merging only the exact version that was reviewed (`--match-head-commit`). Then it tells Harsh in simple words what went in. Product decisions still go to Harsh first.
+
+"Look closer" list. A pull request that touches any of these gets the deeper review in REVIEW.md, and the note to Harsh after merging names the item and what the checks could miss:
 
 - What is sent to Claude: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/DocumentReader.swift`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`, and any new code that calls Claude
 - Passwords and the keychain: `Sources/TSPCore/Secrets/`, `Sources/TSPCore/Documents/TextExtractor.swift` (opens locked PDFs), and any new code that reads the keychain
@@ -42,6 +47,6 @@ Reviewing and merging follow REVIEW.md. Read it before you review or merge.
 - Anything that deletes data, or talks to a new outside address. Tightened in review (2026-11-11): also any change to what is sent to an outside address already in use, such as `Sources/TSPCore/Prices/`
 - The build script and the rules files: `scripts/build-app.sh`, `CLAUDE.md`, `REVIEW.md`
 
-When unsure, treat a change as on the list. Ask for the go as REVIEW.md says (Harsh: "For any item on the list, whenever you need my go, ask for it along with explaining what needs it in simple terms."). Everything else is merged by the reviewer, never the builder, once the tests pass and every finding is closed.
+When unsure, treat a change as on the list.
 
-The list is on trial from 2026-11-11 (Harsh: "Let's have the "your go first" list stay for a couple of days. If we think anything needs to be changed, we'll change it. Otherwise, if everything goes smoothly, then we'll switch to automatic merge.").
+This list was a "your go first" list on trial from 2026-11-11 (Harsh: "Let's have the "your go first" list stay for a couple of days. If we think anything needs to be changed, we'll change it. Otherwise, if everything goes smoothly, then we'll switch to automatic merge."). Rule one replaced the go on 2026-11-13.
