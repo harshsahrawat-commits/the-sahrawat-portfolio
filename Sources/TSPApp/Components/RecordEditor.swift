@@ -92,6 +92,8 @@ struct RecordEditor: View {
         var out = spec.fixed
         for f in spec.fields {
             let raw = (values[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            // A switch never touched is off, never empty: yes/no columns don't accept "not known".
+            if case .toggle = f.kind { out[f.key] = .bool(raw == "true"); continue }
             if raw.isEmpty {
                 if f.required { throw EditorError.missing(f.label) }
                 out[f.key] = .null
@@ -227,6 +229,7 @@ enum Specs {
         .init(key: "maturity_amount", label: "Amount at maturity", kind: .number),
         .init(key: "payout", label: "Interest paid", kind: .choice([("cumulative", "At the end"), ("monthly", "Monthly"), ("quarterly", "Quarterly"), ("yearly", "Yearly")])),
         .init(key: "number", label: "FD number"),
+        .init(key: "closed", label: "Closed (paid out or renewed)", kind: .toggle),
         .init(key: "person_id", label: "Whose", kind: .person),
         .init(key: "note", label: "Note"),
     ])

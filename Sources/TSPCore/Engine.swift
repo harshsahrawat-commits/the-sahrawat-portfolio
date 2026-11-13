@@ -2,7 +2,7 @@ import Foundation
 
 /// One item on the "Needs you" list.
 public struct NeedsYou: Identifiable, Hashable, Sendable {
-    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people }
+    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured }
     public var id: String
     public var kind: Kind
     public var title: String
@@ -288,6 +288,13 @@ public final class Engine: @unchecked Sendable {
         if let stale = try? await db.scalarText("select min(last_price_date)::text from holdings where units > 0 and kind in ('mutual_fund','stock_in','stock_us')"),
            let days = Dates.daysBetween(stale, Dates.today()), days > 5 {
             items.append(.init(id: "prices", kind: .prices, title: "Some prices are \(days) days old", detail: "Tap to fetch again", refId: nil))
+        }
+        // A deposit past its maturity date keeps counting until it's marked closed or renewed (Harsh, 2026-11-13:
+        // "yes i also like option 1"), so it asks here.
+        for f in (try? await store.fixedDeposits(person: nil)) ?? [] where f.hasMatured() {
+            items.append(.init(id: "fd\(f.id)", kind: .matured, title: "\(f.bank) fixed deposit has matured",
+                               detail: "\(Money.full(f.maturityAmount ?? f.principal)) on \(Dates.short(f.maturityDate ?? "")). Mark it closed or renewed.",
+                               refId: f.id))
         }
         let lastBackup = (try? await store.setting("backup.last")).flatMap(Timestamp.parse)
         let anyData = ((try? await db.scalarInt("select count(*) from documents")) ?? 0) > 0
