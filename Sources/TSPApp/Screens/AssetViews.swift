@@ -496,6 +496,8 @@ struct MetalsView: View {
     @State private var items: [MetalItem] = []
     @State private var funds: [Holding] = []
     @State private var editing: EditTarget?
+    /// The Physical table's width: narrow, it leaves out purity and the date so names have room.
+    @State private var tableWidth: CGFloat = 900
 
     var body: some View {
         let physical = items.compactMap { $0.value ?? $0.cost }.reduce(0, +)
@@ -513,7 +515,7 @@ struct MetalsView: View {
                 let silverGrams = items.filter { $0.metal == "silver" }.compactMap(\.grams).reduce(0, +)
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 16) {
-                        TileHeader(icon: "gold", title: "What each piece is worth", iconFill: .lime)
+                        TileHeader(icon: "gold", title: "What each is worth", iconFill: .lime)
                         AmountBars(items: items.compactMap { m in (m.value ?? m.cost).map {
                             AmountBars.Item(id: m.id, label: m.description ?? m.form.capitalized, personId: m.personId, amount: $0,
                                             fill: m.metal == "gold" ? .lime : .paper) } }
@@ -542,17 +544,21 @@ struct MetalsView: View {
                 ForEach(items) { m in
                     ListRow {
                         Chip(text: m.metal == "gold" ? "Gold" : "Silver", fill: m.metal == "gold" ? .lime : .paper, size: 11)
-                        Text(m.description ?? m.form.capitalized).font(.bodyStrong).frame(maxWidth: .infinity, alignment: .leading)
+                        // One line, cut short with "…" in a narrow window, never broken mid-word ("necklac e").
+                        Text(m.description ?? m.form.capitalized).font(.bodyStrong).lineLimit(1).help(m.description ?? m.form.capitalized)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         OwnerLabel(personId: m.personId)
                         Text(m.grams.map { "\(Money.units($0)) g" } ?? "—").font(.tsp(14, 600)).frame(width: 80, alignment: .trailing)
-                        Text(m.purity ?? "").font(.tsp(13, 600)).frame(width: 60, alignment: .trailing)
+                        if tableWidth >= 720 { Text(m.purity ?? "").font(.tsp(13, 600)).frame(width: 60, alignment: .trailing) }
                         Text(Money.full(m.value ?? m.cost ?? 0)).font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
-                        AsOf(date: m.valueDate).frame(width: 80, alignment: .trailing)
+                        if tableWidth >= 720 { AsOf(date: m.valueDate).frame(width: 80, alignment: .trailing) }
                     }
                     .contentShape(Rectangle())
                     .hoverable().onTapGesture { editing = EditTarget(recordId: m.id, values: EditValues.from(m)) }
                 }
-            }.tile()
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tableWidth = $0 }
+            .tile()
             VStack(alignment: .leading, spacing: 0) {
                 TileHeader(icon: "funds", title: "Through funds and bonds").padding(.bottom, 8)
                 Text("These live on the Mutual funds and Stocks pages and are counted once in every total.")
