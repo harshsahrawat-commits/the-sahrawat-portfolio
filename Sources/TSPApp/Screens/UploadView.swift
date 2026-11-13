@@ -300,9 +300,12 @@ struct UploadView: View {
                             }
                         }
                     }
-                    .layoutPriority(1)
                     Spacer(minLength: 4)
-                    Text(d.statusNote ?? "").font(.small).foregroundStyle(Color.muted).lineLimit(1).frame(maxWidth: 300, alignment: .trailing)
+                    // The file name gives way first: the note keeps its own width unless the row truly has no room. A long
+                    // note (an error) is cut to about 48 characters; the whole of it shows on hover.
+                    let note = d.statusNote ?? ""
+                    Text(note.count > 48 ? String(note.prefix(46)) + "…" : note).font(.small).foregroundStyle(Color.muted)
+                        .lineLimit(1).layoutPriority(1).help(note)
                     if d.status == "locked" { Button("Type password") { app.sheet = .password(d.id) }.buttonStyle(.smallInk) }
                     if d.status == "failed" { Button("Try again") { app.perform { _ = await app.engine.retry(document: d.id) } }.buttonStyle(.smallPlain) }
                     Button { NSWorkspace.shared.open(app.engine.reader.storedURL(d)) } label: { Icon(name: "eye", size: 15) }

@@ -497,7 +497,9 @@ struct MetalsView: View {
     @State private var funds: [Holding] = []
     @State private var editing: EditTarget?
     /// The Physical table's width: narrow, it leaves out purity and the date so names have room.
-    @State private var tableWidth: CGFloat = 900
+    @State private var tableWidth: CGFloat = MetalsView.lastTableWidth
+    /// Kept between visits, so the table opens with the right columns instead of switching after its first frame.
+    @MainActor static var lastTableWidth: CGFloat = 900
 
     var body: some View {
         let physical = items.compactMap { $0.value ?? $0.cost }.reduce(0, +)
@@ -557,7 +559,7 @@ struct MetalsView: View {
                     .hoverable().onTapGesture { editing = EditTarget(recordId: m.id, values: EditValues.from(m)) }
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tableWidth = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tableWidth = $0; MetalsView.lastTableWidth = $0 }
             .tile()
             VStack(alignment: .leading, spacing: 0) {
                 TileHeader(icon: "funds", title: "Through funds and bonds").padding(.bottom, 8)

@@ -46,8 +46,8 @@ public struct HoldingSums: Equatable, Sendable {
     /// Their worth minus what was paid for them; nil when no holding has both.
     public var gain: Double?
     public var gainPercent: Double?
-    /// Holdings in the gain, out of `total`. The rest have no buying price, or no value yet (no price, or a US
-    /// holding before the day's dollar rate is known).
+    /// Holdings in the gain, out of `total`. The rest have no buying price (or one of 0), or no value yet (no price,
+    /// or a US holding before the day's dollar rate is known).
     public var counted = 0
     public var total = 0
     public init() {}
@@ -81,7 +81,8 @@ public enum Portfolio {
         for h in holdings {
             let value = rupees(h, fx: fx), cost = rupeeCost(h, fx: fx)
             if let value { out.worth += value }
-            if let value, let cost { gainWorth += value; out.paid += cost; out.counted += 1 }
+            // A buying price of 0 counts as not known, as in each holding's row.
+            if let value, let cost, cost > 0 { gainWorth += value; out.paid += cost; out.counted += 1 }
         }
         if out.counted > 0 {
             out.gain = gainWorth - out.paid

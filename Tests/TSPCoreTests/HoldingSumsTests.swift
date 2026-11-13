@@ -51,6 +51,35 @@ final class HoldingSumsTests: XCTestCase {
         XCTAssertEqual(with.gainPercent!, 50, accuracy: 0.0001)
     }
 
+    /// A buying price of 0 is not known, as in the holding's own row (which shows no gain for it).
+    func testABuyingPriceOfZeroIsNotKnown() {
+        let sums = Portfolio.sums([holding(1, units: 10, price: 100, invested: 0), holding(2, units: 1, price: 120, invested: 100)], fx: nil)
+        XCTAssertEqual(sums.paid, 100)
+        XCTAssertEqual(sums.gain, 20)
+        XCTAssertEqual(sums.counted, 1)
+    }
+
+    /// The Holdings overview line has a cost only when every holding has both a value and a buying price. It once set
+    /// all the costs against only the values it had, so a holding with no price yet cut the gain.
+    func testOverviewLineNeedsEveryHoldingCounted() async throws {
+        let root = URL(fileURLWithPath: "/tmp/tspr-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store.add("holdings", ["kind": "stock_in", "name": "Example A", "units": 10, "last_price": 100,
+                                                    "invested": 500, "currency": "INR"], label: "made up")
+        let b = try await engine.store.add("holdings", ["kind": "stock_in", "name": "Example B", "units": 5, "invested": 300,
+                                                        "currency": "INR"], label: "made up")
+        var line = try await Portfolio.snapshot(store: engine.store, prices: engine.prices, person: nil).lines.first { $0.kind == "stock_in" }
+        XCTAssertEqual(line?.value, 1_000)
+        XCTAssertNil(line?.cost, "B has no price yet, so no cost is set against A's worth alone")
+        try await engine.store.edit("holdings", id: b, ["last_price": 80], label: "made up")
+        line = try await Portfolio.snapshot(store: engine.store, prices: engine.prices, person: nil).lines.first { $0.kind == "stock_in" }
+        XCTAssertEqual(line?.value, 1_400)
+        XCTAssertEqual(line?.cost, 800)
+        await engine.stop()
+    }
+
     /// A holding with a buying price but no value yet (no price fetched) stays out of both "Paid" and the gain, so
     /// Paid and Gain always cover the same holdings.
     func testAHoldingWithNoValueStaysOutOfPaidAndGain() {

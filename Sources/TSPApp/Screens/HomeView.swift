@@ -95,7 +95,10 @@ struct HomeView: View {
                 var comps = c.dateComponents([.year, .month], from: Date()); comps.day = min(day, 28)
                 if var d = c.date(from: comps) {
                     if Dates.iso(d) < today { d = c.date(byAdding: .month, value: 1, to: d) ?? d }
-                    items.append(.init(id: "ln\(l.id)", icon: "loan", title: "\(l.lender) EMI", date: Dates.iso(d), amount: emi))
+                    // As with premiums: none due after the loan's end date.
+                    if l.endDate.map({ Dates.iso(d) <= $0 }) ?? true {
+                        items.append(.init(id: "ln\(l.id)", icon: "loan", title: "\(l.lender) EMI", date: Dates.iso(d), amount: emi))
+                    }
                 }
             }
         }

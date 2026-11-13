@@ -155,7 +155,7 @@ struct HoldingTotals: View {
                     Text(sums.total > 0 ? "Not known" : "—").font(.cardNumber)
                 }
                 if sums.counted < sums.total {
-                    Text(sums.counted == 0 ? "Add what you paid to see the gain."
+                    Text(sums.counted == 0 ? "None has both a buying price and a price yet."
                                            : "Paid and gain count \(sums.counted) of \(sums.total). The rest have no buying price or no price yet.")
                         .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                 }
