@@ -162,47 +162,110 @@ struct DepositsView: View {
     @State private var fds: [FixedDeposit] = []
     @State private var editing: EditTarget?
 
+    static let payoutWords = ["cumulative": "Interest at the end", "monthly": "Interest monthly", "quarterly": "Interest quarterly",
+                              "yearly": "Interest yearly"]
+
     var body: some View {
+        let today = Dates.today()
+        // The same rule as net worth, Home and Holdings (FixedDeposit.counts), so every page agrees.
+        let live = fds.filter { $0.counts(today) }
+        let putIn = live.map(\.principal).reduce(0, +)
+        let coming = fds.filter { ($0.maturityDate ?? "") >= today }.sorted { ($0.maturityDate ?? "") < ($1.maturityDate ?? "") }
+        let next = coming.first
+        let rated = live.filter { $0.rate != nil && $0.principal > 0 }
+        let weight = rated.map(\.principal).reduce(0, +)
+        let averageRate = weight > 0 ? rated.map { $0.principal * ($0.rate ?? 0) }.reduce(0, +) / weight : nil
         VStack(alignment: .leading, spacing: 20) {
-            PageHeader(title: "Fixed deposits") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["payout": "cumulative"])) } }
-            HStack(spacing: 20) {
-                Stat(label: "Put in", value: Money.full(fds.map(\.principal).reduce(0, +)), big: true).tile()
-                Stat(label: "Worth today", value: Money.full(fds.map { $0.valueToday() }.reduce(0, +)), big: true).tile(.lime)
-                Stat(label: "At maturity", value: Money.full(fds.map { $0.maturityAmount ?? $0.principal }.reduce(0, +)), big: true).tile()
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                if fds.isEmpty { EmptyState(icon: "fd", title: "No fixed deposits yet", detail: "Add one by hand or upload the FD receipt.") }
-                else {
-                    ColumnHeader(titles: [("Bank", nil, .leading), ("Put in", 120, .trailing), ("Rate", 70, .trailing), ("Matures", 110, .trailing),
-                                          ("At maturity", 130, .trailing), ("Time left", 190, .leading)])
+            PageHeader(title: "Fixed deposits") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["payout": "cumulative", "closed": "false"])) } }
+            if fds.isEmpty {
+                EmptyState(icon: "fd", title: "No fixed deposits yet", detail: "Add one by hand or upload the FD receipt.").tile()
+            } else {
+                // 1. Headline numbers.
+                HStack(alignment: .top, spacing: 20) {
+                    Stat(label: "Put in", value: Money.full(putIn), big: true).frame(maxWidth: .infinity, alignment: .leading).tile()
+                    Stat(label: "Worth today", value: Money.full(live.map { $0.valueToday() }.reduce(0, +)), big: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).tile(.lime)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Stat(label: "Next to mature", value: next?.maturityDate.map { Dates.short($0) } ?? "None due", big: true)
+                        if let d = next?.maturityDate { Chip(text: untilText(d), fill: .lime, size: 12) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).tile()
                 }
-                ForEach(fds) { f in
-                    ListRow {
-                        HStack(spacing: 8) { IconBox(name: "fd", fill: .paper, size: 32, radius: 9); Text(f.bank).font(.bodyStrong); OwnerLabel(personId: f.personId) }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Text(Money.full(f.principal)).font(.tsp(14, 700)).frame(width: 120, alignment: .trailing)
-                        Text(f.rate.map { Money.percent($0, digits: 2) } ?? "—").font(.tsp(14, 600)).frame(width: 70, alignment: .trailing)
-                        Text(Dates.short(f.maturityDate)).font(.tsp(14, 600)).frame(width: 110, alignment: .trailing)
-                        Text(Money.full(f.maturityAmount ?? f.principal)).font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
-                        timeLeft(f).frame(width: 190, alignment: .leading)
+                // 2. The picture and 3. what it means.
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TileHeader(icon: "cal", title: "Start to maturity")
+                        ForEach(fds.sorted { ($0.maturityDate ?? "9") < ($1.maturityDate ?? "9") }) { f in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text(f.bank).font(.bodyStrong).lineLimit(1)
+                                    OwnerLabel(personId: f.personId)
+                                    Spacer()
+                                    Text(f.maturityAmount.map { Money.short($0) } ?? "At maturity: not known").font(.tsp(14, 800))
+                                }
+                                TimeTrack(start: f.startDate, end: f.maturityDate)
+                                HStack {
+                                    Text(f.startDate.map { Dates.short($0) } ?? "Start not known").font(.tsp(11.5, 700)).foregroundStyle(Color.muted)
+                                    Spacer()
+                                    Text(f.maturityDate.map { "Matures " + Dates.short($0) } ?? "Maturity not known").font(.tsp(11.5, 700)).foregroundStyle(Color.muted)
+                                }
+                            }
+                        }
+                        HStack(spacing: 14) { Legend(fill: .navy, text: "Time gone"); Legend(fill: .paper, text: "Time to go") }
+                        Spacer(minLength: 0)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                    VStack(alignment: .leading, spacing: 14) {
+                        TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
+                        PlainLine(icon: "plus", text: "\(Money.full(putIn)) is in \(live.count) fixed deposit\(live.count == 1 ? "" : "s")"
+                            + (averageRate.map { ", earning about \(Money.percent($0, digits: 2)) a year on average." } ?? "."))
+                        if let next, let d = next.maturityDate {
+                            PlainLine(icon: "clock", text: "\(Money.full(next.principal)) at \(next.bank) matures on \(Dates.short(d)), \(untilText(d)). Decide whether to renew it or move the money.")
+                        }
+                        PlainLine(icon: "refresh", text: "A cumulative deposit adds its interest to the deposit and pays it all at the end; the others pay it out monthly, quarterly or yearly.")
+                        PlainLine(icon: "shield", text: "The interest counts as income and is taxed at your slab, under either tax regime.")
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                // 4. The details.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 20)], spacing: 20) {
+                    ForEach(fds) { f in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                IconBox(name: "fd")
+                                Text(f.bank).font(.bodyStrong).lineLimit(1)
+                                OwnerLabel(personId: f.personId)
+                                Spacer()
+                            }
+                            Text(Money.full(f.principal)).font(.cardNumber)
+                            ChipRows {
+                                if let r = f.rate { Chip(text: Money.percent(r, digits: 2), size: 11) }
+                                if let p = f.payout, let w = Self.payoutWords[p] { Chip(text: w, size: 11) }
+                                if let m = f.maturityDate { Chip(text: (f.hasMatured(today) ? "Matured " : "Matures ") + Dates.short(m), fill: f.hasMatured(today) ? .coral : .paper, size: 11) }
+                            }
+                            TimeTrack(start: f.startDate, end: f.maturityDate)
+                            HStack {
+                                Text(f.maturityAmount.map { "At maturity \(Money.full($0))" } ?? "At maturity: not known").font(.small)
+                                Spacer()
+                                if let m = f.maturityDate, let left = Dates.daysBetween(today, m) {
+                                    Text(left < 0 ? "Matured" : left == 0 ? "Matures today" : "\(left) days left").font(.tsp(12, 800))
+                                }
+                            }
+                            if let m = f.maturityDate, f.hasMatured(today) {
+                                Text("Matured on \(Dates.short(m)). Mark it closed or renewed.").font(.small).foregroundStyle(Color.muted)
+                            }
+                        }
+                        .card(padding: 16)
+                        .hoverable(.tile).onTapGesture { editing = EditTarget(recordId: f.id, values: EditValues.from(f)) }
                     }
-                    .contentShape(Rectangle())
-                    .hoverable().onTapGesture { editing = EditTarget(recordId: f.id, values: EditValues.from(f)) }
                 }
-            }.tile()
+                // 5. Each person.
+                EachPersonTile(empty: "No fixed deposit") { pid in
+                    let mine = live.filter { $0.personId == pid }
+                    return mine.isEmpty ? nil : Money.full(mine.map { $0.valueToday() }.reduce(0, +))
+                }
+            }
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.fd, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { fds = (try? await app.store.fixedDeposits(person: app.person)) ?? [] }
-    }
-
-    @ViewBuilder func timeLeft(_ f: FixedDeposit) -> some View {
-        if let start = f.startDate, let end = f.maturityDate, let total = Dates.daysBetween(start, end), total > 0,
-           let left = Dates.daysBetween(Dates.today(), end) {
-            HStack(spacing: 8) {
-                BlockMeter(fraction: Double(total - max(left, 0)) / Double(total)).frame(width: 110).scaleEffect(y: 0.7)
-                Text(left <= 0 ? "Done" : "\(left) d").font(.tsp(12, 800))
-            }
-        } else { Text("—") }
     }
 }
 
@@ -342,6 +405,7 @@ struct PPFView: View {
         guard let end = Dates.parseISO(iso) else { return "" }
         let cal = Dates.calendar, today = cal.startOfDay(for: Date())
         if end < today { return "already due" }
+        if cal.isDate(end, inSameDayAs: today) { return "today" }
         if cal.isDate(end, equalTo: today, toGranularity: .month) { return "this month" }
         let c = cal.dateComponents([.year, .month], from: today, to: end)
         let y = c.year ?? 0, m = c.month ?? 0
@@ -443,6 +507,35 @@ struct MetalsView: View {
                 Stat(label: "Physical", value: Money.full(physical), big: true).tile()
                 Stat(label: "Through funds", value: Money.full(viaFunds), big: true).tile()
             }
+            if !items.isEmpty || !funds.isEmpty {
+                // The picture and what it means (the PPF page's layout).
+                let goldGrams = items.filter { $0.metal == "gold" }.compactMap(\.grams).reduce(0, +)
+                let silverGrams = items.filter { $0.metal == "silver" }.compactMap(\.grams).reduce(0, +)
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TileHeader(icon: "gold", title: "What each piece is worth", iconFill: .lime)
+                        AmountBars(items: items.compactMap { m in (m.value ?? m.cost).map {
+                            AmountBars.Item(id: m.id, label: m.description ?? m.form.capitalized, personId: m.personId, amount: $0,
+                                            fill: m.metal == "gold" ? .lime : .paper) } }
+                            + funds.compactMap { h in h.value.map { AmountBars.Item(id: -h.id, label: h.name, personId: h.personId, amount: $0, fill: .navy) } })
+                        HStack(spacing: 14) { Legend(fill: .lime, text: "Gold"); Legend(fill: .paper, text: "Silver"); Legend(fill: .navy, text: "Funds and bonds") }
+                        Spacer(minLength: 0)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                    VStack(alignment: .leading, spacing: 14) {
+                        TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
+                        PlainLine(icon: "gold", text: "\(Money.full(physical + viaFunds)) in gold and silver: "
+                            + [physical > 0 ? "\(Money.full(physical)) as jewellery, coins and bars" : nil,
+                               viaFunds > 0 ? "\(Money.full(viaFunds)) through funds and bonds" : nil].compactMap { $0 }.joined(separator: ", ") + ".")
+                        if goldGrams + silverGrams > 0 {
+                            PlainLine(icon: "plus", text: [goldGrams > 0 ? "\(Money.units(goldGrams)) g of gold" : nil, silverGrams > 0 ? "\(Money.units(silverGrams)) g of silver" : nil]
+                                .compactMap { $0 }.joined(separator: " and ") + " in hand.")
+                        }
+                        PlainLine(icon: "clock", text: "Each piece is worth what you last entered for it; update it when the price of gold moves a lot.")
+                        PlainLine(icon: "chartUp", text: "Gold funds and gold bonds also appear on the Mutual funds and Stocks pages, and are counted once in every total.")
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 TileHeader(icon: "gold", title: "Physical", iconFill: .lime).padding(.bottom, 8)
                 if items.isEmpty { Text("Nothing added yet. Add jewellery, coins or bars by hand.").font(.small).foregroundStyle(Color.muted).padding(.vertical, 6) }
@@ -476,6 +569,13 @@ struct MetalsView: View {
                     .hoverable().onTapGesture { app.screen = h.kind == "mutual_fund" || h.kind == "etf" ? .funds : .stocks }
                 }
             }.tile()
+            if !items.isEmpty || !funds.isEmpty {
+                EachPersonTile(empty: "No gold or silver") { pid in
+                    let pieces: Double = items.filter { $0.personId == pid }.compactMap { (m: MetalItem) -> Double? in m.value ?? m.cost }.reduce(0, +)
+                    let viaFunds: Double = funds.filter { $0.personId == pid }.compactMap(\.value).reduce(0, +)
+                    return pieces + viaFunds > 0 ? Money.full(pieces + viaFunds) : nil
+                }
+            }
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.metal, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
@@ -493,38 +593,89 @@ struct InsuranceView: View {
     @State private var editing: EditTarget?
 
     static let icons = ["life": "shield", "term": "shield", "health": "pulse", "vehicle": "right", "home": "home", "other": "doc"]
+    static func isLife(_ p: InsurancePolicy) -> Bool { ["life", "term"].contains(p.kind) }
 
     var body: some View {
+        let today = Dates.today()
+        // A policy that has ended no longer covers anyone or costs anything, so it leaves the totals; its card stays.
+        let active = policies.filter { ($0.endDate ?? "9999") >= today }
+        let cover = active.compactMap(\.sumAssured).reduce(0, +)
+        let lifeCover = active.filter(Self.isLife).compactMap(\.sumAssured).reduce(0, +)
+        let healthCover = active.filter { $0.kind == "health" }.compactMap(\.sumAssured).reduce(0, +)
+        let next = active.filter { ($0.nextDue ?? "") >= today }.sorted { ($0.nextDue ?? "") < ($1.nextDue ?? "") }.first
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "Insurance") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["kind": "health", "frequency": "yearly"])) } }
-            HStack(spacing: 20) {
-                Stat(label: "Total cover", value: Money.short(policies.compactMap(\.sumAssured).reduce(0, +)), big: true).tile(.lime)
-                Stat(label: "Premiums a year", value: Money.full(policies.map(yearlyPremium).reduce(0, +)), big: true).tile()
-                Stat(label: "Policies", value: "\(policies.count)", big: true).tile()
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                if policies.isEmpty { EmptyState(icon: "shield", title: "No policies yet", detail: "Add one by hand or upload the policy document.") }
-                else {
-                    ColumnHeader(titles: [("Policy", nil, .leading), ("Cover", 120, .trailing), ("Premium", 150, .trailing), ("Next due", 130, .trailing), ("Ends", 100, .trailing)])
+            if policies.isEmpty {
+                EmptyState(icon: "shield", title: "No policies yet", detail: "Add one by hand or upload the policy document.").tile()
+            } else {
+                // 1. Headline numbers.
+                HStack(alignment: .top, spacing: 20) {
+                    Stat(label: "Total cover", value: Money.short(cover), big: true).frame(maxWidth: .infinity, alignment: .leading).tile(.lime)
+                    Stat(label: "Premiums a year", value: Money.full(active.map(yearlyPremium).reduce(0, +)), big: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).tile()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Stat(label: "Next premium", value: next?.nextDue.map { Dates.short($0) } ?? "None due", big: true)
+                        if let d = next?.nextDue { Chip(text: untilText(d), fill: (Dates.daysBetween(today, d) ?? 99) <= 30 ? .coral : .lime, size: 12) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).tile()
                 }
-                ForEach(policies) { p in
-                    ListRow {
-                        HStack(spacing: 8) {
-                            IconBox(name: Self.icons[p.kind] ?? "shield", fill: .paper, size: 32, radius: 9)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(p.insurer).font(.bodyStrong)
-                                HStack(spacing: 6) { Chip(text: p.kind.capitalized, size: 11); OwnerLabel(personId: p.personId) }
+                // 2. The picture and 3. what it means.
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TileHeader(icon: "shield", title: "What each policy covers")
+                        AmountBars(items: active.compactMap { p in
+                            p.sumAssured.map { AmountBars.Item(id: p.id, label: p.insurer + " · " + p.kind.capitalized, personId: p.personId,
+                                                                amount: $0, fill: Self.isLife(p) ? .navy : (p.kind == "health" ? .lime : .paper)) }
+                        })
+                        HStack(spacing: 14) { Legend(fill: .navy, text: "Life and term"); Legend(fill: .lime, text: "Health"); Legend(fill: .paper, text: "Other") }
+                        Spacer(minLength: 0)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                    VStack(alignment: .leading, spacing: 14) {
+                        TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
+                        PlainLine(icon: "shield", text: [lifeCover > 0 ? "Life and term cover: \(Money.short(lifeCover))." : nil,
+                                                         healthCover > 0 ? "Health cover: \(Money.short(healthCover))." : nil]
+                            .compactMap { $0 }.joined(separator: " ").ifEmpty("\(Money.short(cover)) of cover in all."))
+                        if let next, let d = next.nextDue {
+                            PlainLine(icon: "clock", text: "Next premium: " + (next.premium.map { Money.full($0) + " " } ?? "")
+                                + "to \(next.insurer) on \(Dates.short(d)), \(untilText(d)).")
+                        }
+                        PlainLine(icon: "people", text: "Life and term cover pay the family if the person insured dies; health cover pays hospital bills.")
+                        // Checked 2026-11-12: deductions such as 80C and 80D aren't allowed under the new tax regime
+                        // (incometax.gov.in, Common ITR Filing FAQs).
+                        PlainLine(icon: "plus", text: "Premiums lower your income tax only if you file under the old tax regime.")
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                // 4. The details.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 20)], spacing: 20) {
+                    ForEach(policies) { p in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                IconBox(name: Self.icons[p.kind] ?? "shield", fill: p.kind == "health" ? .lime : .paper)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(p.insurer).font(.bodyStrong).lineLimit(1)
+                                    HStack(spacing: 6) { Chip(text: p.kind.capitalized, size: 11); OwnerLabel(personId: p.personId) }
+                                }
+                                Spacer()
                             }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                        Text(p.sumAssured.map { Money.short($0) } ?? "—").font(.tsp(14, 800)).frame(width: 120, alignment: .trailing)
-                        Text(p.premium.map { Money.full($0) + " " + freq(p.frequency) } ?? "—").font(.tsp(13, 600)).frame(width: 150, alignment: .trailing)
-                        due(p.nextDue).frame(width: 130, alignment: .trailing)
-                        Text(Dates.short(p.endDate)).font(.tsp(13, 600)).frame(width: 100, alignment: .trailing)
+                            Text(p.sumAssured.map { Money.full($0) } ?? "Cover not known").font(.cardNumber)
+                            if let name = p.name, !name.isEmpty { Text(name).font(.small).foregroundStyle(Color.muted).lineLimit(1) }
+                            ChipRows {
+                                if let premium = p.premium { Chip(text: Money.full(premium) + " " + freq(p.frequency), size: 11) }
+                                if (p.endDate ?? "9999") >= today { due(p.nextDue) }
+                                if let end = p.endDate { Chip(text: end < today ? "Ended \(Dates.short(end))" : "Ends \(Dates.short(end))", size: 11) }
+                            }
+                        }
+                        .card(padding: 16)
+                        .hoverable(.tile).onTapGesture { editing = EditTarget(recordId: p.id, values: EditValues.from(p)) }
                     }
-                    .contentShape(Rectangle())
-                    .hoverable().onTapGesture { editing = EditTarget(recordId: p.id, values: EditValues.from(p)) }
                 }
-            }.tile()
+                // 5. Each person.
+                EachPersonTile(empty: "No policy") { pid in
+                    let mine = active.filter { $0.personId == pid }
+                    let known = mine.compactMap(\.sumAssured)
+                    return mine.isEmpty ? nil : (known.isEmpty ? "Cover not known" : Money.short(known.reduce(0, +)) + " cover")
+                }
+            }
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.insurance, id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") { policies = (try? await app.store.insurance(person: app.person)) ?? [] }
@@ -539,8 +690,9 @@ struct InsuranceView: View {
     }
     @ViewBuilder func due(_ d: String?) -> some View {
         if let d, let days = Dates.daysBetween(Dates.today(), d) {
-            Chip(text: days < 0 ? "Overdue" : (days <= 30 ? "In \(days) d" : Dates.short(d)), fill: days <= 30 ? .coral : .paper, size: 11)
-        } else { Text("—") }
+            Chip(text: days < 0 ? "Overdue" : days == 0 ? "Due today" : days == 1 ? "Due tomorrow" : (days <= 30 ? "Due in \(days) days" : "Due \(Dates.short(d))"),
+                 fill: days <= 30 ? .coral : .paper, size: 11)
+        }
     }
 }
 
@@ -556,12 +708,64 @@ struct LoansView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "Loans") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["kind": "home"])) } }
-            HStack(spacing: 20) {
-                Stat(label: "Still to pay", value: Money.full(loans.map(\.outstanding).reduce(0, +)), big: true).tile(.coral)
-                Stat(label: "Monthly payments", value: Money.full(loans.compactMap(\.emi).reduce(0, +)), big: true).tile()
-                Stat(label: "Loans", value: "\(loans.count)", big: true).tile()
-            }
+            let owed = loans.map(\.outstanding).reduce(0, +), monthly = loans.compactMap(\.emi).reduce(0, +)
+            let last = loans.compactMap(\.endDate).max()
+            let nextEnd = loans.filter { ($0.endDate ?? "") >= Dates.today() }.sorted { ($0.endDate ?? "") < ($1.endDate ?? "") }.first
             if loans.isEmpty { EmptyState(icon: "loan", title: "No loans", detail: "Add one by hand or upload a loan statement.").tile() }
+            if !loans.isEmpty {
+                // 1. Headline numbers.
+                HStack(alignment: .top, spacing: 20) {
+                    Stat(label: "Still to pay", value: Money.full(owed), big: true).frame(maxWidth: .infinity, alignment: .leading).tile(.coral)
+                    Stat(label: "Monthly payments", value: Money.full(monthly), big: true).frame(maxWidth: .infinity, alignment: .leading).tile()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Stat(label: "Free of loans", value: last.map { Dates.short($0) } ?? "Not known", big: true)
+                        if let last { Chip(text: untilText(last), fill: .lime, size: 12) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).tile()
+                }
+                // 2. The picture and 3. what it means.
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        TileHeader(icon: "loan", title: "How much is repaid", iconFill: .coral)
+                        ForEach(loans) { l in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text("\(l.lender) · \(l.kind.capitalized)").font(.bodyStrong).lineLimit(1)
+                                    OwnerLabel(personId: l.personId)
+                                    Spacer()
+                                    if let p = l.principal, p > 0, !(l.outstanding == 0 && unread.contains(l.id)) {
+                                        Text(l.outstanding > p ? "More owed than borrowed" : "\(Int(((p - l.outstanding) / p * 100).rounded()))% repaid").font(.tsp(14, 800))
+                                    }
+                                }
+                                if let p = l.principal, p > 0, !(l.outstanding == 0 && unread.contains(l.id)) {
+                                    BlockMeter(fraction: max(0, min(1, (p - l.outstanding) / p)), fill: .navy)
+                                } else {
+                                    Text(l.outstanding == 0 && unread.contains(l.id) ? "Amount owed not read yet." : "Add the amount first borrowed to see how much is repaid.")
+                                        .font(.small).foregroundStyle(Color.muted)
+                                }
+                                if l.startDate != nil || l.endDate != nil {
+                                    HStack {
+                                        Text(l.startDate.map { "Since " + Dates.short($0) } ?? "").font(.tsp(11.5, 700)).foregroundStyle(Color.muted)
+                                        Spacer()
+                                        Text(l.endDate.map { "Ends " + Dates.short($0) } ?? "").font(.tsp(11.5, 700)).foregroundStyle(Color.muted)
+                                    }
+                                }
+                            }
+                        }
+                        HStack(spacing: 14) { Legend(fill: .navy, text: "Repaid"); Legend(fill: .paper, text: "Still owed") }
+                        Spacer(minLength: 0)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                    VStack(alignment: .leading, spacing: 14) {
+                        TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
+                        PlainLine(icon: "loan", text: "\(Money.full(owed)) is still owed on \(loans.count) loan\(loans.count == 1 ? "" : "s")"
+                            + (monthly > 0 ? "; \(Money.full(monthly)) goes out each month." : "."))
+                        if let nextEnd, let d = nextEnd.endDate {
+                            PlainLine(icon: "clock", text: "The \(nextEnd.lender) \(nextEnd.kind) loan ends on \(Dates.short(d)), \(untilText(d)).")
+                        }
+                        PlainLine(icon: "plus", text: "Interest is charged on what is still owed, so paying a little extra early on cuts it the most.")
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 20)], spacing: 20) {
                 ForEach(loans) { l in
                     VStack(alignment: .leading, spacing: 10) {
@@ -583,11 +787,11 @@ struct LoansView: View {
                         }
                         if !notRead, let p = l.principal, p > 0 {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Repaid \(Int(((p - l.outstanding) / p * 100).rounded()))% of \(Money.short(p))").font(.small)
+                                Text(l.outstanding > p ? "More owed than the \(Money.short(p)) borrowed" : "Repaid \(Int(((p - l.outstanding) / p * 100).rounded()))% of \(Money.short(p))").font(.small)
                                 BlockMeter(fraction: max(0, min(1, (p - l.outstanding) / p)), fill: .navy)
                             }
                         }
-                        HStack(spacing: 8) {
+                        ChipRows {
                             if let e = l.emi { Chip(text: "\(Money.full(e)) a month", size: 11) }
                             if let r = l.rate { Chip(text: Money.percent(r, digits: 2), size: 11) }
                             if let end = l.endDate { Chip(text: "Ends \(Dates.short(end))", size: 11) }
@@ -595,8 +799,16 @@ struct LoansView: View {
                         }
                         AsOf(date: l.asOf)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .card(padding: 16)
                     .hoverable(.tile).onTapGesture { editing = EditTarget(recordId: l.id, values: EditValues.from(l)) }
+                }
+            }
+            if !loans.isEmpty {
+                // 5. Each person.
+                EachPersonTile(empty: "No loan") { pid in
+                    let mine = loans.filter { $0.personId == pid }
+                    return mine.isEmpty ? nil : Money.full(mine.map(\.outstanding).reduce(0, +))
                 }
             }
         }
