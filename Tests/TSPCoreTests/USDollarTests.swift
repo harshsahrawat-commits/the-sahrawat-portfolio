@@ -40,6 +40,23 @@ final class USDollarTests: XCTestCase {
         XCTAssertEqual(Portfolio.inDollars(50, us(2, units: 1, price: 50, invested: nil), fx: nil), 50)
     }
 
+    /// One rule for rows, totals and bars: rupees, dollars, or each holding in its own currency.
+    func testShownCurrency() {
+        let usd = us(1, units: 1, price: 50, invested: nil)
+        var inr = us(2, units: 1, price: 9_000, invested: nil)
+        inr.currency = "INR"
+        XCTAssertEqual(Portfolio.shown(50, usd, fx: 90, as: .rupees)?.amount, 4_500)
+        XCTAssertEqual(Portfolio.shown(50, usd, fx: 90, as: .rupees)?.dollars, false)
+        XCTAssertNil(Portfolio.shown(50, usd, fx: nil, as: .rupees), "no rate, no rupee figure (never ₹0)")
+        XCTAssertEqual(Portfolio.shown(9_000, inr, fx: nil, as: .rupees)?.amount, 9_000)
+        XCTAssertEqual(Portfolio.shown(9_000, inr, fx: 90, as: .dollars)?.amount, 100)
+        XCTAssertEqual(Portfolio.shown(9_000, inr, fx: 90, as: .dollars)?.dollars, true)
+        XCTAssertEqual(Portfolio.shown(50, usd, fx: nil, as: .dollars)?.amount, 50)
+        XCTAssertEqual(Portfolio.shown(50, usd, fx: nil, as: .own)?.dollars, true)
+        XCTAssertEqual(Portfolio.shown(9_000, inr, fx: nil, as: .own)?.dollars, false)
+        XCTAssertNil(Portfolio.shown(nil, usd, fx: 90, as: .own))
+    }
+
     func testDollarsWithoutCents() {
         XCTAssertEqual(Money.dollars(1_234.5), "$1,234.50")
         XCTAssertEqual(Money.dollars(1_234.5, cents: false), "$1,235")

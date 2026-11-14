@@ -33,7 +33,7 @@ struct HoldingsView: View {
                                       ("Worth now", 140, .trailing), ("Gain", 130, .trailing), ("As of", 90, .trailing)])
                 ForEach(snap?.lines ?? []) { line in
                     // US stocks in dollars unless the Settings switch asks for rupees; the totals above stay in rupees.
-                    let usd = line.kind == "stock_us" && !app.usInRupees && line.usdValue != nil
+                    let usd = line.kind == "stock_us" && (!app.usInRupees || snap?.fx == nil)
                     ListRow {
                         IconBox(name: Self.iconFor[line.kind] ?? "hold", fill: .paper, size: 36)
                         Text(line.label).font(.bodyStrong).frame(maxWidth: .infinity, alignment: .leading)
@@ -54,10 +54,11 @@ struct HoldingsView: View {
                 }
                 if snap?.lines.contains(where: { $0.kind == "stock_us" }) == true {
                     if snap?.fx == nil {
-                        Text("US holdings are left out of the totals until the dollar rate is fetched.")
+                        Text("US holdings are shown in dollars and left out of the totals until the dollar rate is fetched.")
                             .font(.small).foregroundStyle(Color.muted).padding(.top, 12)
+                    } else {
+                        ExchangeNote(rate: snap?.fx, date: snap?.fxDate).padding(.top, 12)
                     }
-                    ExchangeNote(rate: snap?.fx, date: snap?.fxDate).padding(.top, snap?.fx == nil ? 4 : 12)
                 }
             }
             .tile()
@@ -74,8 +75,8 @@ struct HoldingTable: View {
     @EnvironmentObject var app: AppState
     let holdings: [Holding]
     let fx: Double?
-    /// Show US holdings in dollars (the Settings switch is off); otherwise in rupees at the latest rate (`fx`).
-    var dollars = false
+    /// The currency the rows are in (`Portfolio.shown`): rupees unless the page asks otherwise.
+    var shownAs: Portfolio.Shown = .rupees
     let onEdit: (Holding) -> Void
 
     /// The full table where it fits; in a narrow window (menu open and "Needs you" showing) a shorter one with only
@@ -124,8 +125,10 @@ struct HoldingTable: View {
                     Group {
                         // Buying price and value in the same currency and at the same rate, so the gain leaves currency
                         // movement out (Harsh, 2026-11-14).
-                        if let v = shown(h.value, h), let c = shown(h.cost, h), c > 0 {
-                            VStack(alignment: .trailing, spacing: 4) { ChangeChip(amount: v - c, dollars: inDollars(h)); PercentChip(value: (v - c) / c * 100) }
+                        if let v = shown(h.value, h), let c = shown(h.cost, h), c.amount > 0 {
+                            VStack(alignment: .trailing, spacing: 4) {
+                                ChangeChip(amount: v.amount - c.amount, dollars: v.dollars); PercentChip(value: (v.amount - c.amount) / c.amount * 100)
+                            }
                         } else { Text("—") }
                     }.frame(width: 112, alignment: .trailing)
                 }
@@ -135,20 +138,11 @@ struct HoldingTable: View {
         }
     }
 
-    /// A US holding shown in dollars.
-    func inDollars(_ h: Holding) -> Bool { dollars && h.currency == "USD" }
-
-    /// An amount in the currency this row shows: dollars for a US holding when `dollars`, otherwise rupees (a US
-    /// holding's at the latest rate; nil when that rate isn't known).
-    func shown(_ v: Double?, _ h: Holding) -> Double? {
-        guard let v else { return nil }
-        if h.currency == "USD" && !dollars { return fx.map { v * $0 } }
-        return v
-    }
+    func shown(_ v: Double?, _ h: Holding) -> (amount: Double, dollars: Bool)? { Portfolio.shown(v, h, fx: fx, as: shownAs) }
 
     func amount(_ v: Double?, _ h: Holding, paise: Bool = false) -> String {
         guard let s = shown(v, h) else { return "—" }
-        return inDollars(h) ? Money.dollars(s) : Money.full(s, paise: paise)
+        return s.dollars ? Money.dollars(s.amount) : Money.full(s.amount, paise: paise)
     }
 }
 
@@ -186,18 +180,18 @@ struct HoldingTotals: View {
 
 struct StocksView: View {
     @EnvironmentObject var app: AppState
-    /// India or US, kept while the page is rebuilt (opening Settings to flip the dollars switch once sent it back to India).
-    @AppStorage("tsp.stocksMarket") private var market = "in"
+    var market: String { app.stocksMarket }
     @State private var holdings: [Holding] = []
     @State private var fx: Double?
     @State private var fxDate: String?
     @State private var editing: EditTarget?
 
-    /// The US tab shows dollars unless the Settings switch asks for rupees (Harsh, 2026-11-14).
-    var usd: Bool { market == "us" && !app.usInRupees }
+    /// The US tab shows dollars unless the Settings switch asks for rupees (Harsh, 2026-11-14), and stays in dollars
+    /// while the day's rate isn't known (it would otherwise read ₹0).
+    var usd: Bool { market == "us" && (!app.usInRupees || fx == nil) }
 
     /// A holding's worth in the currency the page shows.
-    func worth(_ h: Holding) -> Double? { usd ? Portfolio.inDollars(h.value, h, fx: fx) : Portfolio.rupees(h, fx: fx) }
+    func worth(_ h: Holding) -> Double? { Portfolio.shown(h.value, h, fx: fx, as: usd ? .dollars : .rupees)?.amount }
 
     func money(_ v: Double) -> String { usd ? Money.dollars(v, cents: false) : Money.full(v) }
 
@@ -216,14 +210,14 @@ struct StocksView: View {
             }
             let list = holdings.filter { market == "us" ? $0.kind == "stock_us" : $0.kind != "stock_us" }
             HoldingTotals(holdings: list, fx: fx, dollars: usd)
-            if market == "us" { ExchangeNote(rate: fx, date: fxDate) }
+            if market == "us" && !list.isEmpty { ExchangeNote(rate: fx, date: fxDate) }
             if !list.isEmpty { pictureAndWords(list) }
             VStack(alignment: .leading) {
                 if list.isEmpty {
                     EmptyState(icon: market == "us" ? "globe" : "chartUp", title: market == "us" ? "No US stocks yet" : "No Indian stocks yet",
                                detail: "They come in from your CAS or broker statement, or add them by hand.")
                 } else {
-                    HoldingTable(holdings: list, fx: fx, dollars: usd) { h in editing = EditTarget(recordId: h.id, values: EditValues.from(h)) }
+                    HoldingTable(holdings: list, fx: fx, shownAs: usd ? .dollars : .rupees) { h in editing = EditTarget(recordId: h.id, values: EditValues.from(h)) }
                 }
             }.tile()
             if !list.isEmpty {
@@ -276,7 +270,7 @@ struct StocksView: View {
     }
 
     func marketButton(_ id: String, _ label: String) -> some View {
-        Button { market = id } label: {
+        Button { app.stocksMarket = id } label: {
             Text(label).font(.tsp(13, 700)).foregroundStyle(market == id ? Color.paper : Color.ink)
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background(Capsule().fill(market == id ? Color.navy : .clear))
@@ -288,6 +282,7 @@ struct StocksView: View {
 struct FundsView: View {
     @EnvironmentObject var app: AppState
     @State private var holdings: [Holding] = []
+    @State private var fx: Double?
     @State private var editing: EditTarget?
 
     var body: some View {
@@ -297,12 +292,15 @@ struct FundsView: View {
                     HStack { Icon(name: "plus", size: 16); Text("Add") }
                 }.buttonStyle(.plainButton)
             }
-            HoldingTotals(holdings: holdings, fx: nil)
+            // The totals in rupees (a US fund at the latest rate); each row in its own currency unless the switch says rupees.
+            HoldingTotals(holdings: holdings, fx: fx)
             VStack(alignment: .leading) {
                 if holdings.isEmpty {
                     EmptyState(icon: "funds", title: "No funds yet", detail: "Your monthly CAS brings in every fund, including 1% Club ones.")
                 } else {
-                    HoldingTable(holdings: holdings, fx: nil) { h in editing = EditTarget(recordId: h.id, values: EditValues.from(h)) }
+                    HoldingTable(holdings: holdings, fx: fx, shownAs: app.usInRupees && fx != nil ? .rupees : .own) { h in
+                        editing = EditTarget(recordId: h.id, values: EditValues.from(h))
+                    }
                     Text("Prices are AMFI's daily NAVs.").font(.small).foregroundStyle(Color.muted).padding(.top, 10)
                 }
             }.tile()
@@ -310,6 +308,7 @@ struct FundsView: View {
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
             holdings = (try? await app.store.holdings(kinds: ["mutual_fund", "etf", "other"], person: app.person)) ?? []
+            fx = holdings.contains { $0.currency == "USD" } ? await app.engine.prices.latestFX()?.rate : nil
         }
     }
 }

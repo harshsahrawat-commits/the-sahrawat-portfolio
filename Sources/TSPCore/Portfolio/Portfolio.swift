@@ -42,11 +42,11 @@ public struct PortfolioSnapshot: Sendable {
     }
 }
 
-/// What `Portfolio.sums` returns for a list of holdings.
+/// What `Portfolio.sums` returns for a list of holdings, in rupees or in dollars as asked.
 public struct HoldingSums: Equatable, Sendable {
-    /// Every holding with a value, in rupees.
+    /// Every holding with a value.
     public var worth = 0.0
-    /// What was paid for the holdings in the gain (those with both a value and a buying price), in rupees.
+    /// What was paid for the holdings in the gain (those with both a value and a buying price).
     public var paid = 0.0
     /// Their worth minus what was paid for them; nil when no holding has both.
     public var gain: Double?
@@ -73,6 +73,23 @@ public enum Portfolio {
         return v
     }
 
+    /// The currency a page shows holdings in: all in rupees (US ones at the latest rate), all in dollars (rupee ones at
+    /// the latest rate), or each in its own (a page of rupee funds with the odd US one).
+    public enum Shown: Sendable { case rupees, dollars, own }
+
+    /// An amount of a holding (its value, price or buying price) as a page shows it, and whether that is in dollars;
+    /// nil when the amount, or the rate it needs, isn't known. Rows, totals and bars all use this, so they agree.
+    public static func shown(_ amount: Double?, _ h: Holding, fx: Double?, as shown: Shown) -> (amount: Double, dollars: Bool)? {
+        guard let amount else { return nil }
+        switch shown {
+        case .dollars: return inDollars(amount, h, fx: fx).map { ($0, true) }
+        case .own: return (amount, h.currency == "USD")
+        case .rupees:
+            if h.currency == "USD" { return fx.map { (amount * $0, false) } }
+            return (amount, false)
+        }
+    }
+
     /// An amount of a holding (its value or buying price) in dollars: as it is for a US holding, at the latest rate for
     /// a rupee one; nil when that rate isn't known.
     public static func inDollars(_ amount: Double?, _ h: Holding, fx: Double?) -> Double? {
@@ -97,8 +114,8 @@ public enum Portfolio {
         out.total = holdings.count
         var gainWorth = 0.0
         for h in holdings {
-            let value = dollars ? inDollars(h.value, h, fx: fx) : rupees(h, fx: fx)
-            let cost = dollars ? inDollars(h.cost, h, fx: fx) : rupeeCost(h, fx: fx)
+            let value = shown(h.value, h, fx: fx, as: dollars ? .dollars : .rupees)?.amount
+            let cost = shown(h.cost, h, fx: fx, as: dollars ? .dollars : .rupees)?.amount
             if let value { out.worth += value }
             if let c = h.cost, c > 0 { out.withBuyingPrice += 1 }
             // A buying price of 0 counts as not known, as in each holding's row.
