@@ -7,25 +7,13 @@ public enum MemoryAuthor: String, Codable, Sendable { case agent, you }
 /// What a memory said for a stretch of days: true from `validFrom` up to the day before `validUntil` (nil: still true).
 /// `personId` nil means the whole household.
 public struct MemoryVersion: Codable, Hashable, Sendable {
-    public var memoryId: Int
-    public var personId: Int?
-    public var kind: MemoryKind
-    public var body: String
-    public var source: String
-    public var changedBy: MemoryAuthor
-    public var validFrom: String
-    public var validUntil: String?
+    public var memoryId: Int, personId: Int?, kind: MemoryKind, body: String, source: String
+    public var changedBy: MemoryAuthor, validFrom: String, validUntil: String?
 }
 
 /// One logged edit. `before` and `after` hold the version(s) it touched.
 public struct MemoryEdit: Codable, Equatable, Sendable {
-    public var id: Int
-    public var memoryId: Int
-    public var at: String
-    public var who: MemoryAuthor?
-    public var action: String
-    public var before: JSONValue?
-    public var after: JSONValue?
+    public var id: Int, memoryId: Int, at: String, who: MemoryAuthor?, action: String, before: JSONValue?, after: JSONValue?
 }
 
 public struct MemoryHistory: Equatable, Sendable {
@@ -319,12 +307,15 @@ public final class MemoryStore: @unchecked Sendable {
 
     func readForgotten() throws -> ForgottenList {
         Self.fileLock.lock(); defer { Self.fileLock.unlock() }
-        return try readForgottenUnlocked()
+        return try loadForgotten()
     }
 
-    private func readForgottenUnlocked() throws -> ForgottenList {
+    /// Callers hold `fileLock`. A list that can't be read stops memory rather than risk bringing a memory back.
+    private func loadForgotten() throws -> ForgottenList {
         guard FileManager.default.fileExists(atPath: forgottenFile.path) else { return ForgottenList() }
-        guard let data = try? Data(contentsOf: forgottenFile), let list = try? Self.fileDecoder.decode(ForgottenList.self, from: data) else {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let data = try? Data(contentsOf: forgottenFile), let list = try? decoder.decode(ForgottenList.self, from: data) else {
             throw MemoryError.unreadableForgottenList
         }
         return list
@@ -333,7 +324,7 @@ public final class MemoryStore: @unchecked Sendable {
     /// Read, change and write the list in one go; the file is replaced whole, so it is never half-written.
     func updateForgotten(_ change: (inout ForgottenList) -> Void) throws {
         Self.fileLock.lock(); defer { Self.fileLock.unlock() }
-        var list = try readForgottenUnlocked()
+        var list = try loadForgotten()
         change(&list)
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -341,12 +332,6 @@ public final class MemoryStore: @unchecked Sendable {
         try encoder.encode(list).write(to: forgottenFile, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: forgottenFile.path)
     }
-
-    private static let fileDecoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.keyDecodingStrategy = .convertFromSnakeCase
-        return d
-    }()
 
     // MARK: - Helpers
 

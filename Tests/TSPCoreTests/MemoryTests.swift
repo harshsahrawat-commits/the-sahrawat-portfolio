@@ -27,13 +27,9 @@ final class MemoryTests: XCTestCase {
         }
     }
 
-    // MARK: - The time rule
-
     func testTimeRuleAndThirtyCases() async throws {
-        let t = try TestDatabase()
-        defer { t.close() }
-        let f = try await family(t)
-        let m = f.memory
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
 
         let job = saved(try await m.remember(person: f.arjun, kind: .fact, body: "Arjun works at Northwind", source: "chat", by: .agent, on: "2025-06-01"))
         // The database itself refuses an overlapping version of one memory, and a range of no days.
@@ -117,34 +113,9 @@ final class MemoryTests: XCTestCase {
         await expectError(.badDay) { _ = try await m.trueOn("2026-02-30") }
     }
 
-    // MARK: - Out of the money records' change log
-
-    func testMemoryStaysOutOfTheChangeLog() async throws {
-        let t = try TestDatabase()
-        defer { t.close() }
-        let f = try await family(t)
-        XCTAssertTrue(Set(Schema.loggedTables).isDisjoint(with: MemorySchema.tables))
-        let triggers = try await t.db.scalarInt(
-            "select count(*) from pg_trigger where not tgisinternal and tgrelid = any(array['memories', 'memory_versions', 'memory_edits']::regclass[])")
-        XCTAssertEqual(triggers, 0)
-
-        let before = try await t.db.scalarInt("select count(*) from change_log")
-        let id = saved(try await f.memory.remember(person: f.riya, kind: .plan, body: "Riya plans a trip to Goa", source: "chat", by: .agent, on: "2026-01-01"))
-        try await f.memory.change(id, to: "Riya plans a trip to Kerala", source: "chat", by: .you, on: "2026-02-01")
-        try await f.memory.correct(id, to: "Riya plans a trip to Kochi", on: "2026-02-01")
-        try await f.memory.end(id, on: "2026-04-01", by: .agent)
-        try await f.memory.forget(id)
-        let after = try await t.db.scalarInt("select count(*) from change_log")
-        XCTAssertEqual(before, after)
-    }
-
-    // MARK: - The real delete
-
     func testForgetLeavesNoTrace() async throws {
-        let t = try TestDatabase()
-        defer { t.close() }
-        let f = try await family(t)
-        let m = f.memory
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
         let marker = "ZEBRAQUARTZ" + String((0..<8).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZ".randomElement()! })
         for day in 1...20 {
             _ = saved(try await m.remember(person: f.kavita, kind: .reminder, body: "Kavita's book club meets on day \(day)", source: "chat", by: .agent, on: "2026-01-01"))
@@ -192,8 +163,7 @@ final class MemoryTests: XCTestCase {
 
     /// ANALYZE leaves an emptied table's old statistics in place, and those can quote a common wording.
     func testForgettingTheLastMemoriesLeavesNoStatistics() async throws {
-        let t = try TestDatabase()
-        defer { t.close() }
+        let t = try TestDatabase(); defer { t.close() }
         let f = try await family(t)
         let marker = "PELICANOPAL" + String((0..<8).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZ".randomElement()! })
         var ids: [Int] = []
@@ -208,10 +178,8 @@ final class MemoryTests: XCTestCase {
     }
 
     func testRestoringAnOldBackupCantBringItBack() async throws {
-        let t = try TestDatabase()
-        defer { t.close() }
-        let f = try await family(t)
-        let m = f.memory
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
         let marker = "QUOKKAMARBLE" + String((0..<8).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZ".randomElement()! })
         let keep = saved(try await m.remember(person: f.arjun, kind: .fact, body: "Arjun's car is blue", source: "chat", by: .agent, on: "2026-01-01"))
         let id = saved(try await m.remember(person: f.arjun, kind: .plan, body: "Arjun is planning a surprise at \(marker)", source: "chat", by: .agent, on: "2026-01-01"))
@@ -236,13 +204,15 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(try filesHolding(marker, in: t.paths.logs), [])
     }
 
-    // MARK: - Edits
-
+    /// Also: memory stays out of the money records' change log, whose old text would defeat a real delete.
     func testEditsKeepHistoryAndTheAgentRespectsYourWording() async throws {
-        let t = try TestDatabase()
-        defer { t.close() }
-        let f = try await family(t)
-        let m = f.memory
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
+        XCTAssertTrue(Set(Schema.loggedTables).isDisjoint(with: MemorySchema.tables))
+        let triggers = try await t.db.scalarInt(
+            "select count(*) from pg_trigger where not tgisinternal and tgrelid = any(array['memories', 'memory_versions', 'memory_edits']::regclass[])")
+        XCTAssertEqual(triggers, 0)
+        let logged = try await t.db.scalarInt("select count(*) from change_log")
 
         // Harsh changing a memory keeps the old version.
         let sip = saved(try await m.remember(person: f.riya, kind: .preference, body: "Riya likes her SIP on the 5th", source: "chat", by: .agent, on: "2026-01-01"))
@@ -291,44 +261,44 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(old.map(\.body), ["Riya likes her SIP on the 5th"])
         let everything = try await m.search("SIP", on: "2026-06-01", allVersions: true)
         XCTAssertEqual(everything.count, 3)
-    }
 
-    // MARK: - No money amounts
+        try await m.end(car, on: "2026-09-01", by: .you)
+        try await m.forget(goal)
+        let loggedAfter = try await t.db.scalarInt("select count(*) from change_log")
+        XCTAssertEqual(loggedAfter, logged)
+    }
 
     func testAmountGuard() async throws {
         let refused = [
             "Arjun's SIP is ₹5000 a month", "Kavita keeps Rs. 20000 in the locker", "Riya's rent is Rs 15000",
             "The car loan EMI is INR 12000", "Arjun owes $300 to a friend", "The US fund is worth USD 4000",
             "Kavita gave 500 rupees to the temple", "Riya spent 40 dollars on books", "Gold bought for 2 lakh",
-            "The flat cost 1.2 crore", "Arjun's bonus was 3 lacs", "The plot is valued at 90 cr",
-            "Riya earns 80k a month", "Kavita's FD is 10 L", "The sofa cost 45 thousand",
-            "The house is worth 1 million", "The fund manages 2 billion", "Arjun's FD is 1,00,000",
-            "Riya has 100,000 in savings", "The insurance cover is 5000000 INR", "The plan costs 999/- per year",
-            "Kavita paid 2500₹ for the repair", "Arjun lent 50$ to Riya", "Riya's laptop was 85,000",
-            "The cook's salary is 12,000", "Rent goes up to rs.18000 in May", "Kavita's pension is 25k",
+            "The flat cost 1.2 crore", "Arjun's bonus was 3 lacs", "The plot is valued at 90 cr", "Riya earns 80k a month",
+            "Kavita's FD is 10 L", "The sofa cost 45 thousand", "The house is worth 1 million", "The fund manages 2 billion",
+            "Arjun's FD is 1,00,000", "Riya has 100,000 in savings", "The insurance cover is 5000000 INR",
+            "The plan costs 999/- per year", "Kavita paid 2500₹ for the repair", "Arjun lent 50$ to Riya",
+            "Riya's laptop was 85,000", "The cook's salary is 12,000", "Rent goes up to rs.18000 in May", "Kavita's pension is 25k",
             "The car will cost 7 lakhs", "Arjun wants to save 2 crores by 2035", "The policy premium is Rs 1,25,000 a year",
         ]
         let allowed = [
-            "Mother is 62", "Kavita turns 63 on 15 March", "Riya's PPF matures in 2031",
-            "Arjun has 2 years left on his car loan", "3 people live in the Gurugram flat", "The SIP date is the 5th of every month",
-            "Riya prefers email statements", "Kavita's policy renews every 12 months", "Arjun plans to retire at 58",
-            "The flat is on the 4th floor", "Riya wants a 2BHK flat in Pune", "Arjun's car insurance renews in March 2027",
-            "Kavita has 2 grandchildren", "The family has 4 bank accounts", "Riya's masters takes 2 years from 2026",
-            "Arjun runs 10 kms on Sundays", "Kavita takes 2 tablets a day", "The FD rate is 7.1%",
-            "Arjun's loan ends on 31/03/2030", "Riya was born in 1998", "The locker is at branch 12",
-            "Kavita visits the doctor every 3 months", "Arjun holds 50 units of the index fund", "The family car is 6 years old",
-            "Riya's flat number is 1203", "Kavita prefers calls after 6 pm", "Review the portfolio on 1 April every year",
-            "Arjun owns 2 plots of land", "Riya's lease ends in 11 months", "Kavita's pension starts at age 60",
+            "Mother is 62", "Kavita turns 63 on 15 March", "Riya's PPF matures in 2031", "Arjun has 2 years left on his car loan",
+            "3 people live in the Gurugram flat", "The SIP date is the 5th of every month", "Riya prefers email statements",
+            "Kavita's policy renews every 12 months", "Arjun plans to retire at 58", "The flat is on the 4th floor",
+            "Riya wants a 2BHK flat in Pune", "Arjun's car insurance renews in March 2027", "Kavita has 2 grandchildren",
+            "The family has 4 bank accounts", "Riya's masters takes 2 years from 2026", "Arjun runs 10 kms on Sundays",
+            "Kavita takes 2 tablets a day", "The FD rate is 7.1%", "Arjun's loan ends on 31/03/2030", "Riya was born in 1998",
+            "The locker is at branch 12", "Kavita visits the doctor every 3 months", "Arjun holds 50 units of the index fund",
+            "The family car is 6 years old", "Riya's flat number is 1203", "Kavita prefers calls after 6 pm",
+            "Review the portfolio on 1 April every year", "Arjun owns 2 plots of land", "Riya's lease ends in 11 months",
+            "Kavita's pension starts at age 60",
         ]
         XCTAssertEqual(refused.count, 30)
         XCTAssertEqual(allowed.count, 30)
         for s in refused { XCTAssertTrue(AmountGuard.holdsAmount(s), "should refuse: \(s)") }
         for s in allowed { XCTAssertFalse(AmountGuard.holdsAmount(s), "should allow: \(s)") }
 
-        let t = try TestDatabase()
-        defer { t.close() }
-        let f = try await family(t)
-        let m = f.memory
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
         await expectError(.holdsAmount) { _ = try await m.remember(person: f.arjun, kind: .fact, body: refused[0], source: "chat", by: .agent, on: "2026-01-01") }
         let id = saved(try await m.remember(person: f.arjun, kind: .fact, body: allowed[0], source: "chat", by: .agent, on: "2026-01-01"))
         await expectError(.holdsAmount) { try await m.change(id, to: refused[1], source: "chat", by: .agent, on: "2026-02-01") }
@@ -341,15 +311,12 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(body, allowed[0])
     }
 
-    // MARK: - Only on PostgreSQL 18, and never in the way of starting
-
     func testGateAndStartup() async throws {
         XCTAssertFalse(MemorySchema.isSupported(serverVersionNum: 170000))
         XCTAssertFalse(MemorySchema.isSupported(serverVersionNum: 179999))
         XCTAssertTrue(MemorySchema.isSupported(serverVersionNum: 180000))
 
-        let t = try TestDatabase()
-        defer { t.close() }
+        let t = try TestDatabase(); defer { t.close() }
         try await Schema.migrate(t.db)
         let off = await MemorySchema.start(t.db, paths: t.paths, serverVersionNum: 170000)
         XCTAssertNil(off)
@@ -393,13 +360,9 @@ final class MemoryTests: XCTestCase {
         await working.stop()
     }
 
-    // MARK: - Speed
-
     func testSpeedWithTenThousandMemories() async throws {
-        let t = try TestDatabase()
-        defer { t.close() }
-        let f = try await family(t)
-        let m = f.memory
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
         try await t.db.execute("insert into memories select from generate_series(1, 10000)")
         try await t.db.execute("""
             insert into memory_versions (memory_id, valid_during, person_id, kind, body, source, changed_by)
@@ -432,38 +395,33 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(left, 9999)
     }
 
-    // MARK: - Helpers
-
-    /// Files under `folder` holding `marker` in any letter case.
-    func filesHolding(_ marker: String, in folder: URL) throws -> [String] {
-        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/grep")
-        p.arguments = ["-r", "-i", "-l", "-a", "-F", "--", marker, folder.path]
-        let out = Pipe()
+    /// Runs a tool and returns its exit status and what it printed.
+    func run(_ tool: URL, _ args: [String]) throws -> (Int32, String) {
+        let p = Process(), out = Pipe()
+        p.executableURL = tool
+        p.arguments = args
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         try p.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        let files = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
-        if p.terminationStatus > 1 && files.isEmpty { XCTFail("the search of \(folder.path) failed") }
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    /// Files under `folder` holding `marker` in any letter case.
+    func filesHolding(_ marker: String, in folder: URL) throws -> [String] {
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+        let (status, text) = try run(URL(fileURLWithPath: "/usr/bin/grep"), ["-r", "-i", "-l", "-a", "-F", "--", marker, folder.path])
+        let files = text.split(separator: "\n").map(String.init)
+        if status > 1 && files.isEmpty { XCTFail("the search of \(folder.path) failed") }
         return files
     }
 
     /// A dump as plain SQL text.
     func plainText(of dump: URL) throws -> String {
-        let p = Process()
-        p.executableURL = PostgresServer.binDirectory()!.appendingPathComponent("pg_restore")
-        p.arguments = ["-f", "-", dump.path]
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        XCTAssertEqual(p.terminationStatus, 0)
-        return String(decoding: data, as: UTF8.self)
+        let (status, text) = try run(PostgresServer.binDirectory()!.appendingPathComponent("pg_restore"), ["-f", "-", dump.path])
+        XCTAssertEqual(status, 0)
+        return text
     }
 
     func scratchFolder() throws -> URL {
