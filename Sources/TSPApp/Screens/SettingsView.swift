@@ -255,7 +255,7 @@ struct SettingsView: View {
             do {
                 let access = file.startAccessingSecurityScopedResource()
                 defer { if access { file.stopAccessingSecurityScopedResource() } }
-                try engine.backup.restore(from: file, passphrase: pass)
+                try await engine.restore(from: file, passphrase: pass)
                 await MainActor.run { working = nil; restoreFile = nil; restorePass = ""; message = "Restored. Type file passwords and sign in to mailboxes again." }
                 await app.reloadPeople()
                 await app.afterChange()
