@@ -34,7 +34,8 @@ struct HoldingsView: View {
                 ForEach(snap?.lines ?? []) { line in
                     // US stocks in dollars unless the Settings switch asks for rupees; the totals above stay in rupees.
                     let usd = line.kind == "stock_us" && (!app.usInRupees || snap?.fx == nil)
-                    ListRow {
+                    // A button, so it answers a click even before the window is in front, and the keyboard.
+                    Button { open(line.kind) } label: { ListRow {
                         IconBox(name: Self.iconFor[line.kind] ?? "hold", fill: .paper, size: 36)
                         Text(line.label).font(.bodyStrong).frame(maxWidth: .infinity, alignment: .leading)
                         Text("\(line.count)").font(.tsp(14, 700)).frame(width: 60, alignment: .trailing)
@@ -46,8 +47,9 @@ struct HoldingsView: View {
                         }.frame(width: 130, alignment: .trailing)
                         AsOf(date: line.oldestDate).frame(width: 90, alignment: .trailing)
                     }
-                    .contentShape(Rectangle())
-                    .hoverable().onTapGesture { if let s = Self.screenFor[line.kind] { app.screen = s } }
+                    .contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .hoverable()
                 }
                 if (snap?.lines ?? []).isEmpty {
                     EmptyState(icon: "hold", title: "Nothing yet", detail: "Upload a statement or add items on each page.")
@@ -67,6 +69,12 @@ struct HoldingsView: View {
             guard let store = app.engine.store, let prices = app.engine.prices else { return }
             snap = try? await Portfolio.snapshot(store: store, prices: prices, person: app.person)
         }
+    }
+
+    /// Opens a kind's page; "Indian stocks" and "US stocks" open Stocks on their own tab.
+    func open(_ kind: String) {
+        if kind == "stock_us" { app.stocksMarket = "us" } else if kind == "stock_in" { app.stocksMarket = "in" }
+        if let s = Self.screenFor[kind] { app.screen = s }
     }
 }
 
@@ -283,6 +291,7 @@ struct FundsView: View {
     @EnvironmentObject var app: AppState
     @State private var holdings: [Holding] = []
     @State private var fx: Double?
+    @State private var fxDate: String?
     @State private var editing: EditTarget?
 
     var body: some View {
@@ -301,6 +310,8 @@ struct FundsView: View {
                     HoldingTable(holdings: holdings, fx: fx, shownAs: app.usInRupees && fx != nil ? .rupees : .own) { h in
                         editing = EditTarget(recordId: h.id, values: EditValues.from(h))
                     }
+                    // Every page with a dollar amount gives the latest rate (Harsh, 2026-11-14).
+                    if holdings.contains(where: { $0.currency == "USD" }) { ExchangeNote(rate: fx, date: fxDate).padding(.top, 10) }
                     Text("Prices are AMFI's daily NAVs.").font(.small).foregroundStyle(Color.muted).padding(.top, 10)
                 }
             }.tile()
@@ -308,7 +319,9 @@ struct FundsView: View {
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
             holdings = (try? await app.store.holdings(kinds: ["mutual_fund", "etf", "other"], person: app.person)) ?? []
-            fx = holdings.contains { $0.currency == "USD" } ? await app.engine.prices.latestFX()?.rate : nil
+            let latest = holdings.contains { $0.currency == "USD" } ? await app.engine.prices.latestFX() : nil
+            fx = latest?.rate
+            fxDate = latest?.date
         }
     }
 }

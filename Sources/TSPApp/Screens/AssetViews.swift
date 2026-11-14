@@ -495,6 +495,8 @@ struct MetalsView: View {
     @EnvironmentObject var app: AppState
     @State private var items: [MetalItem] = []
     @State private var funds: [Holding] = []
+    @State private var fx: Double?
+    @State private var fxDate: String?
     @State private var editing: EditTarget?
     /// The Physical table's width: narrow, it leaves out purity and the date so names have room.
     @State private var tableWidth: CGFloat = MetalsView.lastTableWidth
@@ -503,7 +505,8 @@ struct MetalsView: View {
 
     var body: some View {
         let physical = items.compactMap { $0.value ?? $0.cost }.reduce(0, +)
-        let viaFunds = funds.compactMap(\.value).reduce(0, +)
+        // In rupees: a US gold fund at the latest rate (it was once added as if its dollars were rupees).
+        let viaFunds = funds.compactMap { Portfolio.rupees($0, fx: fx) }.reduce(0, +)
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "Gold and silver") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["metal": "gold", "form": "jewellery"])) } }
             HStack(spacing: 20) {
@@ -521,7 +524,7 @@ struct MetalsView: View {
                         AmountBars(items: items.compactMap { m in (m.value ?? m.cost).map {
                             AmountBars.Item(id: m.id, label: m.description ?? m.form.capitalized, personId: m.personId, amount: $0,
                                             fill: m.metal == "gold" ? .lime : .paper) } }
-                            + funds.compactMap { h in h.value.map { AmountBars.Item(id: -h.id, label: h.name, personId: h.personId, amount: $0, fill: .navy) } })
+                            + funds.compactMap { h in Portfolio.rupees(h, fx: fx).map { AmountBars.Item(id: -h.id, label: h.name, personId: h.personId, amount: $0, fill: .navy) } })
                         HStack(spacing: 14) { Legend(fill: .lime, text: "Gold"); Legend(fill: .paper, text: "Silver"); Legend(fill: .navy, text: "Funds and bonds") }
                         Spacer(minLength: 0)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).tile()
@@ -566,21 +569,30 @@ struct MetalsView: View {
                 Text("These live on the Mutual funds and Stocks pages and are counted once in every total.")
                     .font(.small).foregroundStyle(Color.muted).padding(.bottom, 6)
                 ForEach(funds) { h in
-                    ListRow {
+                    Button {
+                        if h.kind == "mutual_fund" || h.kind == "etf" { app.screen = .funds; return }
+                        app.stocksMarket = h.kind == "stock_us" ? "us" : "in"   // a gold bond is on the India tab
+                        app.screen = .stocks
+                    } label: { ListRow {
                         Chip(text: h.metal == "gold" ? "Gold" : "Silver", fill: .ink, textColor: .paper, size: 11)
                         Text(h.name).font(.bodyStrong).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         OwnerLabel(personId: h.personId)
-                        Text(Money.full(h.value ?? 0)).font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
+                        // A US fund in dollars unless the Settings switch says rupees (Harsh, 2026-11-14).
+                        let shown = Portfolio.shown(h.value, h, fx: fx, as: app.usInRupees && fx != nil ? .rupees : .own)
+                        Text(shown.map { $0.dollars ? Money.dollars($0.amount) : Money.full($0.amount) } ?? "—")
+                            .font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
                         AsOf(date: h.valueDate).frame(width: 80, alignment: .trailing)
                     }
-                    .contentShape(Rectangle())
-                    .hoverable().onTapGesture { app.screen = h.kind == "mutual_fund" || h.kind == "etf" ? .funds : .stocks }
+                    .contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .hoverable()
                 }
+                if funds.contains(where: { $0.currency == "USD" }) { ExchangeNote(rate: fx, date: fxDate).padding(.top, 10) }
             }.tile()
             if !items.isEmpty || !funds.isEmpty {
                 EachPersonTile(empty: "No gold or silver") { pid in
                     let pieces: Double = items.filter { $0.personId == pid }.compactMap { (m: MetalItem) -> Double? in m.value ?? m.cost }.reduce(0, +)
-                    let viaFunds: Double = funds.filter { $0.personId == pid }.compactMap(\.value).reduce(0, +)
+                    let viaFunds: Double = funds.filter { $0.personId == pid }.compactMap { Portfolio.rupees($0, fx: fx) }.reduce(0, +)
                     return pieces + viaFunds > 0 ? Money.full(pieces + viaFunds) : nil
                 }
             }
@@ -589,6 +601,9 @@ struct MetalsView: View {
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
             items = (try? await app.store.metals(person: app.person)) ?? []
             funds = (try? await app.store.metalFunds(person: app.person)) ?? []
+            let latest = funds.contains { $0.currency == "USD" } ? await app.engine.prices.latestFX() : nil
+            fx = latest?.rate
+            fxDate = latest?.date
         }
     }
 }
