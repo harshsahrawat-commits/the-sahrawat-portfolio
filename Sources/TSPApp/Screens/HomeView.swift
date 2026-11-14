@@ -7,7 +7,7 @@ struct HomeView: View {
     @State private var history: [NetWorthPoint] = []
     @State private var moneyIn: [Store.MonthTotal] = []
     @State private var moneyOut: [Store.MonthTotal] = []
-    @State private var upcoming: [Upcoming] = []
+    @State private var upcoming: [ComingUpItem] = []
     @State private var recentDocs: [DocumentRow] = []
     @State private var byPerson: [(Person, Double)] = []
     /// The page's width. With the menu and "Needs you" open, a 1,260-wide window leaves about 560 for Home; side-by-side
@@ -16,13 +16,6 @@ struct HomeView: View {
     /// Kept between visits, so Home opens in the right layout instead of switching after its first frame.
     @MainActor static var lastWidth: CGFloat = 1_000
 
-    struct Upcoming: Identifiable, Hashable {
-        var id: String
-        var icon: String
-        var title: String
-        var date: String
-        var amount: Double?
-    }
 
     var greetingName: String {
         app.people.first { $0.label.lowercased() == "me" }?.name.split(separator: " ").first.map(String.init) ?? ""
@@ -75,37 +68,15 @@ struct HomeView: View {
             if let s = try? await Portfolio.snapshot(store: store, prices: prices, person: p.id) { people.append((p, s.net)) }
         }
         byPerson = people
-        // Dates coming up in the next 60 days.
-        let today = Dates.today(), limit = Dates.addDays(today, 60) ?? today
-        var items: [Upcoming] = []
-        for f in (try? await store.fixedDeposits(person: app.person)) ?? [] {
-            if let d = f.maturityDate, d >= today, d <= limit { items.append(.init(id: "fd\(f.id)", icon: "fd", title: "\(f.bank) FD matures", date: d, amount: f.maturityAmount ?? f.principal)) }
-        }
-        for p in (try? await store.insurance(person: app.person)) ?? [] {
-            // A policy that has ended asks for no more premiums: none due after its end date.
-            if let d = p.nextDue, d >= today, d <= limit, p.endDate.map({ d <= $0 }) ?? true {
-                items.append(.init(id: "in\(p.id)", icon: "shield", title: "\(p.insurer) premium", date: d, amount: p.premium))
-            }
-        }
-        for l in (try? await store.loans(person: app.person)) ?? [] {
-            // A loan that has ended or is paid off has no more EMIs.
-            if l.outstanding <= 0 || (l.endDate.map { $0 < today } ?? false) { continue }
-            if let day = l.emiDay, let emi = l.emi {
-                let c = Dates.calendar
-                var comps = c.dateComponents([.year, .month], from: Date()); comps.day = min(day, 28)
-                if var d = c.date(from: comps) {
-                    if Dates.iso(d) < today { d = c.date(byAdding: .month, value: 1, to: d) ?? d }
-                    // As with premiums: none due after the loan's end date.
-                    if l.endDate.map({ Dates.iso(d) <= $0 }) ?? true {
-                        items.append(.init(id: "ln\(l.id)", icon: "loan", title: "\(l.lender) EMI", date: Dates.iso(d), amount: emi))
-                    }
-                }
-            }
-        }
-        for pr in (try? await store.properties()) ?? [] where pr.share(for: app.person) > 0 {
-            if let d = pr.taxDue, d >= today, d <= limit { items.append(.init(id: "pt\(pr.id)", icon: "prop", title: "\(pr.name) property tax", date: d, amount: pr.propertyTaxYearly)) }
-        }
-        upcoming = items.sorted { $0.date < $1.date }
+        // Dates coming up in the next 60 days (the rules are in TSPCore, ComingUp).
+        let unreadLoans = Set(((try? await store.openReviews()) ?? []).filter { $0.entityTable == "loans" }.compactMap(\.entityId))
+        upcoming = ComingUp.items(today: Dates.today(),
+                                  deposits: (try? await store.fixedDeposits(person: app.person)) ?? [],
+                                  policies: (try? await store.insurance(person: app.person)) ?? [],
+                                  loans: (try? await store.loans(person: app.person)) ?? [],
+                                  unreadLoans: unreadLoans,
+                                  properties: (try? await store.properties()) ?? [],
+                                  person: app.person)
     }
 
     // MARK: Tiles
@@ -235,21 +206,11 @@ struct HomeView: View {
                     Spacer(minLength: 4)
                     if let a = u.amount { Text(Money.full(a)).font(.tsp(13, 800)).lineLimit(1).fixedSize() }
                     let days = Dates.daysBetween(Dates.today(), u.date) ?? 0
-                    Chip(text: Self.when(days, u.date), fill: days <= 7 ? .coral : .paper, size: 12).fixedSize()
+                    Chip(text: ComingUp.when(daysAway: days, date: u.date), fill: days <= 7 ? .coral : .paper, size: 12).fixedSize()
                 }
             }
         }
         .tile()
-    }
-
-    /// "Today", "Tomorrow", "In 3 days" within a week; the date after that.
-    static func when(_ days: Int, _ date: String) -> String {
-        switch days {
-        case ...0: "Today"
-        case 1: "Tomorrow"
-        case 2...7: "In \(days) days"
-        default: Dates.short(date)
-        }
     }
 
     var peopleTile: some View {
