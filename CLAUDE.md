@@ -30,7 +30,7 @@ Before opening a pull request:
 3. For any screen change, test and verify it in the running app yourself (rule two). Run it after step 2, on made-up data only, with both `TSP_DATA_DIR` and `TSP_DEMO=1` set:
    `TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 TSP_SNAPSHOT_DIR=/tmp/tsp-shots "$(swift build --show-bin-path)/TSPApp"`
    Press the buttons and fill in the forms the change touches, check what was saved, and look at every changed screen at full and narrow window widths, for Everyone and for one person. A debug run can click and type inside the app's own window, which needs no screen-recording or accessibility permission. Say in the pull request what you did and what you saw. Harsh is asked to look only for matters of taste, never to find bugs.
-4. When the work is finished, check it once with `/code-review high` and fix what `docs/code-review.md` calls a bug. This self-check is not the review.
+4. In a Claude Code project, when the work is finished, check it once with `/code-review high` and fix what `docs/code-review.md` calls a bug. This self-check is not the review. Outside a project there is no separate self-check: `docs/code-review.md` says how the builder starts the review.
 5. Fill in the pull request template, with the test results pasted in.
 
 Reviewing follows `docs/code-review.md`, imported at the end of this file. It replaced `REVIEW.md` on 2026-11-14.
