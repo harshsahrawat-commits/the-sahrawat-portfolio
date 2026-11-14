@@ -20,11 +20,13 @@ This file is the owner's standard for every repository. Everything above "This p
     ```
     git fetch origin main
     git worktree add --detach ../review-<short sha> origin/main
-    (cd ../review-<short sha> && claude -p "You are the second reviewer of pull request <number> at commit <full sha>. Follow docs/code-review.md, The reviewer's steps, as a second session. You wrote none of this change." --permission-mode auto --permission-prompts none --effort xhigh)
+    (cd ../review-<short sha> && claude -p "You are the second reviewer of pull request <number> at commit <full sha>. Follow docs/code-review.md, The reviewer's steps, as a second session. You wrote none of this change." --permission-mode auto --permission-prompts none --model opus --effort xhigh)
     git worktree remove --force ../review-<short sha>
     ```
 
-    The builder posts that report word for word as the summary comment, answers each finding, and starts a second reviewer again on the new head until the report says "No findings." If the `claude` command is missing or the run is refused, the builder says so to the owner in one line and uses a fresh subagent as the second reader instead; it never asks the owner to open a session.
+    The command names the reviewer's model and effort, and both stay in it. A session started from a shell otherwise takes whichever model that machine's settings name, or the default model when no setting reaches it, so an unnamed reviewer can run on a weaker model than the owner chose. The owner asks for a reviewer on at least `opus` at extra high effort (12 November 2026): a stronger model may take its place in the command, never a weaker one.
+
+    The builder posts that report word for word as the summary comment, answers each finding, and starts a second reviewer again on the new head until the report says "No findings." If the `claude` command is missing or the run is refused, the builder says so to the owner in one line and uses a fresh subagent as the second reader instead, given the same model and effort; it never asks the owner to open a session.
 
 ## What a reviewer may report
 
