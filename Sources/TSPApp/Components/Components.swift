@@ -29,12 +29,16 @@ struct ChangeChip: View {
     let amount: Double
     var suffix: String = ""
     var short = true
+    /// The amount is in dollars (a US holding shown in dollars).
+    var dollars = false
 
     var body: some View {
         let up = amount >= 0
         HStack(spacing: 5) {
             Triangle(up: up).fill(Color.ink).frame(width: 9, height: 8)
-            Text((short ? Money.short(abs(amount)) : Money.full(abs(amount))) + suffix).font(.chip).lineLimit(1)
+            // Dollars: whole dollars, with cents under $100 so a small change never reads "$0".
+            Text((dollars ? Money.dollars(abs(amount), cents: abs(amount) < 100) : short ? Money.short(abs(amount)) : Money.full(abs(amount))) + suffix)
+                .font(.chip).lineLimit(1)
         }
         .foregroundStyle(Color.ink)
         .padding(.horizontal, 10).padding(.vertical, 3)

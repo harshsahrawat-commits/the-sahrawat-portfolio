@@ -62,6 +62,13 @@ final class AppState: ObservableObject {
     @Published var unlockMessage: String?
     @Published var people: [Person] = []
     @Published var person: Int? = nil { didSet { if oldValue != person { bump() } } }
+    /// US amounts in rupees at the latest rate instead of dollars. One switch in Settings, dollars by default (Harsh,
+    /// 2026-11-14: "they just have a toggle button in the settings ... between the US dollar and the rupee").
+    @Published var usInRupees = UserDefaults.standard.bool(forKey: "tsp.usInRupees") {
+        didSet { UserDefaults.standard.set(usInRupees, forKey: "tsp.usInRupees") }
+    }
+    /// The Stocks page's India or US tab, kept while pages are rebuilt (opening Settings once sent it back to India).
+    @Published var stocksMarket = "in"
     @Published var screen: Screen = .home
     @Published var needs: [NeedsYou] = []
     @Published var refresh = 0

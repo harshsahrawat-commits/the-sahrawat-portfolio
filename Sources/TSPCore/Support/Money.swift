@@ -48,16 +48,17 @@ public enum Money {
         }
     }
 
-    /// US dollars with western grouping.
-    public static func dollars(_ value: Double) -> String {
+    /// US dollars with western grouping: "$1,234.50", or "$1,235" with `cents: false` for totals and bars.
+    public static func dollars(_ value: Double, cents: Bool = true) -> String {
         let f = NumberFormatter()
         f.numberStyle = .decimal
-        f.minimumFractionDigits = 2
-        f.maximumFractionDigits = 2
+        f.minimumFractionDigits = cents ? 2 : 0
+        f.maximumFractionDigits = cents ? 2 : 0
+        f.roundingMode = .halfUp
         f.usesGroupingSeparator = true
         f.groupingSeparator = ","
         f.decimalSeparator = "."
-        return (value < 0 ? "-$" : "$") + (f.string(from: NSNumber(value: abs(value))) ?? "0.00")
+        return (value < 0 ? "-$" : "$") + (f.string(from: NSNumber(value: abs(value))) ?? (cents ? "0.00" : "0"))
     }
 
     public static func units(_ value: Double) -> String {

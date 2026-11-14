@@ -10,7 +10,12 @@ public struct PortfolioSnapshot: Sendable {
         public var cost: Double?
         public var count: Int
         public var oldestDate: String?
+        /// US stocks only: the same figures in dollars, as bought and as worth now (Harsh, 2026-11-14: US amounts show
+        /// in dollars unless the Settings switch asks for rupees). The rupee `value` above is what the totals use.
+        public var usdValue: Double? = nil
+        public var usdCost: Double? = nil
         public var gain: Double? { cost.map { value - $0 } }
+        public var usdGain: Double? { usdCost.map { (usdValue ?? 0) - $0 } }
     }
 
     public var lines: [Line]
@@ -37,11 +42,11 @@ public struct PortfolioSnapshot: Sendable {
     }
 }
 
-/// What `Portfolio.sums` returns for a list of holdings.
+/// What `Portfolio.sums` returns for a list of holdings, in rupees or in dollars as asked.
 public struct HoldingSums: Equatable, Sendable {
-    /// Every holding with a value, in rupees.
+    /// Every holding with a value.
     public var worth = 0.0
-    /// What was paid for the holdings in the gain (those with both a value and a buying price), in rupees.
+    /// What was paid for the holdings in the gain (those with both a value and a buying price).
     public var paid = 0.0
     /// Their worth minus what was paid for them; nil when no holding has both.
     public var gain: Double?
@@ -68,6 +73,45 @@ public enum Portfolio {
         return v
     }
 
+    /// The currency a page shows holdings in: all in rupees (US ones at the latest rate), all in dollars (rupee ones at
+    /// the latest rate), or each in its own (a page of rupee funds with the odd US one).
+    public enum Shown: Sendable { case rupees, dollars, own }
+
+    /// An amount of a holding (its value, price or buying price) as a page shows it, and whether that is in dollars;
+    /// nil when the amount, or the rate it needs, isn't known. Rows, totals and bars all use this, so they agree.
+    public static func shown(_ amount: Double?, _ h: Holding, fx: Double?, as shown: Shown) -> (amount: Double, dollars: Bool)? {
+        guard let amount else { return nil }
+        switch shown {
+        case .dollars: return inDollars(amount, h, fx: fx).map { ($0, true) }
+        case .own: return (amount, h.currency == "USD")
+        case .rupees:
+            if h.currency == "USD" { return fx.map { (amount * $0, false) } }
+            return (amount, false)
+        }
+    }
+
+    /// What a list of holdings is worth in rupees, a US one at the latest rate (left out while that rate isn't known).
+    /// Gold and silver's "Through funds" once added a US gold fund's dollars as if they were rupees.
+    public static func rupeeWorth(_ holdings: [Holding], fx: Double?) -> Double { sums(holdings, fx: fx).worth }
+
+    /// The Stocks tab a kind of holding is on: "us" for US stocks, "in" for Indian stocks and bonds; nil for kinds
+    /// Stocks doesn't list. A row elsewhere that opens Stocks picks this tab.
+    public static func stocksTab(for kind: String) -> String? {
+        switch kind {
+        case "stock_us": "us"
+        case "stock_in", "gold_bond", "bond": "in"
+        default: nil
+        }
+    }
+
+    /// An amount of a holding (its value or buying price) in dollars: as it is for a US holding, at the latest rate for
+    /// a rupee one; nil when that rate isn't known.
+    public static func inDollars(_ amount: Double?, _ h: Holding, fx: Double?) -> Double? {
+        guard let amount else { return nil }
+        if h.currency == "USD" { return amount }
+        return fx.flatMap { $0 > 0 ? amount / $0 : nil }
+    }
+
     public static func rupeeCost(_ h: Holding, fx: Double?) -> Double? {
         guard let c = h.cost else { return nil }
         if h.currency == "USD" { return fx.map { c * $0 } }
@@ -76,12 +120,16 @@ public enum Portfolio {
 
     /// Totals for a list of holdings, as the Stocks and Mutual funds pages show them. The gain counts only holdings
     /// with both a value and a buying price: a holding with no buying price once showed its whole worth as gain.
-    public static func sums(_ holdings: [Holding], fx: Double?) -> HoldingSums {
+    /// - Parameter dollars: total in dollars: a US holding as it is, a rupee one at the latest rate (`fx`). Otherwise in
+    ///   rupees, a US holding at the latest rate. Either way buying price and value use the same rate, so the gain
+    ///   leaves currency movement out (Harsh, 2026-11-14).
+    public static func sums(_ holdings: [Holding], fx: Double?, dollars: Bool = false) -> HoldingSums {
         var out = HoldingSums()
         out.total = holdings.count
         var gainWorth = 0.0
         for h in holdings {
-            let value = rupees(h, fx: fx), cost = rupeeCost(h, fx: fx)
+            let value = shown(h.value, h, fx: fx, as: dollars ? .dollars : .rupees)?.amount
+            let cost = shown(h.cost, h, fx: fx, as: dollars ? .dollars : .rupees)?.amount
             if let value { out.worth += value }
             if let c = h.cost, c > 0 { out.withBuyingPrice += 1 }
             // A buying price of 0 counts as not known, as in each holding's row.
@@ -105,8 +153,14 @@ public enum Portfolio {
             // A cost only when every holding has both a value and a buying price, so the gain never sets a cost
             // against a holding with no value (or a value against no cost).
             let sums = sums(hs, fx: fx?.rate)
-            lines.append(.init(kind: kind, label: labels[kind]!, value: sums.worth, cost: sums.counted == hs.count ? sums.paid : nil,
-                               count: hs.count, oldestDate: hs.compactMap(\.valueDate).min()))
+            var line = PortfolioSnapshot.Line(kind: kind, label: labels[kind]!, value: sums.worth, cost: sums.counted == hs.count ? sums.paid : nil,
+                                              count: hs.count, oldestDate: hs.compactMap(\.valueDate).min())
+            if kind == "stock_us" {
+                let usd = Portfolio.sums(hs, fx: fx?.rate, dollars: true)
+                line.usdValue = usd.worth
+                line.usdCost = usd.counted == hs.count ? usd.paid : nil
+            }
+            lines.append(line)
         }
         holdingLine("stock_in") { $0.kind == "stock_in" || (["gold_bond", "bond"].contains($0.kind)) }
         holdingLine("stock_us") { $0.kind == "stock_us" }

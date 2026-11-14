@@ -71,6 +71,8 @@ struct AmountBars: View {
         let fill: Color
     }
     let items: [Item]
+    /// The amounts are in dollars.
+    var dollars = false
 
     var body: some View {
         let top = max(items.map(\.amount).max() ?? 1, 1)
@@ -81,7 +83,7 @@ struct AmountBars: View {
                         Text(item.label).font(.bodyStrong).lineLimit(1)
                         OwnerLabel(personId: item.personId)
                         Spacer()
-                        Text(Money.short(item.amount)).font(.tsp(14, 800))
+                        Text(dollars ? Money.dollars(item.amount, cents: false) : Money.short(item.amount)).font(.tsp(14, 800))
                     }
                     GeometryReader { g in
                         RoundedRectangle(cornerRadius: 6).fill(item.fill)
@@ -91,6 +93,31 @@ struct AmountBars: View {
                 }
             }
         }
+    }
+}
+
+/// The latest dollar rate, small, on every page that shows US amounts (Harsh, 2026-11-14: "show it as dollars only,
+/// with a small exchange rate").
+struct ExchangeNote: View {
+    @EnvironmentObject var app: AppState
+    let rate: Double?
+    let date: String?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Icon(name: "globe", size: 14)
+            Text(Self.text(rate: rate, date: date, rupees: app.usInRupees)).font(.small).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(Color.muted)
+    }
+
+    static func text(rate: Double?, date: String?, rupees: Bool) -> String {
+        guard let rate else {
+            return rupees ? "Today's dollar rate isn't known yet, so US amounts can't be shown in rupees." : "Today's dollar rate isn't known yet."
+        }
+        let r = "1 US dollar = \(Money.full(rate, paise: true))" + (date.map { " (\(Dates.short($0)))" } ?? "")
+        return r + (rupees ? ". US amounts are shown in rupees at this rate; Settings can show them in dollars."
+                           : ". US amounts are in dollars; Settings can show them in rupees.")
     }
 }
 
