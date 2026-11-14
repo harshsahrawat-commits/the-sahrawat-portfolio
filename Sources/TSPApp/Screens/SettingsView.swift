@@ -216,6 +216,9 @@ struct SettingsView: View {
 
     var general: some View {
         section("General", "gear") {
+            Toggle("Show US amounts in rupees", isOn: $app.usInRupees).toggleStyle(.switch).font(.small)
+            Text("Off: US stocks show in dollars. On: in rupees at the latest exchange rate. The family's totals are always in rupees.")
+                .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
             Toggle("Open TSP when the Mac starts", isOn: $openAtLogin)
                 .toggleStyle(.switch).font(.small)
                 .onChange(of: openAtLogin) { _, on in
