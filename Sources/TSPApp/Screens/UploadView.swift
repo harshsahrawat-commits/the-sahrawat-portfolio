@@ -290,17 +290,22 @@ struct UploadView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(d.fileName).font(.bodyStrong).lineLimit(1)
                         HStack(spacing: 6) {
-                            if let inst = d.institution { Text(inst).font(.small).foregroundStyle(Color.muted) }
-                            if let t = d.docType { Chip(text: Self.typeLabel(t), size: 10.5) }
-                            Chip(text: d.source == "email" ? "Mail" : "Upload", size: 10.5)
+                            // One line: a bank's name once wrapped letter by letter in a narrow window.
+                            if let inst = d.institution { Text(inst).font(.small).foregroundStyle(Color.muted).lineLimit(1) }
+                            if let t = d.docType { Chip(text: Self.typeLabel(t), size: 10.5).fixedSize() }
+                            Chip(text: d.source == "email" ? "Mail" : "Upload", size: 10.5).fixedSize()
                             if let by = d.readBy {
                                 Text("Read by \(by)" + (d.readCost.map { $0 > 0 ? String(format: " · $%.3f", $0) : "" } ?? ""))
                                     .font(.tsp(11, 600)).foregroundStyle(Color.muted).lineLimit(1)
                             }
                         }
+                        // What the read found, or what went wrong, on its own line: beside the buttons it either got
+                        // squeezed to "…" or pushed the page wider than the window.
+                        if let note = d.statusNote, !note.isEmpty {
+                            Text(note).font(.small).foregroundStyle(Color.muted).lineLimit(2).help(note)
+                        }
                     }
-                    Spacer()
-                    Text(d.statusNote ?? "").font(.small).foregroundStyle(Color.muted).lineLimit(1).frame(maxWidth: 300, alignment: .trailing)
+                    Spacer(minLength: 4)
                     if d.status == "locked" { Button("Type password") { app.sheet = .password(d.id) }.buttonStyle(.smallInk) }
                     if d.status == "failed" { Button("Try again") { app.perform { _ = await app.engine.retry(document: d.id) } }.buttonStyle(.smallPlain) }
                     Button { NSWorkspace.shared.open(app.engine.reader.storedURL(d)) } label: { Icon(name: "eye", size: 15) }
@@ -318,17 +323,8 @@ struct UploadView: View {
 }
 
 enum DocumentReaderSummary {
-    static func line(_ s: ImportSummary) -> String {
-        var parts: [String] = []
-        if s.transactions > 0 { parts.append("\(s.transactions) transactions") }
-        if s.holdings > 0 { parts.append("\(s.holdings) holdings") }
-        if s.investmentTransactions > 0 { parts.append("\(s.investmentTransactions) purchases or sales") }
-        if s.others > 0 { parts.append("\(s.others) other items") }
-        if s.duplicates > 0 { parts.append("\(s.duplicates) already known") }
-        if parts.isEmpty { parts.append("Nothing new") }
-        if s.notSure > 0 { parts.append("\(s.notSure) to check") }
-        return parts.joined(separator: " · ")
-    }
+    /// The same words as the file's note on Upload (one copy, in TSPCore).
+    static func line(_ s: ImportSummary) -> String { DocumentReader.summaryLine(s) }
 }
 
 /// Type a locked file's password. It goes only into the Mac keychain.

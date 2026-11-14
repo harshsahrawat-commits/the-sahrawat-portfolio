@@ -108,7 +108,8 @@ struct HoldingTable: View {
                     .frame(minWidth: 150, maxWidth: .infinity, alignment: .leading)
                     if !compact {
                         Text(Money.units(h.units)).font(.tsp(14, 600)).frame(width: 84, alignment: .trailing)
-                        Text(amount(h.cost, h)).font(.tsp(14, 600)).frame(width: 106, alignment: .trailing)
+                        // A buying price of 0 is not known, as in the totals above.
+                        Text(amount(h.cost.flatMap { $0 > 0 ? $0 : nil }, h)).font(.tsp(14, 600)).frame(width: 106, alignment: .trailing)
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(h.lastPrice.map { dollars ? Money.dollars($0) : Money.full($0, paise: true) } ?? "—").font(.tsp(14, 600))
                             AsOf(date: h.valueDate)
@@ -136,19 +137,30 @@ struct HoldingTable: View {
     }
 }
 
-/// Totals strip for a list of holdings.
+/// Totals strip for a list of holdings. The gain counts only holdings with a buying price (`Portfolio.sums`).
 struct HoldingTotals: View {
     let holdings: [Holding]
     let fx: Double?
     var body: some View {
-        let value = holdings.compactMap { Portfolio.rupees($0, fx: fx) }.reduce(0, +)
-        let cost = holdings.compactMap { Portfolio.rupeeCost($0, fx: fx) }.reduce(0, +)
+        let sums = Portfolio.sums(holdings, fx: fx)
         HStack(spacing: 20) {
-            Stat(label: "Worth now", value: Money.full(value), big: true).tile(.lime)
-            Stat(label: "Paid", value: Money.full(cost), big: true).tile()
+            Stat(label: "Worth now", value: Money.full(sums.worth), big: true).tile(.lime)
+            // "Paid" and "Gain" cover the same holdings. "Not known" when there are holdings but none can be counted;
+            // an empty list is simply ₹0.
+            Stat(label: "Paid", value: sums.counted > 0 || sums.total == 0 ? Money.full(sums.paid) : "Not known", big: true).tile()
             VStack(alignment: .leading, spacing: 6) {
                 Text("Gain").font(.small).foregroundStyle(Color.muted)
-                HStack { ChangeChip(amount: value - cost, short: false); if cost > 0 { PercentChip(value: (value - cost) / cost * 100) } }
+                if let gain = sums.gain {
+                    HStack { ChangeChip(amount: gain, short: false); if let p = sums.gainPercent { PercentChip(value: p) } }
+                } else {
+                    Text(sums.total > 0 ? "Not known" : "—").font(.cardNumber)
+                }
+                if sums.counted < sums.total {
+                    Text(sums.counted > 0 ? "Paid and gain count \(sums.counted) of \(sums.total). The rest have no buying price or no price yet."
+                         : sums.withBuyingPrice == 0 ? "Add what you paid to see the gain."
+                         : "None has both a buying price and a price yet.")
+                        .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                }
             }.tile()
         }
     }

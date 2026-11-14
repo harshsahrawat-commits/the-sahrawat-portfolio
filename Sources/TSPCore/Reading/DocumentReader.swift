@@ -233,12 +233,14 @@ public final class DocumentReader: @unchecked Sendable {
         }
     }
 
-    static func summaryLine(_ s: ImportSummary) -> String {
+    /// What a read added, in words: "1 transaction · 3 holdings". Shown on Upload.
+    public static func summaryLine(_ s: ImportSummary) -> String {
+        func count(_ n: Int, _ one: String, _ many: String) -> String { "\(n) \(n == 1 ? one : many)" }
         var parts: [String] = []
-        if s.transactions > 0 { parts.append("\(s.transactions) transactions") }
-        if s.holdings > 0 { parts.append("\(s.holdings) holdings") }
-        if s.investmentTransactions > 0 { parts.append("\(s.investmentTransactions) purchases or sales") }
-        if s.others > 0 { parts.append("\(s.others) other items") }
+        if s.transactions > 0 { parts.append(count(s.transactions, "transaction", "transactions")) }
+        if s.holdings > 0 { parts.append(count(s.holdings, "holding", "holdings")) }
+        if s.investmentTransactions > 0 { parts.append(count(s.investmentTransactions, "purchase or sale", "purchases or sales")) }
+        if s.others > 0 { parts.append(count(s.others, "other item", "other items")) }
         if s.duplicates > 0 { parts.append("\(s.duplicates) already known") }
         if parts.isEmpty { parts.append("Nothing new") }
         if s.notSure > 0 { parts.append("\(s.notSure) to check") }
