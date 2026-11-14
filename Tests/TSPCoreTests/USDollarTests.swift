@@ -57,6 +57,27 @@ final class USDollarTests: XCTestCase {
         XCTAssertNil(Portfolio.shown(nil, usd, fx: 90, as: .own))
     }
 
+    /// Gold and silver's "Through funds": a US gold fund counts in rupees at the latest rate. The old sum of raw values
+    /// gave 200 + 45,000 = 45,200 here.
+    func testAUSGoldFundCountsInRupees() {
+        var indian = us(1, units: 100, price: 450, invested: nil)
+        indian.currency = "INR"; indian.kind = "etf"; indian.metal = "gold"
+        var american = us(2, units: 10, price: 20, invested: 150)
+        american.kind = "etf"; american.metal = "gold"
+        XCTAssertEqual(Portfolio.rupeeWorth([indian, american], fx: 90), 45_000 + 18_000)
+        XCTAssertEqual(Portfolio.rupeeWorth([indian, american], fx: nil), 45_000, "without the rate the US fund is left out, never counted as rupees")
+    }
+
+    /// A row elsewhere that opens Stocks picks the tab its holding is on.
+    func testStocksTabForEachKind() {
+        XCTAssertEqual(Portfolio.stocksTab(for: "stock_us"), "us")
+        XCTAssertEqual(Portfolio.stocksTab(for: "stock_in"), "in")
+        XCTAssertEqual(Portfolio.stocksTab(for: "gold_bond"), "in")
+        XCTAssertEqual(Portfolio.stocksTab(for: "bond"), "in")
+        XCTAssertNil(Portfolio.stocksTab(for: "mutual_fund"))
+        XCTAssertNil(Portfolio.stocksTab(for: "etf"))
+    }
+
     func testDollarsWithoutCents() {
         XCTAssertEqual(Money.dollars(1_234.5), "$1,234.50")
         XCTAssertEqual(Money.dollars(1_234.5, cents: false), "$1,235")

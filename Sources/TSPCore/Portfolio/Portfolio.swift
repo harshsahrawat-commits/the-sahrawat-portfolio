@@ -90,6 +90,20 @@ public enum Portfolio {
         }
     }
 
+    /// What a list of holdings is worth in rupees, a US one at the latest rate (left out while that rate isn't known).
+    /// Gold and silver's "Through funds" once added a US gold fund's dollars as if they were rupees.
+    public static func rupeeWorth(_ holdings: [Holding], fx: Double?) -> Double { sums(holdings, fx: fx).worth }
+
+    /// The Stocks tab a kind of holding is on: "us" for US stocks, "in" for Indian stocks and bonds; nil for kinds
+    /// Stocks doesn't list. A row elsewhere that opens Stocks picks this tab.
+    public static func stocksTab(for kind: String) -> String? {
+        switch kind {
+        case "stock_us": "us"
+        case "stock_in", "gold_bond", "bond": "in"
+        default: nil
+        }
+    }
+
     /// An amount of a holding (its value or buying price) in dollars: as it is for a US holding, at the latest rate for
     /// a rupee one; nil when that rate isn't known.
     public static func inDollars(_ amount: Double?, _ h: Holding, fx: Double?) -> Double? {

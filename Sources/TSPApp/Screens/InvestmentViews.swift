@@ -73,7 +73,7 @@ struct HoldingsView: View {
 
     /// Opens a kind's page; "Indian stocks" and "US stocks" open Stocks on their own tab.
     func open(_ kind: String) {
-        if kind == "stock_us" { app.stocksMarket = "us" } else if kind == "stock_in" { app.stocksMarket = "in" }
+        if let tab = Portfolio.stocksTab(for: kind) { app.stocksMarket = tab }
         if let s = Self.screenFor[kind] { app.screen = s }
     }
 }

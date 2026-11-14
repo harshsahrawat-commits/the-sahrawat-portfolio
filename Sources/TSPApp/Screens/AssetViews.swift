@@ -506,7 +506,7 @@ struct MetalsView: View {
     var body: some View {
         let physical = items.compactMap { $0.value ?? $0.cost }.reduce(0, +)
         // In rupees: a US gold fund at the latest rate (it was once added as if its dollars were rupees).
-        let viaFunds = funds.compactMap { Portfolio.rupees($0, fx: fx) }.reduce(0, +)
+        let viaFunds = Portfolio.rupeeWorth(funds, fx: fx)
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "Gold and silver") { AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["metal": "gold", "form": "jewellery"])) } }
             HStack(spacing: 20) {
@@ -571,7 +571,7 @@ struct MetalsView: View {
                 ForEach(funds) { h in
                     Button {
                         if h.kind == "mutual_fund" || h.kind == "etf" { app.screen = .funds; return }
-                        app.stocksMarket = h.kind == "stock_us" ? "us" : "in"   // a gold bond is on the India tab
+                        if let tab = Portfolio.stocksTab(for: h.kind) { app.stocksMarket = tab }
                         app.screen = .stocks
                     } label: { ListRow {
                         Chip(text: h.metal == "gold" ? "Gold" : "Silver", fill: .ink, textColor: .paper, size: 11)
@@ -592,7 +592,7 @@ struct MetalsView: View {
             if !items.isEmpty || !funds.isEmpty {
                 EachPersonTile(empty: "No gold or silver") { pid in
                     let pieces: Double = items.filter { $0.personId == pid }.compactMap { (m: MetalItem) -> Double? in m.value ?? m.cost }.reduce(0, +)
-                    let viaFunds: Double = funds.filter { $0.personId == pid }.compactMap { Portfolio.rupees($0, fx: fx) }.reduce(0, +)
+                    let viaFunds: Double = Portfolio.rupeeWorth(funds.filter { $0.personId == pid }, fx: fx)
                     return pieces + viaFunds > 0 ? Money.full(pieces + viaFunds) : nil
                 }
             }
