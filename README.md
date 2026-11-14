@@ -61,10 +61,12 @@ with it asks once per item; later updates are expected not to ask again, which t
 An Apple Development certificate counts only once macOS trusts it: Apple's "Worldwide Developer Relations - G3"
 certificate must be in the keychain (from apple.com/certificateauthority). Before building, the script refuses (and installs
 nothing) when the new app would lose what the installed one has: its team, or any certificate at all, since either
-would bring back a box for every item. `TSP_ALLOW_NEW_SIGNATURE=1` overrides that.
+would bring back a box for every item. `TSP_ALLOW_NEW_SIGNATURE=1` overrides that. With `--no-install` it skips that
+check, so whoever then copies the build in compares the two apps' `TeamIdentifier` and certificate first (CLAUDE.md, merging step 4).
 
-Whoever runs this script tells Harsh first and waits until he has quit the app and is at the screen: only Harsh answers
-these boxes. A Claude session never clicks them. "TSP Signing" lasts one year (Certificate Assistant's default); once it
+Whoever installs a new build first checks that the app isn't running (`pgrep -x TSP`) rather than asking Harsh to quit
+it (CLAUDE.md, merging step 4). If a keychain box appears, only Harsh answers it: a Claude session never clicks one, and
+tells Harsh when one is waiting. "TSP Signing" lasts one year (Certificate Assistant's default); once it
 has expired the script skips it and says so. The Apple Development certificate also lasts one year; Xcode renews it.
 
 ## For development
