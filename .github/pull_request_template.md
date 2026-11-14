@@ -8,7 +8,7 @@
 
 ## Risk
 
-<!-- "Reviewer merges" or "Harsh's go first". If it touches the "your go first" list in CLAUDE.md, name the item and say why in simple words. -->
+<!-- If it touches the "look closer" list in CLAUDE.md, name the item and say why in simple words. Say what the checks could miss. -->
 
 ## How to undo
 
