@@ -63,8 +63,9 @@ certificate must be in the keychain (from apple.com/certificateauthority). Befor
 nothing) when the new app would lose what the installed one has: its team, or any certificate at all, since either
 would bring back a box for every item. `TSP_ALLOW_NEW_SIGNATURE=1` overrides that.
 
-Whoever runs this script tells Harsh first and waits until he has quit the app and is at the screen: only Harsh answers
-these boxes. A Claude session never clicks them. "TSP Signing" lasts one year (Certificate Assistant's default); once it
+Whoever installs a new build first checks that the app isn't running (`pgrep -x TSP`) rather than asking Harsh to quit
+it (CLAUDE.md, merging step 4). If a keychain box appears, only Harsh answers it: a Claude session never clicks one, and
+tells Harsh when one is waiting. "TSP Signing" lasts one year (Certificate Assistant's default); once it
 has expired the script skips it and says so. The Apple Development certificate also lasts one year; Xcode renews it.
 
 ## For development
