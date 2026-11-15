@@ -254,7 +254,12 @@ struct AskPanel: View {
             }
             return anchor
         }
-        // The app's question first, then the change its Yes made.
+        // The "Noted:" lines from the memory tools' own results, then the app's question, then the change its Yes made.
+        for (i, m) in msgs.enumerated() where m.role == "assistant" && !m.message.toolUses.isEmpty && i + 1 < msgs.count {
+            let lines = Assistant.noted(in: [m.message, msgs[i + 1].message])
+            guard !lines.isEmpty, let a = anchor(m.id) else { continue }
+            for (k, line) in lines.enumerated() { out[a, default: []].append(.noted(line, id: "n\(msgs[i + 1].id)-\(k)")) }
+        }
         for h in ask.held { if let a = anchor(h.messageId) { out[a, default: []].append(.held(h)) } }
         for c in ask.changes { if let a = anchor(c.messageId) { out[a, default: []].append(.change(c)) } }
         return out
@@ -263,8 +268,9 @@ struct AskPanel: View {
     enum Card: Identifiable {
         case change(Assistant.ChatChange)
         case held(Assistant.HeldChange)
+        case noted(String, id: String)
         var id: String {
-            switch self { case .change(let c): "c\(c.id)"; case .held(let h): "h\(h.id)" }
+            switch self { case .change(let c): "c\(c.id)"; case .held(let h): "h\(h.id)"; case .noted(_, let id): id }
         }
     }
 
@@ -310,6 +316,7 @@ struct AskPanel: View {
             }
             ForEach(cards[m.id] ?? []) { card in
                 switch card {
+                case .noted(let line, _): NotedCard(line: line)
                 case .change(let c): ChangeCard(change: c)
                 case .held(let h): HeldCard(held: h, busy: ask.answering.contains(h.id)) { yes in
                     ask.answer(h, yes: yes, with: app.assistant) { await app.afterChange() }
@@ -388,6 +395,23 @@ struct AskPanel: View {
         } saved: {
             app.chatList += 1
         }
+    }
+}
+
+/// The one line shown when the assistant saves, changes or ends a note (Harsh, in the memory plan: "The agent shows a
+/// one-line note whenever it saves, changes or ends a note"), taken from the memory tool's own result.
+struct NotedCard: View {
+    let line: String
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Icon(name: "check", size: 14, weight: 2.6)
+                .frame(width: 26, height: 26).background(RoundedRectangle(cornerRadius: 7).fill(Color.lime))
+            Text(line).font(.tsp(13, 650)).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .outlined(12)
     }
 }
 

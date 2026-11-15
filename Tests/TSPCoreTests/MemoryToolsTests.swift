@@ -265,9 +265,11 @@ final class MemoryToolsTests: XCTestCase {
             default: break
             }
         }
+        // Not strict, like the other read tools (the request's strict budget is kept for the change tools), but still
+        // closed and plain, so they could be made strict later.
         for tool in MemoryTools.read {
-            XCTAssertTrue(tool.strict, tool.name)
-            XCTAssertEqual(tool.definition["strict"], .bool(true))
+            XCTAssertFalse(tool.strict, tool.name)
+            XCTAssertNil(tool.definition["strict"])
             check(tool.inputSchema, tool.name)
         }
         XCTAssertEqual(MemoryTools.read.map(\.name), ["look_back", "search_past_chats"])
