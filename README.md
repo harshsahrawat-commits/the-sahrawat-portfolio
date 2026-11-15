@@ -83,7 +83,7 @@ codes. `TSP_LIVE_CLAUDE=1 swift test --filter LiveClaudeSampleTests` reads four 
 **Model test.** Settings → Claude → "Test the models on made-up files", or from Terminal:
 
 ```bash
-"$HOME/Applications/The Sahrawat Portfolio.app/Contents/MacOS/TSPApp" --model-check
+"$HOME/Applications/The Sahrawat Portfolio.app/Contents/MacOS/TSP" --model-check
 ```
 
 It cleans the sample family's files the way the app does, reads the quick set (6 statements, 4 emails, about 26 reads,
