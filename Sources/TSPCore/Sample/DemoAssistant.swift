@@ -10,6 +10,9 @@ public struct DemoAssistant: AssistantModel {
     /// checks still refuse amounts and secrets, and nothing is sent to Claude.
     public static var tools: [AgentTool] { Assistant.tools { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) } }
 
+    /// The money check for the sample family's memory page: the stand-in, after the Mac's own checks.
+    public static func moneyCheck(db: SQLRunner) -> MoneyCheck { MoneyCheck(call: DemoMoneyCall(), db: db) }
+
     public func reply(_ request: AssistantRequest, onText: @escaping @Sendable (String) -> Void) async throws -> AssistantReply {
         let last = request.messages.last { $0.role != "system" }
         let asked = request.messages.last { $0.role == "user" && !$0.text.isEmpty }?.text ?? ""

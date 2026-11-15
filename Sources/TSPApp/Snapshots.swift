@@ -1,6 +1,7 @@
 #if DEBUG
 import SwiftUI
 import AppKit
+import TSPCore
 
 /// Debug builds only: with TSP_SNAPSHOT_DIR set, the app photographs each of its own screens and quits.
 /// The app captures only its own window, so no screen-recording permission is involved.
@@ -16,6 +17,64 @@ enum Snapshots {
             if let w = NSApp.windows.first(where: { $0.isVisible }) {
                 w.setContentSize(NSSize(width: 1440, height: 900))
                 w.center()
+            }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_MEMORY"] == "1" {
+                // The memory page with the sample family and made-up notes: the list, a filter, a search, an edit, a fix,
+                // a refused edit and a removal, each through the page's own model, as its buttons do.
+                app.locked = false
+                if !app.sampleMode { await app.showSample() }
+                app.screen = .memory
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                let model = AppState.memoryModel, page = app.memoryPage
+                let ids = app.people.map(\.id)
+                let flat = try? await app.store.properties().first?.id
+                if let memory = app.engine.memory, ids.count >= 3 {
+                    _ = try? await memory.remember(person: nil, kind: .fact, body: "The spare key is with the neighbour", source: "chat", by: .agent, on: "2026-05-01")
+                    _ = try? await memory.remember(person: nil, kind: .fact, body: "The family moved to Gurugram", source: "chat", by: .agent, on: "2026-06-01")
+                    _ = try? await memory.remember(person: ids[2], kind: .decision, body: "Sister keeps her SIP date on the 10th", source: "page", by: .you, on: "2026-08-01")
+                    _ = try? await memory.remember(person: ids[0], kind: .plan, body: "Kabir plans to sell the flat", details: NoteDetails(link: flat.map { NoteLink(.property, $0) }, lookAgainOn: "2027-01-15"),
+                                                   source: "chat", by: .agent, on: "2026-09-10")
+                    _ = try? await memory.remember(person: ids[1], kind: .preference, body: "Mother prefers fixed deposits over shares",
+                                                   details: NoteDetails(why: "She wants her money safe", whyNot: "Not small caps: too risky"), source: "chat", by: .agent, on: "2026-10-02")
+                }
+                @MainActor func shot(_ name: String) async {
+                    await model.reload(page)
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    capture(to: out.appendingPathComponent(name))
+                }
+                @MainActor func item(_ words: String) -> MemoryPage.Item? { model.items.first { $0.note.body.contains(words) } }
+                model.filter = .everyone; model.words = ""
+                await shot("memory-list.png")
+                if ids.count >= 2 { model.filter = .person(ids[1]); await shot("memory-filter.png") }
+                model.filter = .household; await shot("memory-household.png")
+                model.filter = .everyone; model.words = "Gurugram"; await shot("memory-search.png")
+                model.words = ""; await model.reload(page)
+                if let m = item("Mother prefers") {
+                    model.edit(m); model.editing?.wording = "Mother is fine with some index funds now"
+                    try? await Task.sleep(nanoseconds: 1_200_000_000); captureSheet(to: out.appendingPathComponent("memory-edit.png"))
+                    await model.save(page) {}; await shot("memory-edited.png")
+                }
+                if let k = item("Kabir plans") {
+                    model.edit(k); model.editing?.fixing = true; model.editing?.wording = "Kabir plans to sell the flat next year"
+                    try? await Task.sleep(nanoseconds: 1_200_000_000); captureSheet(to: out.appendingPathComponent("memory-fix.png"))
+                    await model.save(page) {}; await shot("memory-fixed.png")
+                }
+                if let sis = item("Sister keeps") {
+                    model.edit(sis); model.editing?.wording = "Sister's UPI PIN is in her diary"
+                    await model.save(page) {}
+                    try? await Task.sleep(nanoseconds: 1_200_000_000); captureSheet(to: out.appendingPathComponent("memory-refused.png"))
+                    model.editing = nil
+                }
+                if let key = item("spare key") {
+                    model.removing = key
+                    try? await Task.sleep(nanoseconds: 1_500_000_000); captureSheet(to: out.appendingPathComponent("memory-remove-ask.png"))
+                    capture(to: out.appendingPathComponent("memory-remove-ask-window.png"))
+                    await model.remove(page); await shot("memory-removed.png")
+                }
+                if let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) { w.setContentSize(NSSize(width: 1100, height: 820)) }
+                await shot("memory-narrow.png")
+                NSApp.terminate(nil)
+                return
             }
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_ASK"] == "1" {
                 // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
