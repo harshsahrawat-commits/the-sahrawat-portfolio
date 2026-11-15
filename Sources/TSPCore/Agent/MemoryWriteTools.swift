@@ -1,18 +1,24 @@
 import Foundation
 
-/// The assistant's memory tools that write (memory step 2c): save a note, change it, or end it when it stops being true.
-/// They are not given to the assistant yet: step 2d registers them with the read tools, once the change tools (#53)
-/// have merged. Delete comes then too, since it waits for Harsh's yes.
+/// The assistant's memory tools that write: save a note, change it, end it when it stops being true (memory step 2c),
+/// and delete it, held for Harsh's Yes (step 2d). Assistant.standardTools gives them to the assistant.
+///
+/// Save, change and end aren't in Claude's strict mode, unlike the memory plan's first idea ("Tools use Claude's strict
+/// mode"): a request may hold at most 24 optional fields across all its strict tools, and these alone have 13, so strict
+/// mode is kept for the change tools. Every input is checked here instead, and a wrong one gets a plain error.
 extension MemoryTools {
-    /// The three write tools. `check` makes the money check for a request. It has no default, so whoever registers the
-    /// tools (step 2d) passes the spending guard in; tests pass a stand-in that never leaves the Mac.
+    /// Save, change and end. `check` makes the money check for a request. It has no default, so whoever registers the
+    /// tools passes the spending guard in; tests pass a stand-in that never leaves the Mac.
     public static func write(check: @escaping @Sendable (AgentContext) -> MoneyCheck) -> [AgentTool] {
         [saveNote(check), changeNote(check), endNote]
     }
 
     struct MemoryOffForWriting: LocalizedError {
-        var errorDescription: String? { "Memory is off right now, so the note wasn't saved." }
+        var errorDescription: String? { "Memory is off right now, so nothing was saved or changed." }
     }
+
+    /// Where a note came from: the chat being answered, when it has been saved.
+    static func source(_ ctx: AgentContext) -> String { ctx.chat.map { "chat:\($0)" } ?? "chat" }
 
     static let kinds = MemoryKind.allCases.map(\.rawValue)
 
@@ -35,7 +41,7 @@ extension MemoryTools {
                 "person": ToolSchema.text("Who it is about: a person's label or name from the family. Leave out for the whole household."),
                 "true_from": date("The day it became true, YYYY-MM-DD. Leave out for today."),
             ]) { a, _ in a }, required: ["wording", "kind"]),
-            strict: true
+            changes: true
         ) { input, ctx in
             let memory = try writable(ctx)
             guard let wording = try input.string("wording") else { throw ToolError.badInput("wording is needed: the note in one sentence") }
@@ -46,8 +52,8 @@ extension MemoryTools {
             let details = try details(input)
             let day = try input.date("true_from") ?? ctx.today
             let text = try MemoryStore.checked(wording)
-            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot)
-            switch try await memory.remember(person: who?.id, kind: kind, body: text, details: details, source: "chat", by: .agent, on: day) {
+            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
+            switch try await memory.remember(person: who?.id, kind: kind, body: text, details: details, source: source(ctx), by: .agent, on: day) {
             case .saved(let id):
                 return ["saved": .bool(true), "note_id": .int(id), "noted": .string(noted(.saved, text))]
             case .matchesWordingYouChanged(let id):
@@ -75,7 +81,7 @@ extension MemoryTools {
                 "kind": ToolSchema.choice(kinds, "A new kind for the note. Leave out to keep it."),
                 "from": date("The day the new wording starts to be true, YYYY-MM-DD. Leave out for today."),
             ]) { a, _ in a }, required: ["note_id", "wording"]),
-            strict: true
+            changes: true
         ) { input, ctx in
             let memory = try writable(ctx)
             let id = try noteId(input)
@@ -88,8 +94,8 @@ extension MemoryTools {
             let text = try MemoryStore.checked(wording)
             // Checked before the money check, so a wrong number or day costs nothing.
             _ = try await latest(memory, id, on: day, doing: "changed")
-            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot)
-            try await memory.change(id, to: text, kind: kind, details: details, source: "chat", by: .agent, on: day)
+            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
+            try await memory.change(id, to: text, kind: kind, details: details, source: source(ctx), by: .agent, on: day)
             return ["changed": .bool(true), "note_id": .int(id), "from": .string(day),
                     "noted": .string(noted(.changed, text, from: day == ctx.today ? nil : day))]
         }
@@ -109,7 +115,7 @@ extension MemoryTools {
             "note_id": ToolSchema.integer("The note's number."),
             "from": date("The first day it is no longer true, YYYY-MM-DD. Leave out for today."),
         ], required: ["note_id"]),
-        strict: true
+        changes: true
     ) { input, ctx in
         let memory = try writable(ctx)
         let id = try noteId(input)
@@ -118,6 +124,38 @@ extension MemoryTools {
         try await memory.end(id, on: day, by: .agent)
         return ["ended": .bool(true), "note_id": .int(id), "no_longer_true_from": .string(day),
                 "noted": .string(noted(.ended, note.body, from: day == ctx.today ? nil : day))]
+    }
+
+    // MARK: delete_note
+
+    /// The real delete, held for Harsh's Yes: the app asks him on a card, and only his press of Yes carries it out (the
+    /// memory plan, "Deleting by asking"). The question quotes the note, built by the app from the note itself, never
+    /// from Claude's words. Notes keep no undo history, so the delete is final (Harsh, 15 November: a delete is real).
+    /// Strict, since it has no optional field.
+    static let deleteNote = AgentTool(
+        name: "delete_note",
+        description: """
+        Delete a note for good, only when the user asks you to forget it, after naming the exact note. Nothing is deleted \
+        now: the app asks the user with Yes and No buttons, and only their Yes deletes it. To say a note no longer holds, \
+        end it instead. Use the note's number from your notes.
+        """,
+        inputSchema: ToolSchema.object(["note_id": ToolSchema.integer("The note's number.")], required: ["note_id"]),
+        strict: true, changes: true
+    ) { input, ctx in
+        let memory = try writable(ctx)
+        let id = try noteId(input)
+        guard let note = try await memory.history(id).versions.last else { throw ToolError.badInput("There is no note \(id).") }
+        let question = "Delete the note \"\(shortened(oneLine(note.body), to: 80))\"?"
+        if let ask = try await ChangeTools.hold("delete_note", input, ctx, question: question) { return ask }
+        // Harsh pressed Yes on this very question.
+        try await memory.forget(id)
+        if let held = ctx.releasing {
+            try await ctx.store.db.execute("""
+                update held_changes set status = 'done', result = 'The note was deleted for good.', decided_at = now()
+                where id = $1 and status = 'releasing'
+                """, [.int(held)])
+        }
+        return ["deleted": .bool(true), "note_id": .int(id)]
     }
 
     // MARK: Shared parts

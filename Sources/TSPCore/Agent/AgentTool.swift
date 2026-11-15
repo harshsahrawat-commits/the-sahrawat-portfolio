@@ -44,17 +44,21 @@ public struct AgentContext: Sendable {
     public let changes: ChangeRecorder
     /// Set only when Harsh pressed Yes on a held change: the held change being carried out. Claude can't set it.
     let releasing: Int?
+    /// The chat being answered; nil in a new chat's first round, before it is saved.
+    public let chat: Int?
 
-    public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder()) {
-        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil)
+    public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder(),
+                chat: Int? = nil) {
+        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil, chat: chat)
     }
 
-    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?) {
+    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?, chat: Int? = nil) {
         self.engine = engine
         self.today = today
         self.transcript = transcript
         self.changes = changes
         self.releasing = releasing
+        self.chat = chat
     }
 
     var store: Store { engine.store }
