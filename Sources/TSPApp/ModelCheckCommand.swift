@@ -4,7 +4,7 @@ import TSPCore
 /// Runs the model test from the command line, inside the app itself, so macOS asks about the Claude key for this
 /// app and nothing else:
 ///
-///     "The Sahrawat Portfolio.app/Contents/MacOS/TSPApp" --model-check [--full] [report.md]
+///     "The Sahrawat Portfolio.app/Contents/MacOS/TSP" --model-check [--full] [report.md]
 ///
 /// Only made-up files are read. No database is opened and nothing asks for Touch ID.
 enum ModelCheckCommand {
