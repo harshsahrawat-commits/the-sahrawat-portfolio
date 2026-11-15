@@ -6,7 +6,8 @@ import Foundation
 public enum AmountGuard {
     private static let patterns: [NSRegularExpression] = [
         // A currency sign, word or code anywhere: ₹, $, €, £, ¥, Rs, INR, USD, EUR, GBP, rupees, dollars, euros, paise, bucks.
-        #"[₹$€£¥]|\b(?:rs|inr|usd|eur|gbp|rupees?|dollars?|euros?|paise|bucks?)\b"#,
+        // Bordered by letters only, so "Rs500" and "500rs" count but "hours", "Mrs" and "Europe" don't.
+        #"[₹$€£¥]|(?<![a-z])(?:rs|inr|usd|eur|gbp|rupees?|dollars?|euros?|paise|bucks?)(?![a-z])"#,
         // A number with an amount suffix, or the Indian "/-": 50k, 10 L, 2.5 cr, 12 LPA, 999/-.
         #"\d\s*(?:/-|(?:k|l|cr|lpa)\b)"#,
         // A number word: hundred, thousand, lakh, crore, million, billion.

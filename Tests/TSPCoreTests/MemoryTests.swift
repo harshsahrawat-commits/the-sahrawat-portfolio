@@ -398,6 +398,15 @@ final class MemoryTests: XCTestCase {
         for s in ["Arjun earns 12 LPA", "Riya earns 1.2 lpa", "Arjun pays 50 bucks", "The fund grew to 2031.5"] {
             XCTAssertTrue(AmountGuard.holdsAmount(s), "should refuse: \(s)")
         }
+        // Found in review: a currency code written right against the number is still a currency code.
+        for s in ["Kavita paid Rs500 for the repair", "Arjun gave 500rs to Riya", "The fee is INR750", "Arjun sent USD300 home", "Riya spent two crore"] {
+            XCTAssertTrue(AmountGuard.holdsAmount(s), "should refuse: \(s)")
+        }
+        // ...while ordinary words that contain those letters are fine.
+        for s in ["Arjun works long hours", "Mrs Sharma lives next door", "Riya is 25 yrs old", "The app has 3 users", "Kavita likes Indian stocks",
+                  "Arjun has 2 credit cards", "Riya walks across the park", "Kavita visits Europe in May", "Arjun prefers yours to ours"] {
+            XCTAssertFalse(AmountGuard.holdsAmount(s), "should allow: \(s)")
+        }
     }
 
     func testStartup() async throws {
