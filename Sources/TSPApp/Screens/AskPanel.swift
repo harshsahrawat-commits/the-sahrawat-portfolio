@@ -374,7 +374,6 @@ struct AskPanel: View {
     }
 }
 
-/// A change the assistant made, with Undo.
 /// The one line shown when the assistant saves, changes or ends a note (Harsh, in the memory plan: "The agent shows a
 /// one-line note whenever it saves, changes or ends a note"), taken from the memory tool's own result.
 struct NotedCard: View {
@@ -392,6 +391,7 @@ struct NotedCard: View {
     }
 }
 
+/// A change the assistant made, with Undo.
 struct ChangeCard: View {
     @EnvironmentObject var app: AppState
     let change: Assistant.ChatChange

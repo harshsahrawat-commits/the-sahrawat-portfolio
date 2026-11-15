@@ -205,6 +205,14 @@ extension MemoryWriteToolsTests {
         XCTAssertTrue(saved.answer.hasPrefix("I've noted that."), saved.answer)
         let refused = try await assistant.ask(Assistant.Question("Remember that the UPI PIN is tiger"), in: saved.chat)
         XCTAssertEqual(refused.noted, [])
+        XCTAssertTrue(refused.answer.hasPrefix("That wasn't saved: "), refused.answer)
+        XCTAssertTrue(refused.answer.contains("Notes can't hold passwords, PINs, one-time codes or keys."), refused.answer)
+        // Only a question that starts with "Remember" is a note; "remember" elsewhere is an ordinary question.
+        let deposits = try await assistant.ask(Assistant.Question("Do you remember which deposits mature soon?"), in: saved.chat)
+        XCTAssertEqual(deposits.noted, [])
+        XCTAssertFalse(deposits.answer.hasPrefix("I've noted that"), deposits.answer)
+        let empty = try await assistant.ask(Assistant.Question("Remember that"), in: saved.chat)
+        XCTAssertEqual(empty.noted, [])
         let notes = try await s.memory.current(on: "2026-11-15")
         XCTAssertEqual(notes.map(\.body), ["Riya prefers paper statements"])
     }

@@ -17,6 +17,10 @@ public struct DemoAssistant: AssistantModel {
         let round = request.messages.count
         if let results = last, results.role == "user", let answer = results.content.first(where: { $0["type"]?.string == "tool_result" }) {
             let text = answer["content"]?.string ?? ""
+            // A note the app refused: say so, and why.
+            if answer["is_error"] == true, results.content.count == 1, question.hasPrefix("remember") {
+                return try await say("That wasn't saved: \(text) (This is the sample family's stand-in assistant, not Claude.)", onText)
+            }
             // "Remove ... from the watchlist": after looking the watchlist up, ask to remove its first item.
             if question.contains("remove"), question.contains("watchlist"), let items = JSONValue.parse(text)?["items"]?.array,
                let item = items.first(where: { question.contains(($0["name"]?.string ?? "\u{0}").lowercased()) }) ?? items.first,
@@ -25,11 +29,14 @@ public struct DemoAssistant: AssistantModel {
             }
             return try await say(Self.summary(of: text), onText)
         }
-        // "Remember that ...": saves what follows as a note.
-        if let range = question.range(of: "remember that ") ?? question.range(of: "remember ") {
-            let rest = asked[asked.index(asked.startIndex, offsetBy: question.distance(from: question.startIndex, to: range.upperBound))...]
-            let wording = rest.prefix(1).uppercased() + rest.dropFirst()
-            return Self.use("save_note", ["wording": .string(wording), "kind": "fact"], round: round)
+        // A question that starts "Remember (that) ..." saves what follows as a note; "remember" elsewhere is an ordinary
+        // question. The match is made in the question as typed, so the cut is always in the right place.
+        let typed = asked.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let range = typed.range(of: #"^remember( that)?\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            let rest = typed[range.upperBound...]
+            if !rest.isEmpty && rest.lowercased() != "that" {
+                return Self.use("save_note", ["wording": .string(rest.prefix(1).uppercased() + rest.dropFirst()), "kind": "fact"], round: round)
+            }
         }
         if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
