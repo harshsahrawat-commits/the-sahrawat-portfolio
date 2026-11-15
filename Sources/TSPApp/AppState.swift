@@ -191,10 +191,13 @@ final class AppState: ObservableObject {
     static let askModel = AskModel()
 
     /// The assistant for the data being shown. The sample family's is a stand-in that never leaves the Mac.
-    var assistant: Assistant { Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil) }
+    /// Every request it makes passes the spending guards first (build step 6).
+    var assistant: Assistant {
+        Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil, beforeEachRequest: Spending.guardCheck(engine.db))
+    }
 
-    /// The Ask tab works with the sample family now. With the real data it switches on once its spending limits are
-    /// built (the AI agent build plan, step 6), so it can never run up a cost unchecked.
+    /// The Ask tab works with the sample family now. With the real data it switches on only after its spending guards
+    /// (build step 6, in place) have been tried in a live check with Harsh's OK (build plan, sections 7 and 10).
     var assistantOn: Bool { sampleMode }
 
     /// Which page is showing, whose figures and which item, sent with each question (the plan, step 5a). Only the page

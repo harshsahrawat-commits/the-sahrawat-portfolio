@@ -2,7 +2,7 @@ import Foundation
 
 /// One item on the "Needs you" list.
 public struct NeedsYou: Identifiable, Hashable, Sendable {
-    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured }
+    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured, spending, pausedMonth, pausedDay }
     public var id: String
     public var kind: Kind
     public var title: String
@@ -323,6 +323,24 @@ public final class Engine: @unchecked Sendable {
             items.append(.init(id: "fd\(f.id)", kind: .matured, title: "\(f.bank) fixed deposit has matured",
                                detail: "\(Money.full(f.maturityAmount ?? f.principal)) on \(Dates.short(f.maturityDate ?? "")). Mark it closed or renewed.",
                                refId: f.id))
+        }
+        // The assistant's spending guards (build plan, section 7): a warning at three quarters of the month's guard, and
+        // a card with the button that lets it carry on once a guard is reached.
+        if let m = try? await Spending(db: db).meter() {
+            if m.monthReached {
+                items.append(.init(id: "spend-month-\(m.month)", kind: .pausedMonth, title: "The assistant is paused for this month",
+                                   detail: "It has cost \(Money.dollars(m.spent)) of the \(Money.dollars(m.limit, cents: false)) allowed. Statement reading carries on.",
+                                   refId: nil))
+            } else if m.nearLimit {
+                items.append(.init(id: "spend-near-\(m.month)", kind: .spending,
+                                   title: "The assistant has used \(Money.dollars(m.spent)) of \(Money.dollars(m.limit, cents: false)) this month",
+                                   detail: "\(Money.dollars(m.left)) is left. You can change the limit in Settings.", refId: nil))
+            }
+            if m.dayReached && !m.monthReached {
+                items.append(.init(id: "spend-day", kind: .pausedDay, title: "The assistant is paused for today",
+                                   detail: "Today's questions came to \(Money.dollars(m.today)), past the \(Money.dollars(Spending.dayLimit, cents: false)) a day guard.",
+                                   refId: nil))
+            }
         }
         let lastBackup = (try? await store.setting("backup.last")).flatMap(Timestamp.parse)
         let anyData = ((try? await db.scalarInt("select count(*) from documents")) ?? 0) > 0
