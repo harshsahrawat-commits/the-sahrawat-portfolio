@@ -145,12 +145,21 @@ extension MemoryTools {
     /// from a day ahead), never a wording a later one replaced: ending from an earlier day would remove the later
     /// versions, and the user may have written them.
     static func latest(_ memory: MemoryStore, _ id: Int, on day: String, doing: String) async throws -> MemoryNote {
-        let versions = try await memory.history(id).versions
+        let history = try await memory.history(id)
+        let versions = history.versions
         guard let first = versions.first, let last = versions.last, day >= first.validFrom, last.validUntil.map({ day < $0 }) ?? true else {
             throw ToolError.badInput("Note \(id) isn't true on \(day), so it can't be \(doing) from then.")
         }
         guard day >= last.validFrom else {
             throw ToolError.badInput("Note \(id) has a newer wording from \(last.validFrom), so it can only be \(doing) from that day on.")
+        }
+        // From a wording's own first day, a change replaces it and an end removes it. The store lets the assistant replace
+        // a wording the user wrote or corrected only from a later day, and the same holds for ending it.
+        if day == last.validFrom {
+            let corrected = history.edits.contains { $0.who == .you && $0.action == "correct" && $0.after?["valid_from"]?.string == day }
+            if last.changedBy == .you || corrected {
+                throw ToolError.badInput("Note \(id)'s latest wording is one the user wrote on \(day), so it can only be \(doing) from a later day.")
+            }
         }
         return last
     }

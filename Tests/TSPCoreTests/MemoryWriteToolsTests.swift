@@ -173,11 +173,30 @@ final class MemoryWriteToolsTests: XCTestCase {
         XCTAssertEqual(history.versions.map(\.validUntil), ["2026-02-01", nil])
         XCTAssertTrue(s.call.bodies.isEmpty, "refused before the money check")
 
+        // Nor from the first day of a wording the user wrote or corrected: that would remove their version, which the
+        // store's own rule for a same-day change protects.
+        guard case .saved(let fixed) = try await s.memory.remember(person: nil, kind: .fact, body: "The car is blue", source: "chat", by: .agent, on: "2026-03-01") else {
+            return XCTFail("not saved")
+        }
+        try await s.memory.correct(fixed, to: "The car is dark blue", on: "2026-03-01")
+        for (tool, input) in [("end_note", ["note_id": .int(id), "from": "2026-02-01"] as JSONValue),
+                              ("change_note", ["note_id": .int(id), "wording": "Arjun plans to retire at 57", "from": "2026-02-01"]),
+                              ("end_note", ["note_id": .int(fixed), "from": "2026-03-01"])] {
+            let r = await s.runner.run(tool, input: input, context: s.ctx)
+            XCTAssertTrue(r.isError, "\(tool): \(r.content)")
+            XCTAssertTrue(r.content.contains("the user wrote"), r.content)
+        }
+        let kept = try await s.memory.history(id)
+        XCTAssertEqual(kept.versions.map(\.body), ["Arjun plans to retire at 55", "Arjun plans to retire at 58"])
+        let keptFixed = try await s.memory.history(fixed)
+        XCTAssertEqual(keptFixed.versions.map(\.body), ["The car is dark blue"])
+        XCTAssertTrue(s.call.bodies.isEmpty)
+
         // From a day ahead, the line names that day; the note today still says what it said.
         let o = try object(await s.runner.run("change_note", input: ["note_id": .int(id), "wording": "Arjun plans to retire at 60", "from": "2026-12-01"], context: s.ctx))
         XCTAssertEqual(o["noted"]?.string, "Noted, from 2026-12-01: Arjun plans to retire at 60")
         let today = try await s.memory.current(on: "2026-11-15")
-        XCTAssertEqual(today.map(\.body), ["Arjun plans to retire at 58"])
+        XCTAssertEqual(today.first { $0.noteId == id }?.body, "Arjun plans to retire at 58")
     }
 
     /// Wording the user changed away from isn't saved again; their version stays.
