@@ -101,7 +101,7 @@ extension MemoryWriteToolsTests {
         let recorder = ChangeRecorder()
         let ctx = AgentContext(engine: s.engine, today: "2026-11-15", changes: recorder)
         let held = try object(await assistant.tools.run("delete_note", input: ["note_id": .int(id)], context: ctx))
-        XCTAssertEqual(held["question"]?.string, "Delete the note \"Riya wants a flat in Pune\"?")
+        XCTAssertEqual(held["question"]?.string, "Delete note \(id), Sister's plan from 1 January 2026: \"Riya wants a flat in Pune\"?")
         XCTAssertEqual(held["changed"], .bool(false))
         let heldId = Int(try XCTUnwrap(held["held_id"]?.double))
         XCTAssertEqual(recorder.held, [heldId])
@@ -126,6 +126,23 @@ extension MemoryWriteToolsTests {
         try await assistant.decline(Int(try XCTUnwrap(ask["held_id"]?.double)))
         let kept = try await s.memory.history(other).versions
         XCTAssertEqual(kept.map(\.body), ["The car is blue"])
+
+        // Two notes with the same words never read the same on the card.
+        guard case .saved(let hers) = try await s.memory.remember(person: s.riya, kind: .decision, body: "Don't renew the car insurance", source: "chat", by: .agent, on: "2026-02-01"),
+              case .saved(let ours) = try await s.memory.remember(person: nil, kind: .decision, body: "Don't renew the car insurance", source: "chat", by: .agent, on: "2026-02-01")
+        else { return XCTFail("not saved") }
+        let a = try object(await assistant.tools.run("delete_note", input: ["note_id": .int(hers)], context: ctx))["question"]?.string
+        let b = try object(await assistant.tools.run("delete_note", input: ["note_id": .int(ours)], context: ctx))["question"]?.string
+        XCTAssertEqual(b, "Delete note \(ours), the household's decision from 1 February 2026: \"Don't renew the car insurance\"?")
+        XCTAssertNotEqual(a, b)
+
+        // A note already gone when Yes is pressed (the app quit after the delete, or its clean-up failed) counts as
+        // deleted, not as "couldn't be done".
+        let gone = try object(await assistant.tools.run("delete_note", input: ["note_id": .int(hers)], context: ctx))
+        try await s.memory.forget(hers)
+        let late = try await assistant.release(Int(try XCTUnwrap(gone["held_id"]?.double)))
+        XCTAssertEqual(late.status, "done")
+        XCTAssertEqual(late.result, "The note was deleted for good.")
     }
 
     /// Through the engine: the "Noted:" lines come from the tools' results, the chat id reaches each note and each money
@@ -143,7 +160,7 @@ extension MemoryWriteToolsTests {
         XCTAssertEqual(first.noted, ["Noted: Riya wants a flat in Pune"])
         let chat = try XCTUnwrap(first.chat)
         let saved = try await assistant.messages(in: chat)
-        XCTAssertEqual(saved.flatMap(Assistant.noted(in:)), ["Noted: Riya wants a flat in Pune"], "a saved chat shows the line too")
+        XCTAssertEqual(Assistant.noted(in: saved), ["Noted: Riya wants a flat in Pune"], "a saved chat shows the line too")
 
         let second = try await assistant.ask(Assistant.Question("She'd like the west side"), in: chat)
         XCTAssertEqual(second.noted, ["Noted: Riya prefers the west of Pune"])
@@ -159,6 +176,23 @@ extension MemoryWriteToolsTests {
         let requests = model.requests
         XCTAssertEqual(requests.first?.system.last, "Notes you keep for the user: none yet.")
         XCTAssertTrue(requests.last?.system.last?.contains("Riya wants a flat in Pune") ?? false)
+    }
+
+    /// Only the memory tools' own results give "Noted:" lines: another tool's answer with a "noted" field doesn't.
+    func testNotedLinesComeOnlyFromTheMemoryTools() async throws {
+        let s = try await make()
+        let other = AgentTool(name: "flag_record", description: "A stand-in tool.", inputSchema: ToolSchema.object([:])) { _, _ in
+            ["noted": "Noted: this isn't a memory note"]
+        }
+        let model = StandInAssistant([
+            StandInAssistant.use([("flag_record", [:]), ("save_note", ["wording": "Riya wants a flat in Pune", "kind": "plan"])]),
+            StandInAssistant.say("Done."),
+        ])
+        let assistant = Assistant(engine: s.engine, model: model, tools: s.runner.tools + [other], today: { "2026-11-15" })
+        let outcome = try await assistant.ask(Assistant.Question("Riya wants a flat in Pune"))
+        XCTAssertEqual(outcome.noted, ["Noted: Riya wants a flat in Pune"])
+        let saved = try await assistant.messages(in: try XCTUnwrap(outcome.chat))
+        XCTAssertEqual(Assistant.noted(in: saved), ["Noted: Riya wants a flat in Pune"])
     }
 
     /// The store itself won't let the agent remove, by ending a note, a wording Harsh wrote or corrected.

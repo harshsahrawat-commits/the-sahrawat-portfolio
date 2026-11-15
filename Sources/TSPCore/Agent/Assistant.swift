@@ -59,7 +59,8 @@ public struct Assistant: Sendable {
         public var answer: String
         public var ending: Ending
         public var rounds: Int
-        /// What the question cost, in US dollars.
+        /// What answering the question cost, in US dollars. The memory checks a question makes are on the cost meter
+        /// under their own purpose, not in this figure.
         public var dollars: Double
         /// The "Noted: …" lines of notes saved, changed or ended while answering, in order, for the chat to show.
         public var noted: [String] = []
@@ -223,7 +224,7 @@ public struct Assistant: Sendable {
             let round = ChatMessage(role: "user", content: results)
             // The "Noted: …" lines come from the memory tools' own results, so the chat shows them whether or not Claude
             // repeats them.
-            noted += Self.noted(in: round)
+            noted += Self.noted(in: [message, round])
             pending.append(round)
             if rounds == limits.rounds { pending.append(.system(AssistantInstructions.lastRound(limits.rounds))) }
             keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs,
@@ -267,15 +268,24 @@ public struct Assistant: Sendable {
         }
     }
 
-    /// The "Noted: …" lines in one round of tool results, in order: each successful result that carries one. The Ask
-    /// tab uses this to show them under the answer of a saved chat too.
-    public static func noted(in round: ChatMessage) -> [String] {
-        guard round.role == "user" else { return [] }
-        return round.content.compactMap { block -> String? in
-            guard block["type"]?.string == "tool_result", block["is_error"] != .bool(true),
-                  let text = block["content"]?.string, let line = JSONValue.parse(text)?["noted"]?.string else { return nil }
-            return line
+    /// The "Noted: …" lines in a run of messages, in order: each successful result of a memory write tool, matched to
+    /// its request by id, so no other tool's answer can give one. The Ask tab uses this for a saved chat too.
+    public static func noted(in messages: [ChatMessage]) -> [String] {
+        let writers: Set<String> = ["save_note", "change_note", "end_note"]
+        var asked: Set<String> = []
+        var lines: [String] = []
+        for m in messages {
+            if m.role == "assistant" {
+                asked = Set(m.toolUses.filter { writers.contains($0["name"]?.string ?? "") }.compactMap { $0["id"]?.string })
+            } else if m.role == "user" {
+                for block in m.content where block["type"]?.string == "tool_result" && block["is_error"] != .bool(true) {
+                    guard let id = block["tool_use_id"]?.string, asked.contains(id), let text = block["content"]?.string,
+                          let line = JSONValue.parse(text)?["noted"]?.string else { continue }
+                    lines.append(line)
+                }
+            }
         }
+        return lines
     }
 
     static func result(id: String, _ r: ToolResult) -> JSONValue {

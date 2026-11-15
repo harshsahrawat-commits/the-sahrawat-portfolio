@@ -129,9 +129,9 @@ extension MemoryTools {
     // MARK: delete_note
 
     /// The real delete, held for Harsh's Yes: the app asks him on a card, and only his press of Yes carries it out (the
-    /// memory plan, "Deleting by asking"). The question quotes the note, built by the app from the note itself, never
-    /// from Claude's words. Notes keep no undo history, so the delete is final (Harsh, 15 November: a delete is real).
-    /// Strict, since it has no optional field.
+    /// memory plan, "Deleting by asking"). The question is built by the app from the note itself, never from Claude's
+    /// words, and names its number, whose it is, its kind and day, so two alike notes never read the same. Notes keep no
+    /// undo history, so the delete is final (Harsh, 15 November: a delete is real). Strict, since it has no optional field.
     static let deleteNote = AgentTool(
         name: "delete_note",
         description: """
@@ -144,11 +144,20 @@ extension MemoryTools {
     ) { input, ctx in
         let memory = try writable(ctx)
         let id = try noteId(input)
-        guard let note = try await memory.history(id).versions.last else { throw ToolError.badInput("There is no note \(id).") }
-        let question = "Delete the note \"\(shortened(oneLine(note.body), to: 80))\"?"
+        let versions = try await memory.history(id).versions
+        // The wording true today, or else the latest.
+        let note = versions.first { $0.validFrom <= ctx.today && ($0.validUntil.map { ctx.today < $0 } ?? true) } ?? versions.last
+        if note == nil && ctx.releasing == nil { throw ToolError.badInput("There is no note \(id).") }
+        var question = ""
+        if let note { question = try await deleteQuestion(note, ctx) }
         if let ask = try await ChangeTools.hold("delete_note", input, ctx, question: question) { return ask }
-        // Harsh pressed Yes on this very question.
-        try await memory.forget(id)
+        // Harsh pressed Yes on this very question (hold checked it). A note already gone counts as deleted: the app may
+        // have quit after the delete, or its clean-up failed after the delete went through (it finishes at the next start).
+        if note != nil {
+            do { try await memory.forget(id) } catch {
+                guard (try? await memory.history(id).versions.isEmpty) == true else { throw error }
+            }
+        }
         if let held = ctx.releasing {
             try await ctx.store.db.execute("""
                 update held_changes set status = 'done', result = 'The note was deleted for good.', decided_at = now()
@@ -156,6 +165,15 @@ extension MemoryTools {
                 """, [.int(held)])
         }
         return ["deleted": .bool(true), "note_id": .int(id)]
+    }
+
+    /// The card's question: Delete note 12, Sister's plan from 1 January 2026: "Riya wants a flat in Pune"?
+    static func deleteQuestion(_ note: MemoryNote, _ ctx: AgentContext) async throws -> String {
+        let names = try await ReadTools.names(ctx)
+        let whose = note.personId.flatMap { names[$0] }.map { $0 == "Me" ? "your" : "\($0)'s" } ?? "the household's"
+        // "Thursday 1 January 2026" without the weekday.
+        let day = Dates.long(note.validFrom).split(separator: " ", maxSplits: 1).last.map(String.init) ?? note.validFrom
+        return "Delete note \(note.noteId), \(whose) \(note.kind.rawValue) from \(day): \"\(shortened(oneLine(note.body), to: 80))\"?"
     }
 
     // MARK: Shared parts
