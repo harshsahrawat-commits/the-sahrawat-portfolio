@@ -183,11 +183,12 @@ public final class Store: @unchecked Sendable {
     }
 
     public enum UndoError: Error, LocalizedError {
-        case blocked(String), alreadyUndone
+        case blocked(String), alreadyUndone, personHasNotes
         public var errorDescription: String? {
             switch self {
             case .blocked(let label): return "Undo \"\(label)\" first. It changed the same thing later."
             case .alreadyUndone: return "This change was already undone."
+            case .personHasNotes: return "The agent keeps notes about this person. Forget those notes first, then undo."
             }
         }
     }
@@ -216,6 +217,7 @@ public final class Store: @unchecked Sendable {
             let message = error.serverInfo?[.message] ?? ""
             if message.hasPrefix("TSP_BLOCKED:") { throw UndoError.blocked(String(message.dropFirst("TSP_BLOCKED:".count))) }
             if message.hasPrefix("TSP_ALREADY_UNDONE") { throw UndoError.alreadyUndone }
+            if error.serverInfo?[.constraintName] == "memory_notes_person_id_fkey" { throw UndoError.personHasNotes }
             throw error
         }
     }
