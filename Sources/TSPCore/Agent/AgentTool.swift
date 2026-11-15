@@ -46,22 +46,35 @@ public struct AgentContext: Sendable {
     let releasing: Int?
     /// The chat being answered; nil in a new chat's first round, before it is saved.
     public let chat: Int?
+    /// Records changed so far in this question, so changes split into small steps still count together.
+    public let tally: ChangeTally
 
     public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder(),
-                chat: Int? = nil) {
-        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil, chat: chat)
+                chat: Int? = nil, tally: ChangeTally = ChangeTally()) {
+        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil, chat: chat, tally: tally)
     }
 
-    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?, chat: Int? = nil) {
+    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?, chat: Int? = nil,
+         tally: ChangeTally = ChangeTally()) {
         self.engine = engine
         self.today = today
         self.transcript = transcript
         self.changes = changes
         self.releasing = releasing
         self.chat = chat
+        self.tally = tally
     }
 
     var store: Store { engine.store }
+}
+
+/// How many records one question has changed.
+public final class ChangeTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    public init() {}
+    func add(_ count: Int) { lock.withLock { n += count } }
+    public var records: Int { lock.withLock { n } }
 }
 
 /// The change batches made in one round of tools.
@@ -92,6 +105,9 @@ public struct ToolInput: Sendable {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t
     }
+
+    /// The years a date given to a tool may fall in.
+    static let years = 1900...2100
 
     public func number(_ key: String) throws -> Double? {
         guard let v = raw[key], v != .null else { return nil }
@@ -125,6 +141,10 @@ public struct ToolInput: Sendable {
     public func date(_ key: String) throws -> String? {
         guard let s = try string(key) else { return nil }
         guard let d = Dates.normalize(s), d.count == 10 else { throw ToolError.badInput("\(key) must be a date like 2026-11-15") }
+        // A mistyped year (0202 for 2025) would make every figure worked out from it absurd.
+        guard let year = Int(d.prefix(4)), Self.years.contains(year) else {
+            throw ToolError.badInput("\(key) must be a date from 1900 to 2100, like 2026-11-15")
+        }
         return d
     }
 
@@ -134,6 +154,7 @@ public struct ToolInput: Sendable {
         guard s.range(of: #"^\d{4}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil else {
             throw ToolError.badInput("\(key) must be a month like 2026-10")
         }
+        guard let year = Int(s.prefix(4)), Self.years.contains(year) else { throw ToolError.badInput("\(key) must be a month from 1900 to 2100") }
         return s
     }
 }

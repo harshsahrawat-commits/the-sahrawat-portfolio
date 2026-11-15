@@ -138,7 +138,7 @@ struct HomeView: View {
                             IconBox(name: icons[g.name] ?? "hold", fill: colors[i % colors.count], size: 28, radius: 8)
                             Text(g.name).font(.tsp(13, 600)).lineLimit(1)
                             Spacer(minLength: 4)
-                            Text("\(Int((g.value / total * 100).rounded()))%").font(.tsp(13, 800))
+                            Text("\(Money.whole(g.value / total * 100))%").font(.tsp(13, 800))
                         }
                     }
                     if groups.isEmpty { Text("Nothing yet").font(.small).foregroundStyle(Color.muted) }
@@ -187,7 +187,7 @@ struct HomeView: View {
             }
             Text(Money.full(saved)).font(.tileNumber).kerning(-0.6).lineLimit(1).minimumScaleFactor(0.6)
             BlockMeter(fraction: share).padding(.top, 10)
-            Text("\(Int((share * 100).rounded()))% kept").font(.tsp(12.5, 800))
+            Text("\(Money.whole(share * 100))% kept").font(.tsp(12.5, 800))
         }
         .tile(padding: 16)
     }

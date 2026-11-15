@@ -53,7 +53,10 @@ public enum ChangeTools {
     /// Holds a change for Harsh's Yes or No. The request is saved as a held change, the card in the Ask tab asks
     /// `question` with Yes and No, and nothing changes now. Returns nil (go ahead) only when the app is carrying out this
     /// very held change because Harsh pressed Yes: that is set by the app, never by anything Claude sends.
-    static func hold(_ name: String, _ input: ToolInput, _ ctx: AgentContext, question: String) async throws -> JSONValue? {
+    /// `detail` is kept with the held change by the app (such as how many records the question counted) and is part of
+    /// what is carried out on Yes; Claude's own input can't set it.
+    static func hold(_ name: String, _ input: ToolInput, _ ctx: AgentContext, question: String,
+                     detail: [String: JSONValue] = [:]) async throws -> JSONValue? {
         if let releasing = ctx.releasing {
             // Carrying out a held change: it must be this tool, with exactly what was held.
             struct Row: Decodable { let tool: String; let input: JSONValue }
@@ -64,7 +67,8 @@ public enum ChangeTools {
             }
             return nil
         }
-        let held = try await ctx.store.db.insert("held_changes", ["tool": .string(name), "input": .object(input.raw), "ask": .string(question)])
+        let stored = input.raw.merging(detail) { _, app in app }
+        let held = try await ctx.store.db.insert("held_changes", ["tool": .string(name), "input": .object(stored), "ask": .string(question)])
         ctx.changes.addHeld(held)
         return ["held": true, "changed": false, "held_id": .int(held), "question": .string(question),
                 "note": "Nothing has changed. The app asks Harsh this with Yes and No buttons under your answer, and only his press of Yes carries it out. Tell him in a short sentence what is waiting for him. If he answers in words, point him to the buttons."]
@@ -98,7 +102,8 @@ public enum ChangeTools {
         let whose = owner.map { "\($0)'s" }
         let name = "\"\((r.name ?? "").prefix(60))\""
         func money(_ v: Double?) -> String? { v.map { Money.full($0, paise: $0 != $0.rounded()) } }
-        func plain(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%g", v) }
+        // %g never becomes a whole number, so a huge stored figure still reads as words.
+        func plain(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(format: "%g", v) }
         let parts: [String?]
         switch kind {
         case "deposit":
@@ -173,7 +178,7 @@ public enum ChangeTools {
             "still_watching": ["type": "boolean", "description": "false to stop watching it without removing it."],
             "reason": reasonField, "not_sure": notSureField,
         ], required: ["action", "reason"]),
-        strict: true, changes: true
+        changes: true
     ) { input, ctx in
         guard let action = try input.choice("action", ["add", "edit", "remove"]) else { throw ToolError.badInput("action is needed: add, edit or remove.") }
         let why = try reason(input)
@@ -220,6 +225,7 @@ public enum ChangeTools {
         if input.raw["person"] != nil { values["person_id"] = .from(try await ReadTools.person(input, ctx)?.id) }
         if let price = try input.number("buy_at") {
             guard price > 0 else { throw ToolError.badInput("buy_at must be more than 0.") }
+            guard price < SaveTools.tooBig else { throw ToolError.badInput("buy_at is far too large to be right.") }
             values["target_price"] = .number(price)
         }
         if let day = try input.date("bought_on") { values["bought_on"] = .string(day) }

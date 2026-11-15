@@ -302,7 +302,7 @@ struct BlockMeter: View {
                     .frame(height: 22)
             }
         }
-        .accessibilityLabel("\(Int(fraction * 100)) percent")
+        .accessibilityLabel("\(Money.whole(fraction * 100)) percent")
     }
 }
 
