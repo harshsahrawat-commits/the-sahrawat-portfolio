@@ -162,7 +162,9 @@ public struct Assistant: Sendable {
             } catch {
                 // A try that failed after spending tokens brings them with the error; they are billed, so they count.
                 if let paid = error as? PaidFailure { costs += paid.attempts.map { Cost($0, purpose: purpose, chosen: choice) } }
-                try? await record(costs, chat: chatId)
+                await recordAnyway(costs, chat: chatId)
+                // A question Harsh stopped ends quietly, not as "Claude could not be reached".
+                if Task.isCancelled { throw CancellationError() }
                 throw error
             }
             for attempt in reply.attempts {
@@ -175,7 +177,7 @@ public struct Assistant: Sendable {
             // Only a whole answer with something in it is saved. One that stopped without saying why was cut off on the
             // way; a declined one, or one with no words and no tool request, would be refused if sent back.
             guard let stop = reply.stopReason else {
-                try? await record(costs, chat: chatId)
+                await recordAnyway(costs, chat: chatId)
                 throw AssistantError.cutOff
             }
             if stop == "refusal" || (message.text.isEmpty && uses.isEmpty) {
@@ -287,12 +289,20 @@ public struct Assistant: Sendable {
             }
         } catch {
             // Nothing was saved, but the tokens were spent: they still count (with no chat link if the chat is gone).
-            try? await record(toRecord, chat: chat)
+            await recordAnyway(toRecord, chat: chat)
             throw error
         }
         history += ready
         pending.removeFirst(count)
         return id
+    }
+
+    /// Records costs on the way out of a failure, even when the question was stopped (the work runs apart from the
+    /// stopped task, so it isn't stopped with it). A failure to record is not reported over the failure itself.
+    func recordAnyway(_ costs: [Cost], chat: Int?) async {
+        guard !costs.isEmpty else { return }
+        let assistant = self
+        _ = await Task.detached { try? await assistant.record(costs, chat: chat) }.value
     }
 
     /// Records what a step cost when its messages aren't saved (a failed request, a declined answer).
