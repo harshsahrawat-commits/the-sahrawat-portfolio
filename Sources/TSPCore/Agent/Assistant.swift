@@ -95,7 +95,7 @@ public struct Assistant: Sendable {
 
     var db: DB { engine.db }
 
-    /// The tools the assistant is given: reading records, changing them, and its memory. The memory checks that write a
+    /// The tools the assistant is given: reading records, changing and adding them, and its memory. The memory checks that write a
     /// note go through the spending guard (`beforeEachRequest`); Harsh's own edits on the memory page don't.
     public static func standardTools(beforeEachRequest: @escaping @Sendable () async throws -> Void) -> [AgentTool] {
         tools { ctx in MoneyCheck(secrets: ctx.engine.secrets, db: ctx.engine.db, guardCheck: beforeEachRequest) }
@@ -103,7 +103,7 @@ public struct Assistant: Sendable {
 
     /// The same tools, with `check` making the money check (the sample family's stand-in passes its own).
     static func tools(check: @escaping @Sendable (AgentContext) -> MoneyCheck) -> [AgentTool] {
-        ReadTools.all + ChangeTools.all + MemoryTools.read + MemoryTools.write(check: check) + [MemoryTools.deleteNote]
+        ReadTools.all + ChangeTools.all + SaveTools.all + MemoryTools.read + MemoryTools.write(check: check) + [MemoryTools.deleteNote]
     }
 
     /// Asks a question, in a chat or in a new one when `chat` is nil. `onText` gets the answer's words as they arrive.
@@ -169,6 +169,7 @@ public struct Assistant: Sendable {
         let system = [instructions, await memory()]
         let definitions = tools.tools.map(\.definition)
         var costs: [Cost] = []
+        let tally = ChangeTally()
         var rounds = 0
         var dollars = 0.0
         var noted: [String] = []
@@ -227,7 +228,7 @@ public struct Assistant: Sendable {
             rounds += 1
             let over = rounds > limits.rounds
             let changes = ChangeRecorder()
-            let context = AgentContext(engine: engine, today: day, transcript: history + pending, changes: changes, chat: chatId)
+            let context = AgentContext(engine: engine, today: day, transcript: history + pending, changes: changes, chat: chatId, tally: tally)
             let results = over
                 ? uses.map { Self.result(id: $0["id"]?.string ?? "", ToolResult(content: "No more tools run for this question.", isError: true)) }
                 : await run(uses, broken: reply.brokenInputs, context: context)
@@ -342,10 +343,17 @@ public struct Assistant: Sendable {
                 : await tools.run(use["name"]?.string ?? "", input: use["input"] ?? [:], context: context)
             return Self.result(id: id, result)
         }
-        // A round that changes anything runs its requests one at a time, in the order asked.
+        // A round that changes anything runs its requests one at a time, in the order asked. Once the question is
+        // stopped (the app locked), the requests not yet run are answered as not run, so nothing more changes.
         if uses.contains(where: { tools.tool($0["name"]?.string ?? "")?.changes == true }) {
             var out: [JSONValue] = []
-            for use in uses { out.append(await one(use)) }
+            for use in uses {
+                if Task.isCancelled {
+                    out.append(Self.result(id: use["id"]?.string ?? "", ToolResult(content: "Not run: the question was stopped.", isError: true)))
+                } else {
+                    out.append(await one(use))
+                }
+            }
             return out
         }
         return await withTaskGroup(of: (Int, JSONValue).self) { group in

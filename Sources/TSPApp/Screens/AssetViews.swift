@@ -759,7 +759,7 @@ struct LoansView: View {
                                     OwnerLabel(personId: l.personId)
                                     Spacer()
                                     if let p = l.principal, p > 0, !(l.outstanding == 0 && unread.contains(l.id)) {
-                                        Text(l.outstanding > p ? "More owed than borrowed" : "\(Int(((p - l.outstanding) / p * 100).rounded()))% repaid").font(.tsp(14, 800))
+                                        Text(l.outstanding > p ? "More owed than borrowed" : "\(Money.whole((p - l.outstanding) / p * 100))% repaid").font(.tsp(14, 800))
                                     }
                                 }
                                 if let p = l.principal, p > 0, !(l.outstanding == 0 && unread.contains(l.id)) {
@@ -813,7 +813,7 @@ struct LoansView: View {
                         }
                         if !notRead, let p = l.principal, p > 0 {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(l.outstanding > p ? "More owed than the \(Money.short(p)) borrowed" : "Repaid \(Int(((p - l.outstanding) / p * 100).rounded()))% of \(Money.short(p))").font(.small)
+                                Text(l.outstanding > p ? "More owed than the \(Money.short(p)) borrowed" : "Repaid \(Money.whole((p - l.outstanding) / p * 100))% of \(Money.short(p))").font(.small)
                                 BlockMeter(fraction: max(0, min(1, (p - l.outstanding) / p)), fill: .navy)
                             }
                         }

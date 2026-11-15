@@ -178,29 +178,56 @@ public final class Engine: @unchecked Sendable {
 
     /// Changes a transaction's category and remembers it for similar ones.
     public func setCategory(transaction t: BankTransaction, category: String, rememberSimilar: Bool) async throws -> Int {
-        let key = Categorizer.merchantKey(t.description)
         let (count, _) = try await db.batch("Category: \(category)", source: "manual") { tx in
-            try await tx.update("transactions", id: t.id, ["category": .string(category), "category_by": "you",
-                                                           "is_transfer": .bool(category == "Transfer")])
-            var changed = 1
-            if rememberSimilar && !key.isEmpty {
+            try await Self.applyCategory([t], category: category, rememberSimilar: rememberSimilar, in: tx)
+        }
+        return count
+    }
+
+    /// The transactions a category change touches: these, and with `rememberSimilar` the others from the same places
+    /// going the same way that Harsh hasn't set himself. The candidates are read once for each direction, so a change to
+    /// many transactions doesn't read them all again for each one. The assistant counts these before changing many.
+    static func categoryTargets(_ rows: [BankTransaction], rememberSimilar: Bool, in db: SQLRunner) async throws -> Set<Int> {
+        var targets = Set(rows.map(\.id))
+        guard rememberSimilar else { return targets }
+        for direction in Set(rows.map(\.direction)) {
+            let keys = Set(rows.filter { $0.direction == direction }.map { Categorizer.merchantKey($0.description) }.filter { !$0.isEmpty })
+            guard !keys.isEmpty else { continue }
+            let others = try await db.rows(BankTransaction.self, """
+            select t.*, null as institution, null as person_id from transactions t
+            where t.direction = $1 and coalesce(t.category_by, '') <> 'you'
+            """, [.text(direction)])
+            targets.formUnion(others.filter { keys.contains(Categorizer.merchantKey($0.description)) }.map(\.id))
+        }
+        return targets
+    }
+
+    /// Sets the category inside the caller's batch: on the transactions, and with `rememberSimilar` as a rule for each
+    /// place and on the similar ones. `targets`, when already worked out in the same transaction, saves reading the
+    /// candidates again. A place seen going both ways is remembered for both. Returns how many transactions changed.
+    @discardableResult
+    static func applyCategory(_ rows: [BankTransaction], category: String, rememberSimilar: Bool, targets known: Set<Int>? = nil,
+                              in tx: Tx) async throws -> Int {
+        var targets = known ?? []
+        if known == nil { targets = try await categoryTargets(rows, rememberSimilar: rememberSimilar, in: tx) }
+        if rememberSimilar {
+            var directions: [String: Set<String>] = [:]
+            for t in rows {
+                let key = Categorizer.merchantKey(t.description)
+                if !key.isEmpty { directions[key, default: []].insert(t.direction) }
+            }
+            for (key, ways) in directions.sorted(by: { $0.key < $1.key }) {
                 try await tx.execute("""
                 insert into category_rules(pattern, category, direction, from_you) values ($1, $2, $3, true)
                 on conflict (pattern) do update set category = excluded.category, direction = excluded.direction
-                """, [.text(key), .text(category), .text(t.direction)])
-                let others = try await tx.rows(BankTransaction.self, """
-                select t.*, null as institution, null as person_id from transactions t
-                where t.id <> $1 and t.direction = $2 and coalesce(t.category_by, '') <> 'you'
-                """, [.int(t.id), .text(t.direction)])
-                for o in others where Categorizer.merchantKey(o.description) == key {
-                    try await tx.update("transactions", id: o.id, ["category": .string(category), "category_by": "you",
-                                                                   "is_transfer": .bool(category == "Transfer")])
-                    changed += 1
-                }
+                """, [.text(key), .text(category), .opt(ways.count == 1 ? ways.first : nil)])
             }
-            return changed
         }
-        return count
+        for id in targets.sorted() {
+            try await tx.update("transactions", id: id, ["category": .string(category), "category_by": "you",
+                                                         "is_transfer": .bool(category == "Transfer")])
+        }
+        return targets.count
     }
 
     /// Money moved between two family accounts is a transfer, not income or spending. A pair counts only when
