@@ -302,7 +302,16 @@ public enum ReadTools {
                 ])
             }
         case "watchlist":
-            note = "The watchlist isn't built yet."
+            // The Watchlist page's own list: this person's items and the family's, still watched first.
+            for w in try await ctx.store.watchlist(person: pid) {
+                items.append([
+                    "id": .int(w.id), "kind": .string(WatchItem.kinds.first { $0.key == w.kind }?.label ?? w.kind), "name": .string(w.name), "code": .text(w.code),
+                    "locality": .text(w.locality), "city": .text(w.city), "for": w.personId == nil ? "the family" : owner(w.personId, names),
+                    "why": .text(w.note), "buy_at": .figure(w.targetPrice), "last_price": .figure(w.lastPrice), "price_date": .text(w.lastPriceDate),
+                    "added_on": .string(w.addedOn), "still_watching": .bool(w.isWatching), "bought_on": .text(w.boughtOn),
+                ])
+            }
+            note = "Things the family is thinking of buying. Items for the family show for each person. buy_at and last_price are as typed on the Watchlist page, which shows them in rupees."
         case "needs_you":
             for n in await ctx.engine.needsYou() {
                 // A mailbox or sender card names an email address: it stays on the Mac.
