@@ -424,13 +424,20 @@ final class MemoryTests: XCTestCase {
                      "ab1,00,000cd", "x100,000.", "A5000", "5000B", "5000-", "id12345"] {
             XCTAssertTrue(AmountGuard.holdsAmount("It came to \(form) in all"), "should refuse: \(form)")
         }
+        // Found by the self-check of round 2: a number right after a comma or full stop, plural suffixes, and a few more words.
+        for s in ["Paid the rent,15000 this month", "Paid the rent,25,000 this month", "Paid the rent.15000 later", "FD of 5 Crs", "Paid 2 Ls", "Pays 5Ks",
+                  "Paid 50 paisa", "Paid 50 cents", "Paid 2 trillion", "Paid 5 hazaar", "Paid 5 hazar", "Paid 5 grand", "Paid ＄300", "Paid ﹩300"] {
+            XCTAssertTrue(AmountGuard.holdsAmount(s), "should refuse: \(s)")
+        }
         // Ordinary words and units that touch the same letters stay allowed. "millionaire" and "Lakshmi" are not amounts;
         // "crores" is the plural of an amount word, so it is refused above.
         for s in ["Arjun works long hours", "Mrs Sharma lives next door", "Riya is 25 yrs old", "The app has 3 users", "Kavita likes Indian stocks",
                   "Arjun has 2 credit cards", "Riya walks across the park", "Kavita visits Europe in May", "Arjun prefers yours to ours",
                   "There is no lack of time", "Riya runs 5 kilometres", "Arjun walks 5km a day", "The millionaire's daughter is a friend",
                   "Lakshmi is Kavita's friend", "The parcel weighs 5kg", "Arjun runs 10 kms on Sundays", "Riya drinks 3 litres of water",
-                  "Riya is a thousandth fan", "In the 2030s Riya moves abroad"] {
+                  "Riya is a thousandth fan", "In the 2030s Riya moves abroad", "The FD rate rose 10 per cent", "Interest is 7.125% a year",
+                  "Arjun holds 0.12345 units", "Kavita's grandmother lives in Pune", "They met at the Grand Hyatt", "Arjun avoids every hazard",
+                  "The bag weighs 10 lbs", "Riya bought 3 percent more"] {
             XCTAssertFalse(AmountGuard.holdsAmount(s), "should allow: \(s)")
         }
     }
