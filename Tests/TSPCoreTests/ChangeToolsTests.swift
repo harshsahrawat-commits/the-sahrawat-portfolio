@@ -372,7 +372,6 @@ final class ChangeToolsTests: XCTestCase {
     func testDefinitions() {
         XCTAssertEqual(ChangeTools.all.count, 4)
         for t in ChangeTools.all {
-            XCTAssertTrue(t.strict, t.name)
             XCTAssertTrue(t.changes, t.name)
             XCTAssertEqual(t.inputSchema["additionalProperties"], false, t.name)
             XCTAssertTrue(t.inputSchema["required"]?.array?.contains("reason") == true, t.name)

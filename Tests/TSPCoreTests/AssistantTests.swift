@@ -538,7 +538,8 @@ final class AssistantTests: XCTestCase {
             withUnsafeCurrentTask { $0?.cancel() }
             return ["changed": true]
         }
-        let model = StandInAssistant([StandInAssistant.use([("change_and_stop", [:])])], repeating: StandInAssistant.say("Never"))
+        // Two changes asked for in one round: the first stops the question, so the second doesn't run.
+        let model = StandInAssistant([StandInAssistant.use([("change_and_stop", [:]), ("change_and_stop", [:])])], repeating: StandInAssistant.say("Never"))
         let assistant = Assistant(engine: engine, model: model, tools: [stopper], today: { "2026-11-15" })
         let question = Task { try await assistant.ask(.init("Made up question")) }
         do {
@@ -548,6 +549,8 @@ final class AssistantTests: XCTestCase {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
         XCTAssertEqual(model.requests.count, 1, "nothing more is asked once stopped")
+        let coins = try await engine.db.scalarInt("select count(*)::int from watchlist")
+        XCTAssertEqual(coins, 1, "the second change in the round didn't run after the stop")
         let chat = try await engine.db.scalarInt("select max(id)::int from chats")
         let linked = try await engine.db.scalarInt("select count(*)::int from assistant_changes where chat_id is not null and message_id is not null")
         XCTAssertNotNil(chat, "the round with the change was saved")
