@@ -217,6 +217,43 @@ public struct Assistant: Sendable {
         try await db.rows(ChatMessage.self, "select role, content, model from chat_messages where chat_id = $1 order by seq", [.int(chat)])
     }
 
+    /// A saved message with its id, for showing a chat: a change card goes after the message that asked for it.
+    public struct SavedMessage: Decodable, Identifiable, Sendable {
+        public let id: Int
+        public let role: String
+        public let content: [JSONValue]
+        public var message: ChatMessage { ChatMessage(role: role, content: content) }
+    }
+
+    public func savedMessages(in chat: Int) async throws -> [SavedMessage] {
+        try await db.rows(SavedMessage.self, "select id::int as id, role, content from chat_messages where chat_id = $1 order by seq", [.int(chat)])
+    }
+
+    /// A change the assistant made in a chat, for its card: what changed, why, and whether it has been undone.
+    public struct ChatChange: Decodable, Identifiable, Sendable {
+        public let id: Int          // the change's batch
+        public let messageId: Int?
+        public let label: String
+        public let reason: String?
+        /// The batch is itself an undo of an earlier change.
+        public let isUndo: Bool
+        public let undone: Bool
+    }
+
+    public func changes(in chat: Int) async throws -> [ChatChange] {
+        try await db.rows(ChatChange.self, """
+        select a.batch_id::int as id, a.message_id::int as message_id, b.label, a.reason, b.source = 'undo' as is_undo,
+               b.undone_at is not null as undone
+        from assistant_changes a join batches b on b.id = a.batch_id where a.chat_id = $1 order by a.batch_id
+        """, [.int(chat)])
+    }
+
+    /// The newest chat made since a moment, to pick up a new chat whose question was stopped after it was saved.
+    public func newestChat(since: Date) async throws -> Int? {
+        try await db.scalarInt("select max(id)::int from chats where created_at >= $1::timestamptz",
+                               [.text(ISO8601DateFormatter().string(from: since))])
+    }
+
     /// Runs the tools Claude asked for, all at once, and returns their results in the order they were asked for, for one
     /// message back. A request whose input didn't arrive whole is answered with an error and not run.
     func run(_ uses: [JSONValue], broken: Set<String>, context: AgentContext) async -> [JSONValue] {

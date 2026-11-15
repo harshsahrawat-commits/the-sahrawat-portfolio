@@ -1,18 +1,12 @@
 import SwiftUI
 import TSPCore
 
-/// The right-hand tile: what needs Harsh's attention. (The Ask panel arrives with the AI stage.)
+/// The "Needs you" tab of the right-hand tile: what needs Harsh's attention.
 struct NeedsYouPanel: View {
     @EnvironmentObject var app: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                // The bell lives in the top bar; the tile itself just says what it is.
-                Text("Needs you").font(.tsp(19, 800))
-                Spacer()
-                if !app.needs.isEmpty { Chip(text: "\(app.needs.count)", fill: .coral) }
-            }
             if app.needs.isEmpty {
                 VStack(spacing: 10) {
                     DoneBadge().scaleEffect(1.6).padding(8)
@@ -30,9 +24,7 @@ struct NeedsYouPanel: View {
                 }
             }
         }
-        .padding(18)
         .frame(maxHeight: .infinity, alignment: .top)
-        .modifier(HardShadow(radius: 22, offset: 5, fill: .paper))
     }
 }
 

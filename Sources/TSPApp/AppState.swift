@@ -131,6 +131,8 @@ final class AppState: ObservableObject {
 
     /// Takes over the engine a switch ended on; if it fell back to the real data, sample mode is turned off and the note shown.
     private func adopt(_ outcome: SampleSwitch.Outcome) {
+        // A chat belongs to the data it was asked about, so the Ask tab starts afresh on the other side.
+        Self.askModel.reset()
         engine = outcome.engine
         sampleMode = outcome.sample
         UserDefaults.standard.set(outcome.sample, forKey: Self.sampleKey)
@@ -154,6 +156,7 @@ final class AppState: ObservableObject {
     }
 
     private func switchEngine(sample: Bool, working: String) async {
+        Self.askModel.stop()
         sheet = nil
         phase = .working(working)
         do {
@@ -180,6 +183,27 @@ final class AppState: ObservableObject {
 
     func label(for personId: Int?) -> String {
         people.first { $0.id == personId }?.label ?? "Everyone"
+    }
+
+    // MARK: The assistant
+
+    /// The Ask tab's chat, kept while pages change.
+    static let askModel = AskModel()
+
+    /// The assistant for the data being shown. The sample family's is a stand-in that never leaves the Mac.
+    var assistant: Assistant { Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil) }
+
+    /// The Ask tab works with the sample family now. With the real data it switches on once its spending limits are
+    /// built (the AI agent build plan, step 6), so it can never run up a cost unchecked.
+    var assistantOn: Bool { sampleMode }
+
+    /// Which page is showing, whose figures and which item, sent with each question (the plan, step 5a). Only the page
+    /// and what is selected go; the assistant looks figures up with its tools.
+    func pageNote() -> String {
+        var item: String?
+        if screen == .properties, let id = openProperty { item = "the property with id \(id)" }
+        if screen == .stocks { item = stocksMarket == "us" ? "the US shares tab" : "the Indian shares tab" }
+        return AssistantInstructions.pageNote(page: screen.title, person: person.map { label(for: $0) }, item: item)
     }
 
     // MARK: Lock
@@ -220,7 +244,8 @@ final class AppState: ObservableObject {
 
     /// Locking closes any open window first (Settings, History, People, a password box), so nothing stays on top of
     /// the lock screen, and none can be opened until it is unlocked.
-    func lock() { sheet = nil; locked = true }
+    /// A question being answered is stopped too, so the assistant changes nothing while the app is locked.
+    func lock() { sheet = nil; Self.askModel.stop(); locked = true }
 
     private func observeLocking() {
         let ws = NSWorkspace.shared.notificationCenter
