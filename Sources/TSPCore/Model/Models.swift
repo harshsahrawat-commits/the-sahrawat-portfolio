@@ -202,6 +202,25 @@ public struct PropertyOwner: Codable, Hashable, Sendable {
     public var personId: Int
     public var share: Double
     public init(personId: Int, share: Double) { self.personId = personId; self.share = share }
+
+    /// The "Who owns" sheet's boxes, one per person: each saved share written out exactly ("12.5", not "13").
+    public static func boxes(for owners: [PropertyOwner]) -> [Int: String] {
+        Dictionary(owners.map { ($0.personId, Money.shareText($0.share)) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The owners the sheet's boxes say, or nil when they say what is already saved, so nothing is written. A box left
+    /// as it was shown keeps its saved share to the last decimal; an empty box, or 0, means that person doesn't own it.
+    public static func owners(from boxes: [Int: String], saved: [PropertyOwner]) -> [PropertyOwner]? {
+        let before = Dictionary(saved.map { ($0.personId, $0.share) }, uniquingKeysWith: { a, _ in a })
+        let owners: [PropertyOwner] = boxes.compactMap { k, v in
+            let typed = v.trimmingCharacters(in: .whitespaces)
+            if let kept = before[k], kept > 0, typed == Money.shareText(kept) { return PropertyOwner(personId: k, share: kept) }
+            guard let share = Double(typed), share > 0 else { return nil }
+            return PropertyOwner(personId: k, share: share)
+        }.sorted { $0.personId < $1.personId }
+        let after = Dictionary(owners.map { ($0.personId, $0.share) }, uniquingKeysWith: { a, _ in a })
+        return after == before.filter { $0.value > 0 } ? nil : owners
+    }
 }
 
 public struct Property: Codable, Identifiable, Hashable, Sendable {
