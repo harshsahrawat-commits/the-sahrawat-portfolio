@@ -273,6 +273,20 @@ enum Specs {
         .init(key: "note", label: "Note"),
     ])
 
+    /// A watchlist item. A property area takes the locality and city only, never a house or plot number.
+    static let watchlist = RecordSpec(table: "watchlist", title: "Watchlist item", fields: [
+        .init(key: "kind", label: "What it is", kind: .choice(WatchItem.kinds.map { ($0.key, $0.label) })),
+        .init(key: "name", label: "Name", required: true),
+        .init(key: "code", label: "Code", hint: "For a share or fund: INFY.NS, or the fund's ISIN"),
+        .init(key: "locality", label: "Locality", hint: "For a property area, such as Sector 150"),
+        .init(key: "city", label: "City"),
+        .init(key: "target_price", label: "Price you'd like to buy at", kind: .number),
+        .init(key: "person_id", label: "For", kind: .person),
+        .init(key: "note", label: "Why you're watching it"),
+        .init(key: "active", label: "Still watching", kind: .toggle),
+        .init(key: "bought_on", label: "Bought on", kind: .date),
+    ])
+
     static func loan(properties: [Property]) -> RecordSpec {
         RecordSpec(table: "loans", title: "Loan", fields: [
             .init(key: "lender", label: "Lender", required: true),

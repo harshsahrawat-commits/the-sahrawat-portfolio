@@ -330,3 +330,29 @@ public struct NetWorthPoint: Codable, Hashable, Sendable {
     public var liabilities: Double
     public var net: Double { assets - liabilities }
 }
+
+/// Something on the "planning to buy" watchlist (the AI agent build plan, section 4).
+public struct WatchItem: Codable, Identifiable, Hashable, Sendable {
+    public var id: Int
+    public var kind: String                 // share, fund, gold, property_area, other
+    public var name: String
+    public var code: String?
+    public var locality: String?
+    public var city: String?
+    public var personId: Int?
+    public var note: String?
+    public var targetPrice: Double?
+    public var lastPrice: Double?
+    public var lastPriceDate: String?
+    public var addedOn: String
+    public var active: Bool
+    public var boughtOn: String?
+
+    /// Still being watched: switched on and not bought (a "Bought on" date means it's bought, whatever the switch says).
+    public var isWatching: Bool { active && boughtOn == nil }
+
+    /// The kinds an item can be, with their words; the database takes these only.
+    public static let kinds: [(key: String, label: String)] = [
+        ("share", "Share"), ("fund", "Mutual fund"), ("gold", "Gold"), ("property_area", "Property area"), ("other", "Other"),
+    ]
+}
