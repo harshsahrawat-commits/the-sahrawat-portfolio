@@ -265,6 +265,62 @@ final class SaveToolsTests: XCTestCase {
         XCTAssertEqual(Set(tools.map(\.name)).count, 19, "no name twice")
     }
 
+    /// From the first review: a Yes on a change held because of earlier changes in the same question changes no more
+    /// than the number its question named, even when more match by then.
+    func testYesKeepsTheCountItsQuestionNamed() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let account = try await store.add("accounts", ["kind": "bank", "institution": "Test Bank", "currency": "INR"], label: "made up")
+        func spend(_ text: String, _ key: String) async throws -> Int {
+            try await store.add("transactions", ["account_id": .number(Double(account)), "date": "2026-11-05", "description": .string(text),
+                                                 "amount": 10, "direction": "out", "dedup_key": .string(key)], label: "made up")
+        }
+        let ctx = AgentContext(engine: engine, today: "2026-11-15", tally: ChangeTally())
+        for i in 1...6 {
+            let one = try await spend("UPI/MADE UP GROCER \(i)/\(i)", "made-up-grocer-\(i)")
+            let r = await runner.run("set_category", input: ["transaction_ids": [.number(Double(one))], "category": "Groceries", "reason": "x"], context: ctx)
+            XCTAssertFalse(r.content.contains("\"held\":true"), r.content)
+        }
+        var cafes: [Int] = []
+        for i in 1...6 { cafes.append(try await spend("UPI/MADE UP CAFE/\(i)", "made-up-cafe-\(i)")) }
+        let asked = await runner.run("set_category", input: ["transaction_ids": [.number(Double(cafes[0]))], "category": "Food",
+                                                             "remember_similar": true, "reason": "x"], context: ctx)
+        XCTAssertTrue(asked.content.contains("Set 6 transactions"), "held because six were already changed: \(asked.content)")
+        let held = try XCTUnwrap(JSONValue.parse(asked.content)?["held_id"]?.double.map(Int.init))
+        for i in 7...9 { _ = try await spend("UPI/MADE UP CAFE/\(i)", "made-up-cafe-\(i)") }
+        let yes = try await Assistant(engine: engine, model: StandInAssistant([]), tools: SaveTools.all).release(held)
+        XCTAssertEqual(yes.status, "failed", "9 match now, but Harsh was asked about 6")
+        let food = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
+        XCTAssertEqual(food, 0)
+        await engine.stop()
+    }
+
+    /// From the first review: a huge number where an id or an amount goes is refused, and a huge figure already stored
+    /// (as a misread statement could leave) still reads as words in a question, instead of stopping the app.
+    func testHugeNumbersAreRefusedNotCrashing() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        var r = await run("save_account_or_balance", ["action": "edit", "id": 1e20, "institution": "X", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, r.content)
+        r = await run("save_account_or_balance", ["action": "record_balance", "account_id": 1e20, "balance": 100, "on": "2026-11-10", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, r.content)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1e20, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "an amount past any real one is refused: \(r.content)")
+        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "units": 1e20, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, r.content)
+        let bank = try await store.add("accounts", ["kind": "bank", "institution": "Test Bank", "currency": "INR"], label: "made up")
+        r = await run("save_account_or_balance", ["action": "record_balance", "account_id": .number(Double(bank)), "balance": 1e20, "on": "2026-11-10",
+                                                  "reason": "x"], engine)
+        XCTAssertTrue(r.isError, r.content)
+        let fund = try await store.add("holdings", ["kind": "mutual_fund", "name": "Example Fund", "units": 1e20, "currency": "INR"], label: "made up")
+        let ask = await ToolRunner(tools: ChangeTools.all).run("delete_record", input: ["kind": "holding", "id": .number(Double(fund)), "reason": "x"],
+                                                               context: AgentContext(engine: engine, today: "2026-11-15"))
+        XCTAssertTrue(ask.content.contains("\"held\":true"), ask.content)
+        await engine.stop()
+    }
+
     /// From the self-check: no negative units, an edit can empty a field but not a needed one, a policy takes its own
     /// kinds, and recording a balance refuses account fields rather than dropping them.
     func testDetailsFromTheSelfCheck() async throws {

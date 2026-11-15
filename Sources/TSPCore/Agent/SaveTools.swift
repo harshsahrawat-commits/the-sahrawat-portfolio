@@ -10,6 +10,9 @@ public enum SaveTools {
     /// More records than this in one change wait for Harsh's yes.
     static let manyAtOnce = 10
 
+    /// Past any real amount or count (10 lakh crore). A bigger number is a mistake, refused before it is saved.
+    static let tooBig = 1e13
+
     // MARK: Fields
 
     /// One field the assistant may fill: the tool's word for it, the table's column, what it takes, and its meaning.
@@ -65,11 +68,9 @@ public enum SaveTools {
             switch f.kind {
             case .text:
                 if let v = try input.string(f.key) { out[f.column] = .string(String(v.prefix(300))) }
-            case .money:
+            case .money, .number:
                 guard let v = try input.number(f.key), v >= 0 else { throw ToolError.badInput("\(f.key) must be 0 or more.") }
-                out[f.column] = .number(v)
-            case .number:
-                guard let v = try input.number(f.key), v >= 0 else { throw ToolError.badInput("\(f.key) must be 0 or more.") }
+                guard v < tooBig else { throw ToolError.badInput("\(f.key) is far too large to be right.") }
                 out[f.column] = .number(v)
             case .date:
                 if let v = try input.date(f.key) { out[f.column] = .string(v) }
@@ -293,7 +294,9 @@ public enum SaveTools {
         // Only bank accounts, cash and wallets are kept by hand. A card, demat, folio or US share account comes from its
         // statements, where its balance means something else (a card's is what is owed), so it isn't changed here.
         func handKept(_ key: String) async throws {
-            guard let id = try input.number(key).map(Int.init) else { return }
+            guard try input.number(key) != nil else { return }
+            // Checked in range before it becomes a whole number: a huge one would stop the app.
+            let id = try input.int(key, default: 0, range: 1...Int(Int32.max))
             let kind = try await ctx.store.db.scalarText("select kind from accounts where id = $1", [.int(id)])
             if let kind, !["bank", "cash", "wallet"].contains(kind) {
                 throw ToolError.badInput("That is a \(ChangeTools.accountWords[kind] ?? kind), kept from its statements; it can't be changed here.")
@@ -309,6 +312,7 @@ public enum SaveTools {
         }
         let (accountId, bank) = try await ChangeTools.existing(input, key: "account_id", table: "accounts", column: "institution", ctx: ctx)
         guard let balance = try input.number("balance") else { throw ToolError.badInput("balance is needed.") }
+        guard abs(balance) < tooBig else { throw ToolError.badInput("balance is far too large to be right.") }
         guard let day = try input.date("on") else { throw ToolError.badInput("on is needed: the date of the balance.") }
         let made = try await ChangeTools.change(ctx, "Balance for \(bank) on \(day)", reason: try ChangeTools.reason(input),
                                                 notSure: try input.string("not_sure"), table: "balances") { tx in
@@ -362,14 +366,16 @@ public enum SaveTools {
         // earlier in the same question count too, so a big change split into small steps is still asked about.
         let counted = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: ctx.store.db).count
         var allowed = manyAtOnce - ctx.tally.records
-        if counted > allowed {
+        // Carrying out a Yes always goes by the count its question named: the question may have been asked because of
+        // changes made earlier in that question, which a Yes, run on its own, doesn't see.
+        if counted > allowed || ctx.releasing != nil {
             // Held, with the count the question names kept by the app, so Yes changes no more than that.
             let question = "Set \(counted) transactions to \(category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?"
             if let ask = try await ChangeTools.hold("set_category", input, ctx, question: question, detail: ["counted": .number(Double(counted))]) {
                 return ask
             }
             // Carrying out Harsh's Yes: no more than the number he was asked about.
-            allowed = input.raw["counted"]?.double.map(Int.init) ?? manyAtOnce
+            allowed = input.raw["counted"]?.double.flatMap { $0 >= 0 && $0 <= 1_000_000 ? Int($0) : nil } ?? manyAtOnce
         }
         var changed = 0
         let made = try await ChangeTools.change(ctx, "Category: \(category)", reason: why, table: "transactions") { tx in

@@ -102,7 +102,8 @@ public enum ChangeTools {
         let whose = owner.map { "\($0)'s" }
         let name = "\"\((r.name ?? "").prefix(60))\""
         func money(_ v: Double?) -> String? { v.map { Money.full($0, paise: $0 != $0.rounded()) } }
-        func plain(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%g", v) }
+        // %g never becomes a whole number, so a huge stored figure still reads as words.
+        func plain(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(format: "%g", v) }
         let parts: [String?]
         switch kind {
         case "deposit":
