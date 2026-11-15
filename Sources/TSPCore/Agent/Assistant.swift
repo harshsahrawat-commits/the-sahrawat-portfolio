@@ -128,6 +128,7 @@ public struct Assistant: Sendable {
         var chatId = chat
         var history: [ChatMessage] = []
         var notes: [String] = []
+        var told: [Int] = []
         if let chat {
             struct Row: Decodable { let dataVersion: Int? }
             guard let row = try await db.row(Row.self, "select data_version from chats where id = $1", [.int(chat)]) else {
@@ -135,6 +136,11 @@ public struct Assistant: Sendable {
             }
             history = try await messages(in: chat)
             if let seen = row.dataVersion, version > seen { notes.append(AssistantInstructions.figuresChanged) }
+            // How Harsh answered the app's Yes or No questions since the assistant last spoke.
+            for h in try await heldChanges(in: chat) where !h.told && ["done", "declined", "failed"].contains(h.status) {
+                notes.append(AssistantInstructions.heldAnswer(h.ask, status: h.status, result: h.result))
+                told.append(h.id)
+            }
         }
         if Self.lastDate(in: history) != day { notes.insert(AssistantInstructions.dateNote(day), at: 0) }
         if let page = question.pageNote?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty { notes.append(page) }
@@ -190,7 +196,7 @@ public struct Assistant: Sendable {
             }
             pending.append(message)
             if uses.isEmpty {
-                keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs))
+                keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs, told: &told))
                 return Outcome(chat: chatId, answer: message.text, ending: Self.cutShort.contains(stop) ? .cutShort : .answered,
                                rounds: rounds, dollars: dollars)
             }
@@ -204,7 +210,7 @@ public struct Assistant: Sendable {
             pending.append(ChatMessage(role: "user", content: results))
             if rounds == limits.rounds { pending.append(.system(AssistantInstructions.lastRound(limits.rounds))) }
             keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs,
-                                changes: changes.batches))
+                                changes: changes.batches, held: changes.held, told: &told))
             if over { return Outcome(chat: chatId, answer: message.text, ending: .roundLimit, rounds: limits.rounds, dollars: dollars) }
         }
     }
@@ -254,11 +260,12 @@ public struct Assistant: Sendable {
     /// transaction, and moves them to the chat's history for the next request. A new chat is made here, with its first
     /// saved messages. Returns the chat.
     func save(_ pending: inout [ChatMessage], into history: inout [ChatMessage], chat: Int?, version: Int, question: Question,
-              costs: inout [Cost], changes: [Int] = []) async throws -> Int {
+              costs: inout [Cost], changes: [Int] = [], held: [Int] = [], told: inout [Int]) async throws -> Int {
         let count = (pending.lastIndex { $0.role != "system" } ?? -1) + 1
         let ready = Array(pending.prefix(count))
         let toRecord = costs
         costs.removeAll()
+        let toTell = told
         let id: Int
         do {
             id = try await db.transaction { tx -> Int in
@@ -286,6 +293,11 @@ public struct Assistant: Sendable {
                     try await tx.execute("update assistant_changes set chat_id = $1, message_id = $2 where batch_id = $3",
                                          [.int(id), .opt(asked), .int(batch)])
                 }
+                // So are the changes held for Harsh's Yes or No, so their cards show under that message.
+                for h in held {
+                    try await tx.execute("update held_changes set chat_id = $1, message_id = $2 where id = $3", [.int(id), .opt(asked), .int(h)])
+                }
+                for h in toTell { try await tx.execute("update held_changes set told = true where id = $1", [.int(h)]) }
                 for cost in toRecord { try await insert(cost, chat: id, into: tx) }
                 try await tx.execute("update chats set updated_at = now(), data_version = $2 where id = $1", [.int(id), .int(version)])
                 return id
@@ -293,11 +305,71 @@ public struct Assistant: Sendable {
         } catch {
             // Nothing was saved, but the tokens were spent: they still count (with no chat link if the chat is gone).
             await recordAnyway(toRecord, chat: chat)
+            // A question held in this round has no chat to show it in, so it is dropped rather than left waiting unseen.
+            for h in held { try? await db.execute("delete from held_changes where id = $1 and chat_id is null", [.int(h)]) }
             throw error
         }
         history += ready
         pending.removeFirst(count)
+        told.removeAll()
         return id
+    }
+
+    // MARK: Held changes: the app's own Yes or No question
+
+    /// A change held for Harsh's Yes or No, for its card in the Ask tab.
+    public struct HeldChange: Decodable, Identifiable, Sendable {
+        public let id: Int
+        public let messageId: Int?
+        /// The question the card asks, such as: Delete the fixed deposit "Test Bank"?
+        public let ask: String
+        /// waiting, done (he pressed Yes and it was carried out), declined (No), or failed (Yes, but it couldn't be done).
+        public let status: String
+        public let result: String?
+        public let told: Bool
+    }
+
+    public func heldChanges(in chat: Int) async throws -> [HeldChange] {
+        try await db.rows(HeldChange.self, """
+        select id, message_id::int as message_id, ask, status, result, told from held_changes where chat_id = $1 order by id
+        """, [.int(chat)])
+    }
+
+    /// Harsh pressed Yes: the held change is carried out, exactly as it was held, as the assistant's change with its
+    /// Undo card. The change and its "done" go in together, in the change's own transaction. It can be answered once; a
+    /// Yes that was cut off (the app quit part way) can be pressed again after a few minutes.
+    @discardableResult
+    public func release(_ id: Int) async throws -> HeldChange {
+        struct Claimed: Decodable { let tool: String; let input: JSONValue }
+        let text = try await db.jsonText("""
+        with u as (update held_changes set status = 'releasing', decided_at = now()
+                   where id = $1 and (status = 'waiting' or (status = 'releasing' and decided_at < now() - interval '5 minutes'))
+                   returning tool, input)
+        select coalesce(json_agg(u), '[]'::json)::text from u
+        """, [.int(id)])
+        guard let claimed = try DB.decoder.decode([Claimed].self, from: Data(text.utf8)).first else { throw AssistantError.alreadyAnswered }
+        let context = AgentContext(engine: engine, today: today(), transcript: [], changes: ChangeRecorder(), releasing: id)
+        let result = await tools.run(claimed.tool, input: claimed.input, context: context)
+        if result.isError {
+            // In plain words for Harsh's card; what went wrong in detail was for Claude.
+            try await db.execute("""
+            update held_changes set status = 'failed', result = $2, decided_at = now() where id = $1 and status = 'releasing'
+            """, [.int(id), .text("It couldn't be done. What it was about may have changed or gone since the question was asked.")])
+        }
+        guard let row = try await db.row(HeldChange.self, """
+        select id, message_id::int as message_id, ask, status, result, told from held_changes where id = $1
+        """, [.int(id)]) else { throw AssistantError.chatGone }
+        return row
+    }
+
+    /// Harsh pressed No: nothing changes. It can be answered once.
+    public func decline(_ id: Int) async throws {
+        let text = try await db.jsonText("""
+        with u as (update held_changes set status = 'declined', result = 'Nothing changed.', decided_at = now()
+                   where id = $1 and status = 'waiting' returning id)
+        select count(*)::text from u
+        """, [.int(id)])
+        guard text.trimmingCharacters(in: .whitespacesAndNewlines) == "1" else { throw AssistantError.alreadyAnswered }
     }
 
     /// Records costs on the way out of a failure, even when the question was stopped (the work runs apart from the
@@ -366,6 +438,7 @@ public enum AssistantError: Error, LocalizedError, Equatable {
     case chatGone
     case chatBusy
     case cutOff
+    case alreadyAnswered
 
     public var errorDescription: String? {
         switch self {
@@ -373,6 +446,7 @@ public enum AssistantError: Error, LocalizedError, Equatable {
         case .chatGone: "This chat has been deleted."
         case .chatBusy: "This chat is still answering your last question."
         case .cutOff: "Claude's answer stopped part way. Try again."
+        case .alreadyAnswered: "This question was already answered."
         }
     }
 }

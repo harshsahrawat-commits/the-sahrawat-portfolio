@@ -144,23 +144,44 @@ final class SaveToolsTests: XCTestCase {
         XCTAssertTrue(r.content.contains("11 transactions"), r.content)
         set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
         XCTAssertEqual(set, 0, "nothing changed yet")
-        let transcript: [ChatMessage] = [
-            .user("Those are all food"),
-            ChatMessage(role: "assistant", content: [["type": "tool_use", "id": "toolu_h", "name": "set_category", "input": .object(many)]]),
-            ChatMessage(role: "user", content: [["type": "tool_result", "tool_use_id": "toolu_h", "content": .string(r.content)]]),
-            .user("Yes"),
-        ]
-        var confirmed = many
-        confirmed["confirmed"] = true
-        r = await run("set_category", .object(confirmed), engine, transcript: transcript)
+        // A typed confirmation can't change them: the tool has no such field, and a resend is held again.
+        r = await run("set_category", .object(many), engine)
+        XCTAssertTrue(r.content.contains("\"held\":true"), r.content)
+        set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
+        XCTAssertEqual(set, 0)
+        // Harsh's Yes on the app's question carries it out, with no more than the 11 it named.
+        let held = try XCTUnwrap(JSONValue.parse(r.content)?["held_id"]?.double.map(Int.init))
+        let yes = try await Assistant(engine: engine, model: StandInAssistant([]), tools: SaveTools.all).release(held)
+        r = ToolResult(content: yes.result ?? "", isError: yes.status != "done")
         XCTAssertFalse(r.isError, r.content)
         set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
         XCTAssertEqual(set, 11, "the similar ones, but not the one already fixed at Harsh's word")
         let rules = try await engine.db.scalarInt("select count(*)::int from category_rules")
         XCTAssertEqual(rules, 1, "remembered for the place")
-        let latest = try await store.batches(limit: 1)
-        let last = try XCTUnwrap(latest.first)
-        _ = try await store.undo(batch: last.id)
+
+        // If more match by the time of the Yes than the question named, nothing changes and the card says it couldn't.
+        for i in 13...15 {
+            ids.append(try await store.add("transactions", ["account_id": .number(Double(account)), "date": "2026-11-06",
+                                                            "description": .string("UPI/MADE UP CAFE/\(i)"), "amount": 50, "direction": "out",
+                                                            "dedup_key": .string("made-up-cafe-\(i)")], label: "made up"))
+        }
+        for i in 1...9 {
+            ids.append(try await store.add("transactions", ["account_id": .number(Double(account)), "date": "2026-11-07",
+                                                            "description": .string("UPI/MADE UP CAFE/x\(i)"), "amount": 50, "direction": "out",
+                                                            "dedup_key": .string("made-up-cafe-x\(i)")], label: "made up"))
+        }
+        let cafe: [String: JSONValue] = ["transaction_ids": [.number(Double(ids[12]))], "category": "Food", "remember_similar": true, "reason": "x"]
+        let asked = await run("set_category", .object(cafe), engine)
+        let cafeHeld = try XCTUnwrap(JSONValue.parse(asked.content)?["held_id"]?.double.map(Int.init))
+        _ = try await store.add("transactions", ["account_id": .number(Double(account)), "date": "2026-11-08",
+                                                 "description": "UPI/MADE UP CAFE/late", "amount": 50, "direction": "out",
+                                                 "dedup_key": "made-up-cafe-late"], label: "made up")
+        let late = try await Assistant(engine: engine, model: StandInAssistant([]), tools: SaveTools.all).release(cafeHeld)
+        XCTAssertEqual(late.status, "failed", "13 match now, but Harsh was asked about 12")
+        let cafeFood = try await engine.db.scalarInt("select count(*)::int from transactions where description like 'UPI/MADE UP CAFE/%' and category = 'Food'")
+        XCTAssertEqual(cafeFood, 0)
+        let foodBatch = try await engine.db.scalarInt("select batch_id::int from held_changes where id = $1", [.int(held)])
+        _ = try await store.undo(batch: try XCTUnwrap(foodBatch))
         set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
         XCTAssertEqual(set, 0, "one Undo puts them all back")
         await engine.stop()

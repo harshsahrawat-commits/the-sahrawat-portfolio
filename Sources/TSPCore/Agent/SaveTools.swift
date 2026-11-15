@@ -303,12 +303,12 @@ public enum SaveTools {
 
     static let setCategory = AgentTool(
         name: "set_category",
-        description: "Fix the category of one or more bank transactions, by their ids from find_transactions. With remember_similar, the app remembers it for that place and changes the similar ones too. Changing more than 10 transactions at once waits for Harsh's yes.",
+        description: "Fix the category of one or more bank transactions, by their ids from find_transactions. With remember_similar, the app remembers it for that place and changes the similar ones too. Changing more than 10 transactions at once is held: the app asks Harsh with Yes and No buttons.",
         inputSchema: ToolSchema.object([
             "transaction_ids": ["type": "array", "items": ["type": "integer"], "description": "The transactions' ids, at most 50."],
             "category": ToolSchema.choice(categories.sorted(), "The category. Use an income category for money in."),
             "remember_similar": ["type": "boolean", "description": "true to remember it for that place and change the similar transactions too."],
-            "reason": ChangeTools.reasonField, "confirmed": ChangeTools.confirmedField,
+            "reason": ChangeTools.reasonField,
         ], required: ["transaction_ids", "category", "reason"]),
         strict: true, changes: true
     ) { input, ctx in
@@ -335,10 +335,13 @@ public enum SaveTools {
         let counted = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: ctx.store.db).count
         var allowed = manyAtOnce
         if counted > manyAtOnce {
-            if let ask = try ChangeTools.held("set_category", input, ctx, ask: "Ask Harsh whether to set \(counted) transactions to \(category).") {
+            // Held, with the count the question names kept by the app, so Yes changes no more than that.
+            let question = "Set \(counted) transactions to \(category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?"
+            if let ask = try await ChangeTools.hold("set_category", input, ctx, question: question, detail: ["counted": .number(Double(counted))]) {
                 return ask
             }
-            allowed = counted
+            // Carrying out Harsh's Yes: no more than the number he was asked about.
+            allowed = input.raw["counted"]?.double.map(Int.init) ?? manyAtOnce
         }
         var changed = 0
         let made = try await ChangeTools.change(ctx, "Category: \(category)", reason: why, table: "transactions") { tx in

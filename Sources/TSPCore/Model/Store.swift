@@ -200,14 +200,13 @@ public final class Store: @unchecked Sendable {
 
     /// Undoes one batch and returns the undo's own batch. When the assistant undoes, its reason is saved in the same
     /// transaction, so the undo and its reason go in together or not at all.
-    func undo(batch: Int, assistantReason: String?) async throws -> (count: Int, undo: Int) {
+    func undo(batch: Int, assistantReason: String?, held: Int? = nil) async throws -> (count: Int, undo: Int) {
         let label = try await db.scalarText("select label from batches where id = $1", [.int(batch)]) ?? "change"
         do {
             let (count, undo) = try await db.batch("Undo: \(label)", source: "undo") { tx in
                 let count = try await tx.scalarInt("select tsp_undo_batch($1)", [.int(batch)]) ?? 0
                 if let assistantReason {
-                    try await tx.execute("insert into assistant_changes(batch_id, reason) values (current_setting('tsp.batch')::bigint, $1)",
-                                         [.text(assistantReason)])
+                    try await Self.noteAssistantChange(reason: assistantReason, label: "Undo: \(label)", held: held, in: tx)
                 }
                 return count
             }
@@ -276,6 +275,25 @@ public final class Store: @unchecked Sendable {
 
     public func remove(_ table: String, id: Int, label: String) async throws {
         _ = try await db.batch(label, source: "manual") { tx in try await Self.removeRows(table, id: id, in: tx) }
+    }
+
+    /// Notes, inside the change's own batch, that the assistant made it and why. When the change is a held one that Harsh
+    /// said Yes to, it is marked done in the same transaction, so the change and its answer go in together or not at all,
+    /// and the change is linked to the chat and message that held it.
+    static func noteAssistantChange(reason: String, label: String, held: Int?, in tx: Tx) async throws {
+        if let held {
+            try await tx.execute("""
+            insert into assistant_changes(batch_id, reason, chat_id, message_id)
+            select current_setting('tsp.batch')::bigint, $1, h.chat_id, h.message_id from (select $2::int as id) x
+            left join held_changes h on h.id = x.id
+            """, [.text(reason), .int(held)])
+            try await tx.execute("""
+            update held_changes set status = 'done', batch_id = current_setting('tsp.batch')::bigint, result = $2, decided_at = now()
+            where id = $1 and status = 'releasing'
+            """, [.int(held), .text(label)])
+        } else {
+            try await tx.execute("insert into assistant_changes(batch_id, reason) values (current_setting('tsp.batch')::bigint, $1)", [.text(reason)])
+        }
     }
 
     /// Deletes a record with what belongs only to it (a property's owners and papers, an account's rows and balances,

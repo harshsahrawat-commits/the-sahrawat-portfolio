@@ -19,7 +19,10 @@ public struct Account: Codable, Identifiable, Hashable, Sendable {
     public var note: String?
 
     /// "••1234" so the full number is never on screen.
-    public var masked: String {
+    public var masked: String { Self.mask(number) }
+
+    /// The last four letters or digits of an account number, as "••1234", or nothing for a number shorter than that.
+    public static func mask(_ number: String?) -> String {
         guard let n = number?.filter({ $0.isNumber || $0.isLetter }), n.count >= 4 else { return "" }
         return "••" + n.suffix(4)
     }
@@ -38,10 +41,7 @@ public struct BankAccountRow: Codable, Identifiable, Hashable, Sendable {
     public var monthIn: Double?
     public var monthOut: Double?
 
-    public var masked: String {
-        guard let n = number?.filter({ $0.isNumber || $0.isLetter }), n.count >= 4 else { return "" }
-        return "••" + n.suffix(4)
-    }
+    public var masked: String { Account.mask(number) }
 }
 
 public struct Holding: Codable, Identifiable, Hashable, Sendable {

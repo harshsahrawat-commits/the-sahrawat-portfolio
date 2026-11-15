@@ -48,6 +48,7 @@ public enum RememberResult: Equatable, Sendable {
 /// Errors never carry a note's text.
 public enum MemoryError: Error, LocalizedError, Equatable {
     case empty, tooLong, holdsAmount, badDay, badSource, notFound, notTrueThatDay, useForget, youChangedThis, linkNotFound, unreadableForgottenList
+    case couldNotCheck, beingRestored
     case database(String?)
     public var errorDescription: String? {
         switch self {
@@ -61,6 +62,8 @@ public enum MemoryError: Error, LocalizedError, Equatable {
         case .youChangedThis: return "Harsh changed this wording, so the agent can't put it back or replace his version."
         case .useForget: return "That note started on that day, so ending it would leave nothing. Forget it instead."
         case .linkNotFound: return "The item this note points at isn't there."
+        case .beingRestored: return "Memory is being restored. Try again in a moment."
+        case .couldNotCheck: return "The note couldn't be checked for money amounts just now, so it wasn't saved. Try again in a moment."
         case .unreadableForgottenList: return "The list of forgotten notes couldn't be read."
         case .database(let code): return "The note couldn't be saved or read" + (code.map { " (database code \($0))." } ?? ".")
         }
@@ -78,12 +81,22 @@ public final class MemoryStore: @unchecked Sendable {
 
     public init(db: DB, paths: AppPaths) { self.db = db; self.paths = paths }
 
+    private let closedLock = NSLock()
+    private var isClosed = false
+
+    /// Closes the store for good when a restore begins. From then on every read and write is refused, so nothing that
+    /// still holds it can read the restored database before the notes forgotten since that backup are deleted again.
+    func close() { closedLock.withLock { isClosed = true } }
+    private var closed: Bool { closedLock.withLock { isClosed } }
+
     public static let maxLength = 400
 
-    /// The columns every read returns, shaped as a MemoryNote.
+    /// The columns every read returns, already named as MemoryNote's fields, so a long list decodes without renaming
+    /// every key of every note.
     static let noteColumns = """
-    v.note_id, v.person_id, v.kind, v.body, v.why, v.why_not, v.link_kind, v.link_id, v.look_again_on, v.source, v.changed_by,
-    lower(v.valid_during) as valid_from, upper(v.valid_during) as valid_until
+    v.note_id as "noteId", v.person_id as "personId", v.kind, v.body, v.why, v.why_not as "whyNot", v.link_kind as "linkKind",
+    v.link_id as "linkId", v.look_again_on as "lookAgainOn", v.source, v.changed_by as "changedBy",
+    lower(v.valid_during) as "validFrom", upper(v.valid_during) as "validUntil"
     """
     /// The same version as JSON, as the edit list keeps it.
     static let noteJSON = """
@@ -250,10 +263,10 @@ public final class MemoryStore: @unchecked Sendable {
         return try await guarded {
             try await self.db.rows(MemoryChange.self, """
                 with v as (select \(Self.noteColumns) from memory_notes v)
-                select 'started' as what, valid_from as day, to_jsonb(v) as version, note_id from v where valid_from between $1::date and $2::date
+                select 'started' as what, "validFrom" as day, to_jsonb(v) as version, "noteId" from v where "validFrom" between $1::date and $2::date
                 union all
-                select 'ended', valid_until, to_jsonb(v), note_id from v where valid_until between $1::date and $2::date
-                order by day, what, note_id
+                select 'ended', "validUntil", to_jsonb(v), "noteId" from v where "validUntil" between $1::date and $2::date
+                order by day, what, "noteId"
                 """, [.text(from), .text(to)])
         }
     }
@@ -394,11 +407,13 @@ public final class MemoryStore: @unchecked Sendable {
             """, [.text(body)])
     }
 
-    /// Reads notes. Empty fields are left out of the JSON, which halves the decoding time of a long list.
+    /// Reads notes. Empty fields are left out of the JSON and the keys already match MemoryNote's fields, which together
+    /// cut the decoding time of a long list to about a quarter.
     static func notes(_ runner: SQLRunner, _ sql: String, _ args: [SQLValue]) async throws -> [MemoryNote] {
         let text = try await runner.jsonText("select coalesce(json_agg(json_strip_nulls(row_to_json(q))), '[]'::json)::text from (\(sql)) q", args)
-        return try DB.decoder.decode([MemoryNote].self, from: Data(text.utf8))
+        return try plainDecoder.decode([MemoryNote].self, from: Data(text.utf8))
     }
+    private static let plainDecoder = JSONDecoder()
 
     static func lock(_ noteId: Int, _ tx: Tx) async throws {
         let rows = try await tx.jsonText("select count(*)::text from (select 1 from memory_notes where note_id = $1 for update) x", [.int(noteId)])
@@ -452,12 +467,19 @@ public final class MemoryStore: @unchecked Sendable {
         return d
     }
 
-    /// Runs `body`, turning any database error into one that carries no text (only the database's error code).
+    /// Runs `body`, turning any database error into one that carries no text (only the database's error code). A store
+    /// closed for a restore refuses, and a call still running when the restore began gives no answer, since it may have
+    /// read the restored database.
     private func guarded<T>(_ body: () async throws -> T) async throws -> T {
-        do { return try await body() } catch let error as MemoryError { throw error } catch let error as PSQLError {
-            throw MemoryError.database(error.serverInfo?[.sqlState])
+        guard !closed else { throw MemoryError.beingRestored }
+        do {
+            let result = try await body()
+            guard !closed else { throw MemoryError.beingRestored }
+            return result
+        } catch let error as MemoryError { throw closed ? MemoryError.beingRestored : error } catch let error as PSQLError {
+            throw closed ? MemoryError.beingRestored : MemoryError.database(error.serverInfo?[.sqlState])
         } catch {
-            throw MemoryError.database(nil)
+            throw closed ? MemoryError.beingRestored : MemoryError.database(nil)
         }
     }
 }
