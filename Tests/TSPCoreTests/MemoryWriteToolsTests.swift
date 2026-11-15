@@ -6,7 +6,7 @@ import XCTest
 final class MemoryWriteToolsTests: XCTestCase {
     struct Setup { let engine: Engine; let memory: MemoryStore; let call: StandInCall; let runner: ToolRunner; let ctx: AgentContext; let riya: Int }
 
-    static let clean = #"{"has_money_amount": false, "field": "none"}"#
+    static let clean = #"{"has_money_amount": false, "has_secret": false, "field": "none"}"#
     static func answer(_ text: String) -> StandInCall.Then {
         .answer(StreamCollector.Answer(text: text, usage: TokenUsage(input: 300, output: 20), model: "claude-haiku-5-5", stopReason: "end_turn"))
     }
@@ -79,7 +79,7 @@ final class MemoryWriteToolsTests: XCTestCase {
 
     /// Every write that brings new words runs the money check first, and a refusal saves nothing.
     func testWritesRefusedByTheMoneyCheckSaveNothing() async throws {
-        for (then, message) in [(Self.answer(#"{"has_money_amount": true, "field": "wording"}"#), MemoryError.holdsAmount),
+        for (then, message) in [(Self.answer(#"{"has_money_amount": true, "has_secret": false, "field": "wording"}"#), MemoryError.holdsAmount),
                                 (StandInCall.Then.fail(ClaudeError.busy(529, "Overloaded", nil)), MemoryError.couldNotCheck)] {
             let s = try await make(then)
             let r = await s.runner.run("save_note", input: ["wording": "Riya keeps a couple of grand at home", "kind": "fact"], context: s.ctx)
@@ -112,6 +112,48 @@ final class MemoryWriteToolsTests: XCTestCase {
         XCTAssertTrue(s.call.bodies.isEmpty)
         let none = try await s.memory.current(on: "2026-11-15")
         XCTAssertTrue(none.isEmpty)
+    }
+
+    /// Harsh's password rule: no password, PIN, one-time code or key is ever saved in a note, or sent to Claude to check.
+    func testSecretsAreRefused() async throws {
+        let s = try await make()
+        let message = try XCTUnwrap(MemoryError.holdsSecret.errorDescription)
+        XCTAssertEqual(message, "Notes can't hold passwords, PINs, one-time codes or keys.")
+        // The reviewer's example, and a secret in the why: refused on the Mac, with no call to Claude.
+        for input: JSONValue in [["wording": "The made-up CAS PDF password is tigerpass", "kind": "fact"],
+                                 ["wording": "Riya changed banks", "kind": "fact", "why": "Her UPI PIN kept failing"]] {
+            let r = await s.runner.run("save_note", input: input, context: s.ctx)
+            XCTAssertTrue(r.isError)
+            XCTAssertTrue(r.content.contains(message), r.content)
+        }
+        XCTAssertTrue(s.call.bodies.isEmpty)
+        let none = try await s.memory.current(on: "2026-11-15")
+        XCTAssertTrue(none.isEmpty)
+        // The store refuses it too, whoever writes.
+        do { _ = try await s.memory.remember(person: nil, kind: .fact, body: "The netbanking passcode is on a card", source: "page", by: .you); XCTFail("saved") }
+        catch { XCTAssertEqual(error as? MemoryError, .holdsSecret) }
+
+        // A secret only Haiku sees is refused the same way.
+        let flagged = try await make(Self.answer(#"{"has_money_amount": false, "has_secret": true, "field": "wording"}"#))
+        let r = await flagged.runner.run("save_note", input: ["wording": "Arjun logs in with tiger and his birth year", "kind": "fact"], context: flagged.ctx)
+        XCTAssertTrue(r.content.contains(message), r.content)
+        let stillNone = try await flagged.memory.current(on: "2026-11-15")
+        XCTAssertTrue(stillNone.isEmpty)
+    }
+
+    /// The words the local check refuses, bordered by letters only: on purpose, a note that only mentions passwords
+    /// ("keeps his passwords in the keychain") is refused too.
+    func testTheLocalSecretWords() {
+        for text in ["The made-up CAS PDF password is tigerpass", "Harsh keeps his passwords in the keychain", "The UPI PIN", "PINs for both cards",
+                     "Send the OTP", "the one-time code from the bank", "a one time passcode", "the card's CVV", "CVV2 on the back",
+                     "her API key", "the secret key", "a private key", "the access token", "an auth token", "Password:tigerpass", "the backup passphrase"] {
+            XCTAssertTrue(SecretGuard.holdsSecret(text), text)
+        }
+        for text in ["Arjun is opinionated", "Riya joined a spinning class", "Pinky plans a trip", "Paid the token money for the flat",
+                     "The spare key is with the neighbour", "Keys to the flat are with Riya", "The hotpot place", "A compassionate choice",
+                     "Spotpay is her bank app", "The keypad lock", "Ottoman sofa"] {
+            XCTAssertFalse(SecretGuard.holdsSecret(text), text)
+        }
     }
 
     func testChangeAndEndNote() async throws {
@@ -241,6 +283,17 @@ final class MemoryWriteToolsTests: XCTestCase {
         XCTAssertFalse(line.contains("\n"))
         let lastWord = line.dropLast().split(separator: " ").last.map(String.init)
         XCTAssertTrue(["Arjun", "wants", "the", "flat", "near", "metro", "station"].contains(lastWord ?? ""), "cut at a word: \(line)")
+    }
+
+    /// A wording Harsh corrected is his, though a correction keeps who wrote the version: the slot says so.
+    func testTheSlotShowsAWordingTheUserCorrectedAsTheirs() async throws {
+        let s = try await make()
+        guard case .saved(let id) = try await s.memory.remember(person: nil, kind: .fact, body: "The car is blue", source: "chat", by: .agent, on: "2026-11-01") else {
+            return XCTFail("not saved")
+        }
+        try await s.memory.correct(id, to: "The car is dark blue", on: "2026-11-01")
+        let slot = await MemoryTools.slot(s.engine, today: "2026-11-15")
+        XCTAssertTrue(slot.contains("- Note \(id) · Household · fact · true from 2026-11-01 · written by the user: The car is dark blue"), slot)
     }
 
     func testMemorySlot() async throws {
