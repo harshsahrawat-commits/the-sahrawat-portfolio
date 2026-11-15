@@ -130,7 +130,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(requests[1].messages, Array(saved.prefix(4)))
         XCTAssertEqual(requests[0].system, requests[1].system)
         XCTAssertEqual(requests[0].system.first, AssistantInstructions.text)
-        XCTAssertEqual(requests[0].tools.count, ReadTools.all.count + ChangeTools.all.count)
+        XCTAssertEqual(requests[0].tools.count, ReadTools.all.count + ChangeTools.all.count + SaveTools.all.count)
         XCTAssertEqual(requests[0].model.id, "claude-opus-5-5")
         XCTAssertEqual(requests[0].model.effort, "medium")
 

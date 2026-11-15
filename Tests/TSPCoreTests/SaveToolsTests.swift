@@ -1,0 +1,183 @@
+import XCTest
+@testable import TSPCore
+
+/// The assistant's tools that add and edit records (build step 3, second part). Made-up records only.
+final class SaveToolsTests: XCTestCase {
+    func freshEngine() async throws -> (Engine, URL) {
+        let root = URL(fileURLWithPath: "/tmp/tsps-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        return (engine, root)
+    }
+
+    let runner = ToolRunner(tools: SaveTools.all)
+
+    func run(_ name: String, _ input: JSONValue, _ engine: Engine, transcript: [ChatMessage] = []) async -> ToolResult {
+        await runner.run(name, input: input, context: AgentContext(engine: engine, today: "2026-11-15", transcript: transcript))
+    }
+
+    func id(_ r: ToolResult) -> Int? {
+        JSONValue.parse(r.content)?["id"]?.double.map(Int.init)
+    }
+
+    /// Deposits, holdings and policies are added and edited as the assistant's changes, with their reason and Undo;
+    /// a missing field, a wrong kind or a field of the other form is refused.
+    func testAddAndEditRecords() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        _ = try await store.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
+
+        var r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 100000, "rate": 7.1, "maturity": "2027-03-01",
+                                           "person": "Me", "reason": "You asked", "not_sure": "the rate"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let fd = try XCTUnwrap(id(r))
+        var deposits = try await store.fixedDeposits(person: nil)
+        XCTAssertEqual(deposits.first?.principal, 100000)
+        XCTAssertEqual(deposits.first?.rate, 7.1)
+        let card = await engine.needsYou().filter { $0.kind == .notSure }
+        XCTAssertEqual(card.count, 1, "not sure makes a card")
+        r = await run("save_deposit", ["action": "edit", "id": .number(Double(fd)), "closed": true, "reason": "It was paid out"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        deposits = try await store.fixedDeposits(person: nil)
+        XCTAssertTrue(deposits.isEmpty, "a closed deposit leaves the list")
+        let latest = try await store.batches(limit: 1)
+        let last = try XCTUnwrap(latest.first)
+        XCTAssertEqual(last.source, "assistant")
+        _ = try await store.undo(batch: last.id)
+        deposits = try await store.fixedDeposits(person: nil)
+        XCTAssertEqual(deposits.count, 1, "Undo puts it back")
+
+        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "units are needed")
+        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "crypto", "units": 10, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a kind the app doesn't have")
+        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "units": 10.5, "total_paid": 5000,
+                                       "plan": "direct", "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let funds = try await store.holdings(kinds: ["mutual_fund"], person: nil)
+        XCTAssertEqual(funds.first?.units, 10.5)
+
+        r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "still_owed": 500000, "cover": 1, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "cover belongs to a policy")
+        XCTAssertTrue(r.content.contains("cover isn't a field of a loan"), r.content)
+        r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "still_owed": 500000, "property_id": 999,
+                                              "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "no such property")
+        r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "still_owed": 500000, "emi_day": 5,
+                                              "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a loan needs its kind")
+        r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "kind": "home", "still_owed": 500000,
+                                              "emi_day": 5, "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "health", "cover": 500000,
+                                              "how_often": "yearly", "person": "Me", "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let loans = try await store.loans(person: nil)
+        let policies = try await store.insurance(person: nil)
+        XCTAssertEqual(loans.first?.outstanding, 500000)
+        XCTAssertEqual(policies.first?.sumAssured, 500000)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": -5, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "no negative amounts")
+        await engine.stop()
+    }
+
+    /// A property added with one owner is theirs in full; balances on the same date replace each other.
+    func testPropertiesAccountsAndBalances() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let me = try await store.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
+        var r = await run("save_property", ["action": "add", "name": "Made up flat", "kind": "flat", "city": "Noida", "paid": 4000000,
+                                            "owner": "Me", "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let property = try XCTUnwrap(id(r))
+        let mine = try await store.properties().filter { $0.share(for: me) > 0 }
+        XCTAssertEqual(mine.map(\.id), [property], "owned by Me in full")
+        r = await run("save_property", ["action": "edit", "id": .number(Double(property)), "owner": "Me", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "owners change on the Properties page")
+        r = await run("save_property", ["action": "edit", "id": .number(Double(property)), "worth": 5000000, "worth_on": "2026-11-01", "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let worth = try await store.properties().first?.value
+        XCTAssertEqual(worth, 5000000)
+
+        r = await run("save_account_or_balance", ["action": "add", "bank": "Test Bank", "kind": "bank", "name": "Savings", "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let account = try XCTUnwrap(id(r))
+        for amount in [1000.0, 1500.0] {
+            r = await run("save_account_or_balance", ["action": "record_balance", "account_id": .number(Double(account)), "balance": .number(amount),
+                                                      "on": "2026-11-10", "reason": "x"], engine)
+            XCTAssertFalse(r.isError, r.content)
+        }
+        let rows = try await engine.db.scalarInt("select count(*)::int from balances where account_id = $1", [.int(account)])
+        XCTAssertEqual(rows, 1, "the same date replaces the balance")
+        let amount = try await engine.db.scalarDouble("select amount::float8 from balances where account_id = $1", [.int(account)])
+        XCTAssertEqual(amount, 1500)
+        r = await run("save_account_or_balance", ["action": "record_balance", "account_id": 999, "balance": 1, "on": "2026-11-10", "reason": "x"], engine)
+        XCTAssertTrue(r.isError)
+        await engine.stop()
+    }
+
+    /// A category fix changes one transaction straight away; one that would change more than 10 waits for Harsh's yes,
+    /// then changes them all and remembers the place; a category for the other direction is refused.
+    func testSetCategory() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let account = try await store.add("accounts", ["kind": "bank", "institution": "Test Bank", "currency": "INR"], label: "made up")
+        var ids: [Int] = []
+        for i in 1...12 {
+            ids.append(try await store.add("transactions", ["account_id": .number(Double(account)), "date": "2026-11-05",
+                                                            "description": .string("UPI/MADE UP GROCER/\(i)"), "amount": 100, "direction": "out",
+                                                            "dedup_key": .string("made-up-\(i)")], label: "made up"))
+        }
+        var r = await run("set_category", ["transaction_ids": [.number(Double(ids[0]))], "category": "Salary", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "Salary is for money in")
+        r = await run("set_category", ["transaction_ids": [.number(Double(ids[0]))], "category": "Groceries", "reason": "You said so"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        var set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Groceries'")
+        XCTAssertEqual(set, 1)
+
+        let many: [String: JSONValue] = ["transaction_ids": [.number(Double(ids[1]))], "category": "Food", "remember_similar": true, "reason": "x"]
+        r = await run("set_category", .object(many), engine)
+        XCTAssertTrue(r.content.contains("\"held\":true"), "more than 10 at once waits: \(r.content)")
+        XCTAssertTrue(r.content.contains("11 transactions"), r.content)
+        set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
+        XCTAssertEqual(set, 0, "nothing changed yet")
+        let transcript: [ChatMessage] = [
+            .user("Those are all food"),
+            ChatMessage(role: "assistant", content: [["type": "tool_use", "id": "toolu_h", "name": "set_category", "input": .object(many)]]),
+            ChatMessage(role: "user", content: [["type": "tool_result", "tool_use_id": "toolu_h", "content": .string(r.content)]]),
+            .user("Yes"),
+        ]
+        var confirmed = many
+        confirmed["confirmed"] = true
+        r = await run("set_category", .object(confirmed), engine, transcript: transcript)
+        XCTAssertFalse(r.isError, r.content)
+        set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
+        XCTAssertEqual(set, 11, "the similar ones, but not the one already fixed at Harsh's word")
+        let rules = try await engine.db.scalarInt("select count(*)::int from category_rules")
+        XCTAssertEqual(rules, 1, "remembered for the place")
+        let latest = try await store.batches(limit: 1)
+        let last = try XCTUnwrap(latest.first)
+        _ = try await store.undo(batch: last.id)
+        set = try await engine.db.scalarInt("select count(*)::int from transactions where category = 'Food'")
+        XCTAssertEqual(set, 0, "one Undo puts them all back")
+        await engine.stop()
+    }
+
+    /// The list Claude is given: strict, marked as changing, a reason always asked for, and within Anthropic's limit of 20
+    /// strict tools with the change tools.
+    func testDefinitions() {
+        XCTAssertEqual(SaveTools.all.count, 6)
+        for t in SaveTools.all {
+            XCTAssertTrue(t.strict, t.name)
+            XCTAssertTrue(t.changes, t.name)
+            XCTAssertEqual(t.inputSchema["additionalProperties"], false, t.name)
+            XCTAssertTrue(t.inputSchema["required"]?.array?.contains("reason") == true, t.name)
+        }
+        let strict = (ReadTools.all + ChangeTools.all + SaveTools.all).filter(\.strict).count
+        XCTAssertLessThanOrEqual(strict, 15, "room left for the memory plan's 5 strict tools under the limit of 20")
+        XCTAssertEqual(Set((ReadTools.all + ChangeTools.all + SaveTools.all).map(\.name)).count, 19, "no name twice")
+    }
+}

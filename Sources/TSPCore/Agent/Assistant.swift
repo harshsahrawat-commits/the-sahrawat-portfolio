@@ -74,7 +74,7 @@ public struct Assistant: Sendable {
     /// Runs before every request. The spending guards (step 6) stop a request by throwing here.
     let beforeEachRequest: @Sendable () async throws -> Void
 
-    public init(engine: Engine, model: AssistantModel? = nil, tools: [AgentTool] = ReadTools.all + ChangeTools.all,
+    public init(engine: Engine, model: AssistantModel? = nil, tools: [AgentTool] = ReadTools.all + ChangeTools.all + SaveTools.all,
                 instructions: String = AssistantInstructions.text, memory: @escaping @Sendable () async -> String = { "" },
                 today: @escaping @Sendable () -> String = { Dates.today() }, limits: Limits = Limits(),
                 beforeEachRequest: @escaping @Sendable () async throws -> Void = {}) {

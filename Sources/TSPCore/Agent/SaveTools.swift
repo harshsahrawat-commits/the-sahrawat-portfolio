@@ -1,0 +1,338 @@
+import Foundation
+
+/// The assistant's tools that add and edit records (the AI agent build plan, section 2, step 3, second part): deposits,
+/// holdings, accounts and balances, loans and policies, properties, and spend categories. Each change goes through
+/// `ChangeTools.change`, so it is one batch in the change history with its reason, can carry "not sure", and has Undo.
+/// Changing more than 10 records at once waits for Harsh's yes (Harsh, 2026-11-15).
+public enum SaveTools {
+    public static let all: [AgentTool] = [saveDeposit, saveHolding, saveAccountOrBalance, saveLoanOrPolicy, saveProperty, setCategory]
+
+    /// More records than this in one change wait for Harsh's yes.
+    static let manyAtOnce = 10
+
+    // MARK: Fields
+
+    /// One field the assistant may fill: the tool's word for it, the table's column, what it takes, and its meaning.
+    struct Field: Sendable {
+        enum Kind: Sendable { case text, money, number, date, choice([String]), bool, person, day, property }
+        let key: String
+        let column: String
+        let kind: Kind
+        let about: String
+
+        init(_ key: String, _ column: String? = nil, _ kind: Kind = .text, _ about: String) {
+            self.key = key
+            self.column = column ?? key
+            self.kind = kind
+            self.about = about
+        }
+
+        var schema: JSONValue {
+            switch kind {
+            case .text, .date, .person: return ToolSchema.text(about)
+            case .money, .number: return ToolSchema.number(about)
+            case .day, .property: return ToolSchema.integer(about)
+            case .bool: return ["type": "boolean", "description": .string(about)]
+            case .choice(let values): return ToolSchema.choice(values, about)
+            }
+        }
+    }
+
+    /// A kind of record the assistant may add or edit.
+    struct Form: Sendable {
+        let table: String
+        let words: String
+        let nameColumn: String
+        let fields: [Field]
+        /// Fields needed to add one.
+        let needed: [String]
+    }
+
+    /// The checked values of the fields given, as the table's columns. Adding needs the form's needed fields.
+    static func values(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, adding: Bool) async throws -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        for f in form.fields where input.raw[f.key] != nil && input.raw[f.key] != .null {
+            switch f.kind {
+            case .text:
+                if let v = try input.string(f.key) { out[f.column] = .string(String(v.prefix(300))) }
+            case .money:
+                guard let v = try input.number(f.key), v >= 0 else { throw ToolError.badInput("\(f.key) must be 0 or more.") }
+                out[f.column] = .number(v)
+            case .number:
+                if let v = try input.number(f.key) { out[f.column] = .number(v) }
+            case .date:
+                if let v = try input.date(f.key) { out[f.column] = .string(v) }
+            case .choice(let allowed):
+                if let v = try input.choice(f.key, allowed) { out[f.column] = .string(v) }
+            case .bool:
+                if let v = try input.bool(f.key) { out[f.column] = .bool(v) }
+            case .person:
+                out[f.column] = .from(try await ReadTools.person(input, ctx)?.id)
+            case .day:
+                out[f.column] = .number(Double(try input.int(f.key, default: 1, range: 1...28)))
+            case .property:
+                _ = try await ChangeTools.existing(input, key: f.key, table: "properties", ctx: ctx)
+                out[f.column] = .number(Double(try input.int(f.key, default: 1, range: 1...Int(Int32.max))))
+            }
+        }
+        if adding {
+            let missing = form.needed.filter { key in out[form.fields.first { $0.key == key }?.column ?? key] == nil }
+            guard missing.isEmpty else { throw ToolError.badInput("To add a \(form.words), give \(missing.joined(separator: ", ")).") }
+        }
+        return out
+    }
+
+    static let person = Field("person", "person_id", .person, "Whose it is: a person's label or name. Leave out for the family.")
+    static let note = Field("note", "note", .text, "A short note.")
+    static let number = Field("number", "number", .text, "The number printed on it, if Harsh gives it.")
+
+    static let deposit = Form(table: "fixed_deposits", words: "fixed deposit", nameColumn: "bank", fields: [
+        Field("bank", "bank", .text, "The bank."),
+        Field("put_in", "principal", .money, "The amount put in, in rupees."),
+        Field("rate", "rate", .number, "Interest rate, % a year."),
+        Field("start", "start_date", .date, "Start date, YYYY-MM-DD."),
+        Field("maturity", "maturity_date", .date, "Maturity date, YYYY-MM-DD."),
+        Field("at_maturity", "maturity_amount", .money, "The amount at maturity, in rupees."),
+        Field("interest_paid", "payout", .choice(["cumulative", "monthly", "quarterly", "yearly"]), "When interest is paid out."),
+        Field("closed", "closed", .bool, "true once it is paid out or renewed (a renewal is a new deposit)."),
+        number, person, note,
+    ], needed: ["bank", "put_in"])
+
+    static let holding = Form(table: "holdings", words: "holding", nameColumn: "name", fields: [
+        Field("name", "name", .text, "Its name."),
+        Field("kind", "kind", .choice(["stock_in", "stock_us", "mutual_fund", "etf", "gold_bond", "bond", "other"]), "What it is."),
+        Field("symbol", "symbol", .text, "Ticker, such as RELIANCE or AAPL."),
+        Field("isin", "isin", .text, "ISIN, 12 letters and digits."),
+        Field("units", "units", .number, "Units held."),
+        Field("avg_price", "avg_cost", .money, "Average price paid per unit."),
+        Field("total_paid", "invested", .money, "Total paid."),
+        Field("currency", "currency", .choice(["INR", "USD"]), "INR, or USD for a US share."),
+        Field("plan", "plan", .choice(["direct", "regular"]), "For a fund: direct or regular."),
+        Field("metal", "metal", .choice(["gold", "silver"]), "For a gold or silver fund."),
+        Field("units_as_of", "as_of", .date, "The date the units are counted on, YYYY-MM-DD."),
+        person, note,
+    ], needed: ["name", "kind", "units"])
+
+    static let account = Form(table: "accounts", words: "account", nameColumn: "institution", fields: [
+        Field("bank", "institution", .text, "The bank, or where the cash is."),
+        Field("kind", "kind", .choice(["bank", "cash", "wallet"]), "A bank account, cash at home, or a wallet."),
+        Field("name", "name", .text, "A short name, such as Savings."),
+        number, person, note,
+    ], needed: ["bank", "kind"])
+
+    static let loan = Form(table: "loans", words: "loan", nameColumn: "lender", fields: [
+        Field("lender", "lender", .text, "Who lent it."),
+        Field("kind", "kind", .choice(["home", "car", "personal", "education", "gold", "card", "other"]), "What kind of loan."),
+        Field("still_owed", "outstanding", .money, "What is still to pay, in rupees."),
+        Field("as_of", "as_of", .date, "The date that is still owed on, YYYY-MM-DD."),
+        Field("borrowed", "principal", .money, "What was borrowed."),
+        Field("rate", "rate", .number, "Interest rate, % a year."),
+        Field("emi", "emi", .money, "The monthly payment."),
+        Field("emi_day", "emi_day", .day, "Day of the month it is paid, 1 to 28."),
+        Field("start", "start_date", .date, "When it started, YYYY-MM-DD."),
+        Field("ends", "end_date", .date, "When it ends, YYYY-MM-DD."),
+        Field("property_id", "property_id", .property, "The property it is for, by its id from find_records."),
+        number, person, note,
+    ], needed: ["lender", "kind", "still_owed"])
+
+    static let policy = Form(table: "insurance_policies", words: "insurance policy", nameColumn: "insurer", fields: [
+        Field("insurer", "insurer", .text, "The insurer."),
+        Field("kind", "kind", .choice(["life", "term", "health", "vehicle", "home", "other"]), "What it covers."),
+        Field("plan", "name", .text, "The plan's name."),
+        Field("cover", "sum_assured", .money, "The cover, in rupees."),
+        Field("premium", "premium", .money, "The premium, in rupees."),
+        Field("how_often", "frequency", .choice(["yearly", "half_yearly", "quarterly", "monthly", "single"]), "How often the premium is paid."),
+        Field("next_due", "next_due", .date, "When the next premium is due, YYYY-MM-DD."),
+        Field("ends", "end_date", .date, "When it ends, YYYY-MM-DD."),
+        Field("cash_value", "fund_value", .money, "Cash value now, only for plans that build savings."),
+        number, Field("person", "person_id", .person, "Who is covered: a person's label or name."), note,
+    ], needed: ["insurer", "kind"])
+
+    static let property = Form(table: "properties", words: "property", nameColumn: "name", fields: [
+        Field("name", "name", .text, "A short name, such as Flat in Kochi."),
+        Field("kind", "kind", .choice(["house", "flat", "land", "plot", "shop", "other"]), "What it is."),
+        Field("city", "city", .text, "The city."),
+        Field("address", "address", .text, "The address, if Harsh gives it."),
+        Field("area", "area", .number, "Its area."),
+        Field("area_unit", "area_unit", .choice(["sqft", "sqm", "acre", "gaj", "bigha"]), "The unit of the area."),
+        Field("bought_on", "bought_on", .date, "When it was bought, YYYY-MM-DD."),
+        Field("paid", "cost", .money, "What was paid, in rupees."),
+        Field("worth", "value", .money, "What it is worth now, in rupees."),
+        Field("worth_on", "value_date", .date, "The date of that worth, YYYY-MM-DD."),
+        Field("rent_a_month", "rent_monthly", .money, "Rent a month, in rupees."),
+        Field("tenant", "tenant", .text, "The tenant."),
+        Field("property_tax_a_year", "property_tax_yearly", .money, "Property tax a year, in rupees."),
+        Field("tax_due", "tax_due", .date, "When the tax is due, YYYY-MM-DD."),
+        note,
+    ], needed: ["name", "kind"])
+
+    // MARK: The shared add-or-edit tool
+
+    static func schema(_ forms: [Form], extra: [String: JSONValue] = [:], required: [String] = ["action", "reason"]) -> JSONValue {
+        var props: [String: JSONValue] = [
+            "action": ToolSchema.choice(["add", "edit"], "Add a new one, or edit one by its id."),
+            "id": ToolSchema.integer("For edit: the record's id from a find tool."),
+            "reason": ChangeTools.reasonField, "not_sure": ChangeTools.notSureField,
+        ]
+        for f in forms.flatMap(\.fields) where props[f.key] == nil { props[f.key] = f.schema }
+        for (k, v) in extra { props[k] = v }
+        return ToolSchema.object(props, required: required)
+    }
+
+    /// Adds or edits one record of a form. Fields that belong to another form are refused rather than dropped.
+    static func addOrEdit(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = []) async throws -> JSONValue {
+        let mine = Set(form.fields.map(\.key))
+        if let stray = others.subtracting(mine).sorted().first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
+            throw ToolError.badInput("\(stray) isn't a field of a \(form.words).")
+        }
+        guard let action = try input.choice("action", ["add", "edit"]) else { throw ToolError.badInput("action is needed: add or edit.") }
+        let why = try ChangeTools.reason(input)
+        let notSure = try input.string("not_sure")
+        if action == "add" {
+            let values = try await values(form, input, ctx, adding: true)
+            let name = values[form.nameColumn]?.string ?? form.words
+            let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
+                try await tx.insert(form.table, values)
+            }
+            return ChangeTools.done(made, "Added the \(form.words) \(name).")
+        }
+        let (id, name) = try await ChangeTools.existing(input, table: form.table, column: form.nameColumn, ctx: ctx)
+        let values = try await values(form, input, ctx, adding: false)
+        guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
+        let made = try await ChangeTools.change(ctx, "Edit \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
+            try await tx.update(form.table, id: id, values)
+            return id
+        }
+        return ChangeTools.done(made, "Changed the \(form.words) \(name).")
+    }
+
+    static func tool(_ name: String, _ description: String, _ form: Form) -> AgentTool {
+        AgentTool(name: name, description: description, inputSchema: schema([form]), strict: true, changes: true) { input, ctx in
+            try await addOrEdit(form, input, ctx)
+        }
+    }
+
+    // MARK: The tools
+
+    static let saveDeposit = tool("save_deposit", "Add a fixed deposit, or edit one: its details, or mark it closed once paid out or renewed (record a renewal as a new deposit too).", deposit)
+
+    static let saveHolding = tool("save_holding", "Add a share, fund, ETF, bond or gold fund the family holds, or edit one, such as its units or what was paid.", holding)
+
+    static let saveLoanOrPolicy = AgentTool(
+        name: "save_loan_or_policy",
+        description: "Add or edit a loan, or an insurance policy. Say which with what: loan or policy, and give only that one's fields.",
+        inputSchema: schema([loan, policy], extra: ["what": ToolSchema.choice(["loan", "policy"], "A loan or an insurance policy.")],
+                            required: ["what", "action", "reason"]),
+        strict: true, changes: true
+    ) { input, ctx in
+        guard let what = try input.choice("what", ["loan", "policy"]) else { throw ToolError.badInput("what is needed: loan or policy.") }
+        let all = Set((loan.fields + policy.fields).map(\.key))
+        return try await addOrEdit(what == "loan" ? loan : policy, input, ctx, others: all)
+    }
+
+    static let saveProperty = AgentTool(
+        name: "save_property",
+        description: "Add a property, or edit one's details. When adding, owner gives it to one person in full; shared owners are set on the Properties page.",
+        inputSchema: schema([property], extra: ["owner": ToolSchema.text("For add: the one person who owns it, by label or name.")]),
+        strict: true, changes: true
+    ) { input, ctx in
+        var owner: Int?
+        if let given = input.raw["owner"], given != .null {
+            guard try input.choice("action", ["add", "edit"]) == "add" else {
+                throw ToolError.badInput("owner can only be given when adding. Shared owners are set on the Properties page.")
+            }
+            guard let found = try await ReadTools.person(ToolInput(["person": given]), ctx)?.id else {
+                throw ToolError.badInput("owner must be one person in the family.")
+            }
+            owner = found
+        }
+        guard let owner else { return try await addOrEdit(property, input, ctx, others: ["owner"]) }
+        // Adding with one owner: the property and its owner go in as one change.
+        let values = try await values(property, input, ctx, adding: true)
+        let name = values["name"]?.string ?? "property"
+        let made = try await ChangeTools.change(ctx, "Add property: \(name)", reason: try ChangeTools.reason(input),
+                                                notSure: try input.string("not_sure"), table: "properties") { tx in
+            let id = try await tx.insert("properties", values)
+            _ = try await tx.insert("property_owners", ["property_id": .number(Double(id)), "person_id": .number(Double(owner)), "share": 100])
+            return id
+        }
+        return ChangeTools.done(made, "Added the property \(name).")
+    }
+
+    static let saveAccountOrBalance = AgentTool(
+        name: "save_account_or_balance",
+        description: "Add or edit a bank account, cash at home or a wallet; or record an account's balance on a date (it replaces a balance already on that date).",
+        inputSchema: schema([account], extra: [
+            "action": ToolSchema.choice(["add", "edit", "record_balance"], "Add or edit an account, or record a balance."),
+            "account_id": ToolSchema.integer("For record_balance: the account's id from find_records kind accounts."),
+            "balance": ToolSchema.number("For record_balance: the balance, in rupees."),
+            "on": ToolSchema.text("For record_balance: the date, YYYY-MM-DD."),
+        ]),
+        strict: true, changes: true
+    ) { input, ctx in
+        guard try input.choice("action", ["add", "edit", "record_balance"]) == "record_balance" else {
+            return try await addOrEdit(account, input, ctx, others: ["account_id", "balance", "on"])
+        }
+        let (accountId, bank) = try await ChangeTools.existing(input, key: "account_id", table: "accounts", column: "institution", ctx: ctx)
+        guard let balance = try input.number("balance") else { throw ToolError.badInput("balance is needed.") }
+        guard let day = try input.date("on") else { throw ToolError.badInput("on is needed: the date of the balance.") }
+        let made = try await ChangeTools.change(ctx, "Balance for \(bank) on \(day)", reason: try ChangeTools.reason(input),
+                                                notSure: try input.string("not_sure"), table: "balances") { tx in
+            let existing = try await tx.scalarInt("select id from balances where account_id = $1 and as_of = $2::date", [.int(accountId), .text(day)])
+            if let existing {
+                try await tx.update("balances", id: existing, ["amount": .number(balance)])
+                return existing
+            }
+            return try await tx.insert("balances", ["account_id": .number(Double(accountId)), "as_of": .string(day), "amount": .number(balance)])
+        }
+        return ChangeTools.done(made, "Recorded the balance for \(bank) on \(day).")
+    }
+
+    // MARK: Spend categories
+
+    static let categories = Set(Categorizer.spendingCategories + Categorizer.incomeCategories + ["Transfer"])
+
+    static let setCategory = AgentTool(
+        name: "set_category",
+        description: "Fix the category of one or more bank transactions, by their ids from find_transactions. With remember_similar, the app remembers it for that place and changes the similar ones too. Changing more than 10 transactions at once waits for Harsh's yes.",
+        inputSchema: ToolSchema.object([
+            "transaction_ids": ["type": "array", "items": ["type": "integer"], "description": "The transactions' ids, at most 50."],
+            "category": ToolSchema.choice(categories.sorted(), "The category. Use an income category for money in."),
+            "remember_similar": ["type": "boolean", "description": "true to remember it for that place and change the similar transactions too."],
+            "reason": ChangeTools.reasonField, "confirmed": ChangeTools.confirmedField,
+        ], required: ["transaction_ids", "category", "reason"]),
+        strict: true, changes: true
+    ) { input, ctx in
+        guard case .array(let raw)? = input.raw["transaction_ids"], !raw.isEmpty, raw.count <= 50 else {
+            throw ToolError.badInput("transaction_ids is needed: 1 to 50 ids from find_transactions.")
+        }
+        let ids = try raw.map { v -> Int in
+            guard case .number(let n) = v, n == n.rounded(), n >= 1, n <= Double(Int32.max) else { throw ToolError.badInput("transaction_ids must be whole numbers.") }
+            return Int(n)
+        }
+        guard let category = try input.choice("category", categories.sorted()) else { throw ToolError.badInput("category is needed.") }
+        let remember = try input.bool("remember_similar") ?? false
+        let why = try ChangeTools.reason(input)
+        var rows: [BankTransaction] = []
+        for id in Set(ids).sorted() {
+            guard let t = try await ctx.store.db.row(BankTransaction.self, "select t.*, null as institution, null as person_id from transactions t where t.id = $1",
+                                                    [.int(id)]) else { throw ToolError.badInput("There is no transaction with id \(id).") }
+            let fits = category == "Transfer" || category == "Gifts and family"
+                || (t.direction == "in" ? Categorizer.incomeCategories : Categorizer.spendingCategories).contains(category)
+            guard fits else { throw ToolError.badInput("\(category) is for money \(t.direction == "in" ? "out" : "in"); transaction \(id) is money \(t.direction).") }
+            rows.append(t)
+        }
+        // Count every transaction the change would touch, similar ones included, before changing anything.
+        var touched = Set<Int>()
+        for t in rows { touched.formUnion(try await Engine.categoryTargets(t, rememberSimilar: remember, in: ctx.store.db)) }
+        if touched.count > manyAtOnce,
+           let ask = try ChangeTools.held("set_category", input, ctx, ask: "Ask Harsh whether to set \(touched.count) transactions to \(category).") {
+            return ask
+        }
+        let made = try await ChangeTools.change(ctx, "Category: \(category) (\(touched.count))", reason: why, table: "transactions") { tx in
+            for t in rows { _ = try await Engine.applyCategory(t, category: category, rememberSimilar: remember, in: tx) }
+            return rows.count == 1 ? rows[0].id : nil
+        }
+        return ChangeTools.done(made, "Set \(touched.count) transaction\(touched.count == 1 ? "" : "s") to \(category).")
+    }
+}
