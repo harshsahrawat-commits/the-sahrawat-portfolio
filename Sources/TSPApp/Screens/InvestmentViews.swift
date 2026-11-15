@@ -74,12 +74,7 @@ struct HoldingsView: View {
     /// Opens a kind's page; "Indian stocks" and "US stocks" open Stocks on their own tab.
     func open(_ kind: String) {
         if let tab = Portfolio.stocksTab(for: kind) { app.stocksMarket = tab }
-        // The holdings lines open the page Portfolio.page names; the others their own page.
-        switch Portfolio.page(forHolding: kind) {
-        case .stocks(let tab): app.stocksMarket = tab; app.screen = .stocks; return
-        case .funds: app.screen = .funds; return
-        case nil: if let s = Self.screenFor[kind] { app.screen = s }
-        }
+        if let s = Self.screenFor[kind] { app.screen = s }
     }
 }
 
@@ -221,7 +216,7 @@ struct StocksView: View {
                     HStack { Icon(name: "plus", size: 16); Text("Add") }
                 }.buttonStyle(.plainButton)
             }
-            let list = holdings.filter { Portfolio.stocksTab(for: $0.kind) == market }
+            let list = holdings.filter { market == "us" ? $0.kind == "stock_us" : $0.kind != "stock_us" }
             HoldingTotals(holdings: list, fx: fx, dollars: usd)
             if market == "us" && !list.isEmpty { ExchangeNote(rate: fx, date: fxDate) }
             if !list.isEmpty { pictureAndWords(list) }
@@ -242,7 +237,7 @@ struct StocksView: View {
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "stock_in"), id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
-            holdings = (try? await app.store.holdings(kinds: Portfolio.stockKinds, person: app.person)) ?? []
+            holdings = (try? await app.store.holdings(kinds: ["stock_in", "stock_us", "gold_bond", "bond"], person: app.person)) ?? []
             let latest = await app.engine.prices.latestFX()
             fx = latest?.rate
             fxDate = latest?.date
@@ -323,7 +318,7 @@ struct FundsView: View {
         }
         .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: t.recordId, values: t.values).environmentObject(app) }
         .task(id: "\(app.refresh)-\(app.person ?? 0)") {
-            holdings = (try? await app.store.holdings(kinds: Portfolio.fundKinds, person: app.person)) ?? []
+            holdings = (try? await app.store.holdings(kinds: ["mutual_fund", "etf", "other"], person: app.person)) ?? []
             let latest = holdings.contains { $0.currency == "USD" } ? await app.engine.prices.latestFX() : nil
             fx = latest?.rate
             fxDate = latest?.date

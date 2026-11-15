@@ -17,6 +17,7 @@ Swift and SwiftUI, with the app's own private PostgreSQL on the Mac. Claude read
 - Build and test with made-up files and made-up passwords only. Never commit statements, figures, account numbers or folio numbers.
 - Statements and emails go to Claude as they are, PAN, account numbers, phone and address included (Harsh, 2026-11-12: "lets go with option A", after "if no credential or password is being sent or shared to Claude, no one can actually do anything with that information"). The cleaning code stays, switched off (`Redactor.hideBeforeReading`). These details go to no other outside service: only security names or codes go out for prices, never amounts, and Firecrawl gets no personal details.
 - Email access is read-only. Never sign in to, open or change a real mailbox.
+- Agent memory notes stay out of the change log and undo, so that a delete is real. Harsh, 15 November 2026, answering 'May notes stay out of the app's undo history, so that a delete is real?': 'Yes.'
 - App wording is simple, direct and jargon-free, and follows the final look (Friendly tiles, high contrast, Bricolage Grotesque).
 
 ## Checking, reviewing and merging (Harsh, 2026-11-11; changed 2026-11-13 and 2026-11-14)
@@ -48,7 +49,7 @@ Merging (rule one): once a separate review says the pull request is clean and th
 - Passwords and the keychain: `Sources/TSPCore/Secrets/`, `Sources/TSPCore/Documents/TextExtractor.swift` (opens locked PDFs), and any new code that reads the keychain
 - The app's lock (Touch ID, unlocking, locking on sleep or after time away, and what can be seen or done while locked): all the lock code in `Sources/TSPApp/AppState.swift` (`locked`, `unlock()`, `lock()`, `observeLocking()`, the guard that stops a window opening while locked, and the lock checks in `start()` and `runDaily`), the lock screen and the locked check in `Sources/TSPApp/Screens/RootView.swift`, the menu commands in `Sources/TSPApp/TSPApp.swift`, and any code that decides what shows or runs while the app is locked. Added 2026-11-15 (Harsh went with the recommendation: "As for all the remaining questions, I would just like to go with the recommendation.")
 - Email reading: `Sources/TSPCore/Mail/`
-- How data is stored, the change history and undo: `Sources/TSPCore/Database/`, `Sources/TSPCore/Model/Store.swift`
+- How data is stored, the change history and undo: `Sources/TSPCore/Database/`, `Sources/TSPCore/Model/Store.swift`, `Sources/TSPCore/Memory/`
 - Backups and restore: `Sources/TSPCore/Backup/`
 - Anything that deletes data, or talks to a new outside address. Tightened in review (2026-11-11): also any change to what is sent to an outside address already in use, such as `Sources/TSPCore/Prices/`
 - The build script and the rules files: `scripts/build-app.sh`, `CLAUDE.md`, `docs/code-review.md`

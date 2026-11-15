@@ -23,7 +23,7 @@ public final class Engine: @unchecked Sendable {
     public private(set) var backup: BackupManager!
     /// The weekly half-price reading of uploaded files; nil where files are read at once (tests, the sample family).
     public private(set) var weekly: WeeklyReader?
-    /// The agent's long-term memory; nil while it is unavailable (PostgreSQL older than 18, or it couldn't be set up).
+    /// The agent's long-term memory; nil while it is unavailable (it couldn't be set up).
     public private(set) var memory: MemoryStore?
     public var memoryAvailable: Bool { memory != nil }
     let model: ReadingModel
@@ -63,8 +63,14 @@ public final class Engine: @unchecked Sendable {
 
     /// Replaces everything with a backup, then sets memory up again and deletes anything forgotten since that backup.
     public func restore(from image: URL, passphrase: String) async throws {
-        try backup.restore(from: image, passphrase: passphrase)
+        try await restoring { try backup.restore(from: image, passphrase: passphrase) }
+    }
+
+    /// A restore that fails part-way may already have swapped the database in, so memory is set up again either way.
+    func restoring(_ restore: () throws -> Void) async throws {
+        let result = Result { try restore() }
         memory = await MemorySchema.start(db, paths: paths)
+        try result.get()
     }
 
     public func stop() async {

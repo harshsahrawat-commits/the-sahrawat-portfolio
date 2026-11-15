@@ -1,28 +1,22 @@
 import Foundation
 
-/// The agent's long-term memory tables (Harsh approved them on 14 Nov 2026): short dated sentences, never overwritten.
-/// They need PostgreSQL 18 (a time period inside the primary key), so they are set up here and not in
-/// `Schema.migrations`, which must keep working on PostgreSQL 17. On an older server memory is simply unavailable.
+/// The agent's long-term memory: dated notes, never overwritten (Harsh approved the plan on 15 Nov 2026). They are set
+/// up by a start-up step of their own, not a numbered migration, so that if anything about memory fails, memory is
+/// simply off and the app still opens.
 ///
 /// The memory tables are not in `Schema.loggedTables` and get no change-log trigger: that log keeps old text, and
-/// forgetting a memory must leave no trace of it anywhere.
+/// forgetting a note must leave no trace of it anywhere (Harsh, 15 Nov 2026, in CLAUDE.md).
 public enum MemorySchema {
     public static let version = 1
-    public static let tables = ["memories", "memory_versions", "memory_edits"]
-
-    public static func isSupported(serverVersionNum: Int) -> Bool { serverVersionNum >= 180000 }
+    public static let tables = ["memory_notes", "memory_edits"]
 
     /// Sets memory up and removes again anything forgotten (also after a restore). It never stops the app starting:
-    /// on an older PostgreSQL or any error, memory is unavailable (nil) and everything else carries on.
-    /// `serverVersionNum` stands in for the server's own version in tests.
-    public static func start(_ db: DB, paths: AppPaths, serverVersionNum: Int? = nil) async -> MemoryStore? {
+    /// on any error memory is unavailable (nil) and everything else carries on.
+    public static func start(_ db: DB, paths: AppPaths) async -> MemoryStore? {
         do {
-            guard try await ensure(db, serverVersionNum: serverVersionNum) else {
-                AppLog.shared.note("memory unavailable: it needs PostgreSQL 18")
-                return nil
-            }
+            try await ensure(db)
             let store = MemoryStore(db: db, paths: paths)
-            // A forgotten memory that can't be removed again must not be shown, so memory stays off until it is.
+            // A forgotten note that can't be removed again must not be shown, so memory stays off until it is.
             try await store.reapplyForgotten()
             return store
         } catch {
@@ -31,13 +25,8 @@ public enum MemorySchema {
         }
     }
 
-    /// Creates the memory tables if they are missing; safe to run at every start. Returns false on a server older than 18.
-    @discardableResult
-    public static func ensure(_ db: DB, serverVersionNum: Int? = nil) async throws -> Bool {
-        var found = serverVersionNum
-        if found == nil { found = Int(try await db.scalarText("select current_setting('server_version_num')") ?? "") }
-        guard isSupported(serverVersionNum: found ?? 0) else { return false }
-
+    /// Creates the memory tables if they are missing; safe to run at every start.
+    public static func ensure(_ db: DB) async throws {
         // Old WAL files are deleted instead of being kept for reuse, so forgotten words don't linger in them; and the
         // server log leaves out error details, which can quote a whole row. Both take effect on a reload, no restart.
         // ALTER SYSTEM can't run inside a transaction, so these are separate statements. They are set at every start:
@@ -47,49 +36,53 @@ public enum MemorySchema {
         try await db.execute("select pg_reload_conf()")
 
         let current = Int(try await db.scalarText("select value from meta where key = 'memory_schema_version'") ?? "0") ?? 0
-        guard current < version else { return true }
+        guard current < version else { return }
         try await db.transaction { tx in
             for statement in Schema.splitStatements(tablesSQL) { try await tx.execute(statement) }
             try await tx.execute("insert into meta(key, value) values ('memory_schema_version', $1) on conflict (key) do update set value = excluded.value",
                                  [.text(String(version))])
         }
-        return true
     }
 
-    /// A memory is one id; what it says over time is its versions, each true for a range of days that never overlap.
-    /// A change closes the old version and opens a new one. person_id null means the whole household.
+    /// One row per version of a note. A note's versions share its note_id and created_at (when the note was first
+    /// made) and are each true for a range of days; the ranges never overlap. A change closes the old version and opens
+    /// a new one. person_id null means the whole household. The link to a goal is loose: there is no goals table yet.
     static let tablesSQL = """
     create extension if not exists btree_gist;
     create extension if not exists pg_trgm;
+    create sequence memory_note_ids;
 
-    create table memories (
+    create table memory_notes (
       id bigserial primary key,
-      created_at timestamptz not null default clock_timestamp()
-    );
-
-    create table memory_versions (
-      memory_id bigint not null references memories(id) on delete cascade,
-      valid_during daterange not null,
+      note_id bigint not null,
+      created_at timestamptz not null,
+      valid_during daterange not null check (not isempty(valid_during)),
       person_id int references people(id) on delete restrict,
-      kind text not null check (kind in ('fact', 'preference', 'plan', 'decision', 'event', 'reminder')),
+      kind text not null check (kind in ('decision', 'preference', 'plan', 'fact')),
       body text not null check (char_length(body) between 1 and 400),
-      source text not null,
+      why text check (char_length(why) between 1 and 400),
+      why_not text check (char_length(why_not) between 1 and 400),
+      link_kind text check (link_kind in ('holding', 'account', 'property', 'goal')),
+      link_id bigint,
+      look_again_on date,
+      source text not null check (source ~ '^(chat|page|daily|document|email)(:[0-9]{1,12})?$'),
       changed_by text not null check (changed_by in ('agent', 'you')),
       search tsvector generated always as (to_tsvector('simple', body)) stored,
-      primary key (memory_id, valid_during without overlaps)
+      check ((link_kind is null) = (link_id is null)),
+      exclude using gist (note_id with =, valid_during with &&)
     );
-    create index memory_versions_search on memory_versions using gin (search);
-    create index memory_versions_body_trgm on memory_versions using gin (body gin_trgm_ops);
+    create index memory_notes_search on memory_notes using gin (search);
+    create index memory_notes_body_trgm on memory_notes using gin (body gin_trgm_ops);
 
     create table memory_edits (
       id bigserial primary key,
-      memory_id bigint not null references memories(id) on delete cascade,
+      note_id bigint not null,        -- no foreign key: a note's edits are deleted with it, in the same transaction
       at timestamptz not null default now(),
       who text check (who in ('agent', 'you')),
       action text not null,           -- remember, change, end, correct
       before jsonb,
       after jsonb
     );
-    create index memory_edits_memory on memory_edits (memory_id);
+    create index memory_edits_note on memory_edits (note_id);
     """
 }
