@@ -191,7 +191,9 @@ final class AppState: ObservableObject {
     static let askModel = AskModel()
 
     /// The assistant for the data being shown. The sample family's is a stand-in that never leaves the Mac.
-    var assistant: Assistant { Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil) }
+    var assistant: Assistant {
+        Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil, tools: sampleMode ? DemoAssistant.tools : nil)
+    }
 
     /// The Ask tab works with the sample family now. With the real data it switches on once its spending limits are
     /// built (the AI agent build plan, step 6), so it can never run up a cost unchecked.

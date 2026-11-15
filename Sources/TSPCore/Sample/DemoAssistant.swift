@@ -6,9 +6,14 @@ import Foundation
 public struct DemoAssistant: AssistantModel {
     public init() {}
 
+    /// The assistant's tools for the sample family. The money check that guards a note is a stand-in too: the Mac's own
+    /// checks still refuse amounts and secrets, and nothing is sent to Claude.
+    public static var tools: [AgentTool] { Assistant.tools { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) } }
+
     public func reply(_ request: AssistantRequest, onText: @escaping @Sendable (String) -> Void) async throws -> AssistantReply {
         let last = request.messages.last { $0.role != "system" }
-        let question = (request.messages.last { $0.role == "user" && !$0.text.isEmpty }?.text ?? "").lowercased()
+        let asked = request.messages.last { $0.role == "user" && !$0.text.isEmpty }?.text ?? ""
+        let question = asked.lowercased()
         let round = request.messages.count
         if let results = last, results.role == "user", let answer = results.content.first(where: { $0["type"]?.string == "tool_result" }) {
             let text = answer["content"]?.string ?? ""
@@ -19,6 +24,12 @@ public struct DemoAssistant: AssistantModel {
                 return Self.use("change_watchlist", ["action": "remove", "id": .number(id), "reason": "You asked me to remove it"], round: round)
             }
             return try await say(Self.summary(of: text), onText)
+        }
+        // "Remember that ...": saves what follows as a note.
+        if let range = question.range(of: "remember that ") ?? question.range(of: "remember ") {
+            let rest = asked[asked.index(asked.startIndex, offsetBy: question.distance(from: question.startIndex, to: range.upperBound))...]
+            let wording = rest.prefix(1).uppercased() + rest.dropFirst()
+            return Self.use("save_note", ["wording": .string(wording), "kind": "fact"], round: round)
         }
         if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
@@ -54,6 +65,9 @@ public struct DemoAssistant: AssistantModel {
         if value?["held"] == true, let question = value?["question"]?.string {
             return "The app is asking you below: \(question) Press Yes or No. (This is the sample family's stand-in assistant, not Claude.)"
         }
+        if value?["saved"] == true {
+            return "I've noted that. You can see it below. (This is the sample family's stand-in assistant, not Claude.)"
+        }
         if value?["changed"] == true, let what = value?["what"]?.string {
             return "Done. \(what) You can undo it with the button below. (This is the sample family's stand-in assistant, not Claude.)"
         }
@@ -66,5 +80,14 @@ public struct DemoAssistant: AssistantModel {
             return "The sample family is worth \(Money.full(net)) today, after what it owes. (This is the sample family's stand-in assistant, not Claude.)"
         }
         return "I looked that up, but I'm only the sample family's stand-in, so I can't say more."
+    }
+}
+
+/// The sample family's stand-in for the Haiku money check: it finds no amount and no secret, so only the Mac's own checks
+/// decide. It never leaves the Mac.
+struct DemoMoneyCall: ClaudeCall {
+    func send(_ body: JSONValue) async throws -> StreamCollector.Answer {
+        StreamCollector.Answer(text: #"{"has_money_amount": false, "has_secret": false, "field": "none"}"#, usage: TokenUsage(),
+                               model: "stand-in", stopReason: "end_turn")
     }
 }

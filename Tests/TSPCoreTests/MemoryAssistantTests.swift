@@ -195,6 +195,20 @@ extension MemoryWriteToolsTests {
         XCTAssertEqual(Assistant.noted(in: saved), ["Noted: Riya wants a flat in Pune"])
     }
 
+    /// The sample family's stand-in assistant saves a note without reaching Claude: its money check is a stand-in, and the
+    /// Mac's own checks still refuse a secret.
+    func testTheSampleFamilysAssistantSavesANoteOnTheMac() async throws {
+        let s = try await make()
+        let assistant = Assistant(engine: s.engine, model: DemoAssistant(), tools: DemoAssistant.tools, today: { "2026-11-15" })
+        let saved = try await assistant.ask(Assistant.Question("Remember that Riya prefers paper statements"))
+        XCTAssertEqual(saved.noted, ["Noted: Riya prefers paper statements"])
+        XCTAssertTrue(saved.answer.hasPrefix("I've noted that."), saved.answer)
+        let refused = try await assistant.ask(Assistant.Question("Remember that the UPI PIN is tiger"), in: saved.chat)
+        XCTAssertEqual(refused.noted, [])
+        let notes = try await s.memory.current(on: "2026-11-15")
+        XCTAssertEqual(notes.map(\.body), ["Riya prefers paper statements"])
+    }
+
     /// The store itself won't let the agent remove, by ending a note, a wording Harsh wrote or corrected.
     func testTheStoreKeepsHarshsWordingFromTheAgentsEnd() async throws {
         let s = try await make()
