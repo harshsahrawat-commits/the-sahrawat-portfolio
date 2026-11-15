@@ -44,6 +44,8 @@ struct NeedsCard: View {
         case .backup: ("drive", .coral)
         case .people: ("people", .lime)
         case .matured: ("fd", .lime)
+        case .spending: ("spark", .lime)
+        case .pausedMonth, .pausedDay: ("spark", .coral)
         }
     }
 
@@ -98,6 +100,17 @@ struct NeedsCard: View {
                 app.perform("Marked closed") { try await app.store.edit("fixed_deposits", id: item.refId!, ["closed": true], label: "Mark fixed deposit closed") }
             }.buttonStyle(.smallInk)
             Button("See") { app.screen = .deposits }.buttonStyle(.smallPlain)
+        case .spending:
+            Button("Settings") { app.sheet = .settings }.buttonStyle(.smallPlain)
+        case .pausedMonth:
+            Button("Allow $10 more this month") {
+                app.perform("$10 more allowed this month") { try await Spending(db: app.engine.db).allowMore() }
+            }.buttonStyle(.smallInk)
+            Button("Settings") { app.sheet = .settings }.buttonStyle(.smallPlain)
+        case .pausedDay:
+            Button("Carry on today") {
+                app.perform("The assistant carries on today") { try await Spending(db: app.engine.db).carryOnToday() }
+            }.buttonStyle(.smallInk)
         }
     }
 }
