@@ -48,6 +48,7 @@ public enum RememberResult: Equatable, Sendable {
 /// Errors never carry a note's text.
 public enum MemoryError: Error, LocalizedError, Equatable {
     case empty, tooLong, holdsAmount, badDay, badSource, notFound, notTrueThatDay, useForget, youChangedThis, linkNotFound, unreadableForgottenList
+    case couldNotCheck, beingRestored
     case database(String?)
     public var errorDescription: String? {
         switch self {
@@ -61,6 +62,8 @@ public enum MemoryError: Error, LocalizedError, Equatable {
         case .youChangedThis: return "Harsh changed this wording, so the agent can't put it back or replace his version."
         case .useForget: return "That note started on that day, so ending it would leave nothing. Forget it instead."
         case .linkNotFound: return "The item this note points at isn't there."
+        case .beingRestored: return "Memory is being restored. Try again in a moment."
+        case .couldNotCheck: return "The note couldn't be checked for money amounts just now, so it wasn't saved. Try again in a moment."
         case .unreadableForgottenList: return "The list of forgotten notes couldn't be read."
         case .database(let code): return "The note couldn't be saved or read" + (code.map { " (database code \($0))." } ?? ".")
         }
@@ -77,6 +80,14 @@ public final class MemoryStore: @unchecked Sendable {
     private static let fileLock = NSLock()
 
     public init(db: DB, paths: AppPaths) { self.db = db; self.paths = paths }
+
+    private let closedLock = NSLock()
+    private var isClosed = false
+
+    /// Closes the store for good when a restore begins. From then on every read and write is refused, so nothing that
+    /// still holds it can read the restored database before the notes forgotten since that backup are deleted again.
+    func close() { closedLock.withLock { isClosed = true } }
+    private var closed: Bool { closedLock.withLock { isClosed } }
 
     public static let maxLength = 400
 
@@ -456,12 +467,19 @@ public final class MemoryStore: @unchecked Sendable {
         return d
     }
 
-    /// Runs `body`, turning any database error into one that carries no text (only the database's error code).
+    /// Runs `body`, turning any database error into one that carries no text (only the database's error code). A store
+    /// closed for a restore refuses, and a call still running when the restore began gives no answer, since it may have
+    /// read the restored database.
     private func guarded<T>(_ body: () async throws -> T) async throws -> T {
-        do { return try await body() } catch let error as MemoryError { throw error } catch let error as PSQLError {
-            throw MemoryError.database(error.serverInfo?[.sqlState])
+        guard !closed else { throw MemoryError.beingRestored }
+        do {
+            let result = try await body()
+            guard !closed else { throw MemoryError.beingRestored }
+            return result
+        } catch let error as MemoryError { throw closed ? MemoryError.beingRestored : error } catch let error as PSQLError {
+            throw closed ? MemoryError.beingRestored : MemoryError.database(error.serverInfo?[.sqlState])
         } catch {
-            throw MemoryError.database(nil)
+            throw closed ? MemoryError.beingRestored : MemoryError.database(nil)
         }
     }
 }
