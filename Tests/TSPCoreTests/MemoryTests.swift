@@ -282,6 +282,12 @@ final class MemoryTests: XCTestCase {
         let everything = try await m.search("SIP", on: "2026-06-01", allVersions: true)
         XCTAssertEqual(everything.count, 3)
 
+        // Nor can the agent use a change to put his old wording back, or replace a version he wrote that same day.
+        await expectError(.youChangedThis) { try await m.change(sip, to: "Riya likes her SIP on the 5th", source: "chat", by: .agent, on: "2026-04-01") }
+        await expectError(.youChangedThis) { try await m.change(yoga, to: "Kavita joins yoga on Fridays", source: "chat", by: .agent, on: "2026-04-01") }
+        let yogaKept = try await m.history(yoga).versions.map(\.body)
+        XCTAssertEqual(yogaKept, ["Kavita joins yoga on Tuesdays"])
+
         try await m.end(car, on: "2026-09-01", by: .you)
         try await m.forget(goal)
         let loggedAfter = try await t.db.scalarInt("select count(*) from change_log")

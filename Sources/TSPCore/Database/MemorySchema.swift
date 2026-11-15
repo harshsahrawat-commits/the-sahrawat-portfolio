@@ -5,7 +5,8 @@ import Foundation
 /// simply off and the app still opens.
 ///
 /// The memory tables are not in `Schema.loggedTables` and get no change-log trigger: that log keeps old text, and
-/// forgetting a note must leave no trace of it anywhere (Harsh, 15 Nov 2026, in CLAUDE.md).
+/// forgetting a note must leave no trace of it in the database folder or in later backups (Harsh, 15 Nov 2026, in
+/// CLAUDE.md). Backups made before a note was forgotten still hold it; restoring one deletes it again.
 public enum MemorySchema {
     public static let version = 1
     public static let tables = ["memory_notes", "memory_edits"]

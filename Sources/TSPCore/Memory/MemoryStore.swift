@@ -29,7 +29,7 @@ public enum RememberResult: Equatable, Sendable {
 
 /// Errors never carry a note's text.
 public enum MemoryError: Error, LocalizedError, Equatable {
-    case empty, tooLong, badDay, notFound, notTrueThatDay, useForget, unreadableForgottenList
+    case empty, tooLong, badDay, notFound, notTrueThatDay, useForget, youChangedThis, unreadableForgottenList
     case database(String?)
     public var errorDescription: String? {
         switch self {
@@ -38,6 +38,7 @@ public enum MemoryError: Error, LocalizedError, Equatable {
         case .badDay: return "That date isn't a day like 2026-11-14."
         case .notFound: return "That note isn't there."
         case .notTrueThatDay: return "That note isn't true on that day."
+        case .youChangedThis: return "Harsh changed this wording, so the agent can't put it back or replace his version."
         case .useForget: return "That note started on that day, so ending it would leave nothing. Forget it instead."
         case .unreadableForgottenList: return "The list of forgotten notes couldn't be read."
         case .database(let code): return "The note couldn't be saved or read" + (code.map { " (database code \($0))." } ?? ".")
@@ -89,11 +90,13 @@ public final class MemoryStore: @unchecked Sendable {
     }
 
     /// From `day` on, the note says `newBody`: the version true that day is closed and a new one opens. If that
-    /// version started the same day, it is replaced in place instead (a range of no days isn't allowed).
+    /// version started the same day, it is replaced in place instead (a range of no days isn't allowed). The agent
+    /// can't put back wording Harsh changed away from or corrected, nor replace a version he wrote that same day.
     public func change(_ noteId: Int, to newBody: String, kind: MemoryKind? = nil, source: String, by: MemoryAuthor,
                        on day: String? = nil) async throws {
         let body = try Self.checked(newBody), day = try Self.checkedDay(day)
         try await guarded {
+            if by == .agent, try await self.wordingYouChanged(body) != nil { throw MemoryError.youChangedThis }
             try await self.db.transaction { tx in
                 try await Self.lock(noteId, tx)
                 let found = try await tx.jsonText("select (select \(Self.noteJSON)::text from memory_notes v where v.note_id = $1 and v.valid_during @> $2::date)",
@@ -101,6 +104,7 @@ public final class MemoryStore: @unchecked Sendable {
                 guard found != "null", let old = try? DB.decoder.decode(MemoryNote.self, from: Data(found.utf8)) else {
                     throw MemoryError.notTrueThatDay
                 }
+                if by == .agent && old.changedBy == .you && old.validFrom == day { throw MemoryError.youChangedThis }
                 let args: [SQLValue] = [.int(noteId), .text(day), .text(body), .opt(kind?.rawValue), .text(source), .text(by.rawValue)]
                 if old.validFrom == day {
                     try await tx.execute("""
