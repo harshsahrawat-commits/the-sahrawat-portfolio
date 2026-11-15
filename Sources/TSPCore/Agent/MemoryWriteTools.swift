@@ -151,8 +151,17 @@ extension MemoryTools {
         var question = ""
         if let note { question = try await deleteQuestion(note, ctx) }
         if let ask = try await ChangeTools.hold("delete_note", input, ctx, question: question) { return ask }
-        // Harsh pressed Yes on this very question (hold checked it). A note already gone counts as deleted: the app may
-        // have quit after the delete, or its clean-up failed after the delete went through (it finishes at the next start).
+        // Harsh pressed Yes on this held change (hold checked the tool and the note's number). The note must still read as
+        // the card did: if its wording changed since, nothing is deleted.
+        if let held = ctx.releasing, note != nil {
+            struct Row: Decodable { let ask: String }
+            let asked = try await ctx.store.db.row(Row.self, "select ask from held_changes where id = $1", [.int(held)])?.ask
+            guard asked == question else {
+                throw ToolError.badInput("Note \(id) has changed since the question was asked, so it wasn't deleted.")
+            }
+        }
+        // A note already gone counts as deleted: the app may have quit after the delete, or its clean-up failed after the
+        // delete went through (it finishes at the next start).
         if note != nil {
             do { try await memory.forget(id) } catch {
                 guard (try? await memory.history(id).versions.isEmpty) == true else { throw error }

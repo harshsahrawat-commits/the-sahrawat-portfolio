@@ -42,7 +42,10 @@ public struct DemoAssistant: AssistantModel {
         // memory slot at the fixed start). The app then holds it for a Yes or No, as with Claude.
         if let range = typed.range(of: #"^forget( that)?\s+"#, options: [.regularExpression, .caseInsensitive]) {
             let named = typed[range.upperBound...].lowercased()
-            for line in (request.system.last ?? "").split(separator: "\n") where line.hasPrefix("- Note ") && line.lowercased().contains(named) {
+            // Each note's line is "- Note 12 · Household · fact · true from … · written by you: <its words>"; only its
+            // words are matched.
+            for line in (request.system.last ?? "").split(separator: "\n") where line.hasPrefix("- Note ")
+                && (line.split(separator: ":", maxSplits: 1).last.map { $0.lowercased().contains(named) } ?? false) {
                 if let id = Int(line.dropFirst("- Note ".count).prefix(while: \.isNumber)) {
                     return Self.use("delete_note", ["note_id": .number(Double(id))], round: round)
                 }

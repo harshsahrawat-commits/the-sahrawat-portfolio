@@ -143,6 +143,14 @@ extension MemoryWriteToolsTests {
         let late = try await assistant.release(Int(try XCTUnwrap(gone["held_id"]?.double)))
         XCTAssertEqual(late.status, "done")
         XCTAssertEqual(late.result, "The note was deleted for good.")
+
+        // Yes deletes only the note as the card showed it: if its wording changed since, nothing is deleted.
+        let asked = try object(await assistant.tools.run("delete_note", input: ["note_id": .int(ours)], context: ctx))
+        try await s.memory.change(ours, to: "Renew the car insurance after all", source: "chat", by: .agent, on: "2026-11-15")
+        let stale = try await assistant.release(Int(try XCTUnwrap(asked["held_id"]?.double)))
+        XCTAssertEqual(stale.status, "failed")
+        let still = try await s.memory.history(ours).versions
+        XCTAssertEqual(still.map(\.body), ["Don't renew the car insurance", "Renew the car insurance after all"])
     }
 
     /// Through the engine: the "Noted:" lines come from the tools' results, the chat id reaches each note and each money
@@ -223,6 +231,11 @@ extension MemoryWriteToolsTests {
         let assistant = Assistant(engine: s.engine, model: DemoAssistant(), tools: DemoAssistant.tools, today: { "2026-11-15" })
         let saved = try await assistant.ask(Assistant.Question("Remember that Riya prefers paper statements"))
         let chat = try XCTUnwrap(saved.chat)
+        // Only the notes' own words are matched, never their labels ("fact", a date, "written by you").
+        let labels = try await assistant.ask(Assistant.Question("Forget that fact"), in: chat)
+        XCTAssertFalse(labels.answer.hasPrefix("The app is asking you below"), labels.answer)
+        let none = try await assistant.heldChanges(in: chat)
+        XCTAssertTrue(none.isEmpty)
         let asked = try await assistant.ask(Assistant.Question("Forget that Riya prefers paper statements"), in: chat)
         XCTAssertTrue(asked.answer.hasPrefix("The app is asking you below: Delete note"), asked.answer)
         let waiting = try await assistant.heldChanges(in: chat)
