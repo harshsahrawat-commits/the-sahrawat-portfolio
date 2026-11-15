@@ -24,10 +24,12 @@ public enum MemoryTools {
         name: "look_back",
         description: """
         Look back in the notes the app keeps for you. Elsewhere you see only each note's current wording; this shows the \
-        past. note_history: one note's versions and edits, oldest first (its earlier wordings, and who changed them). \
-        true_on: the notes that were true on one day. changes: the notes that started, were reworded or stopped being \
-        true between two days. Each version is true from true_from until the day before no_longer_true_from. Notes \
-        about one person come with the whole household's.
+        past. note_history: one note's versions and edits, oldest first (each edit says what it changed, with the old \
+        and new values, and who made it). true_on: the notes that were true on one day. changes: the notes that \
+        started, stopped being true, were reworded (new wording) or had their details changed (the same wording with a \
+        new reason, kind, link or day to look again) between two days, with the old and new values. Each version is \
+        true from true_from until the day before no_longer_true_from. Notes about one person come with the whole \
+        household's.
         """,
         inputSchema: ToolSchema.object([
             "what": ToolSchema.choice(["note_history", "true_on", "changes"], "What to look back at."),
@@ -64,16 +66,20 @@ public enum MemoryTools {
             let who = try await ReadTools.person(input, ctx)
             let list = try await memory.changes(from: from, to: to)
                 .filter { who == nil || $0.version.personId == nil || $0.version.personId == who?.id }
-            // A new wording ends the old version on the day the new one starts: that is one "reworded" entry.
+            // A change ends the old version on the day the new one starts: that is one entry, "reworded" when the wording
+            // differs and "details changed" when only the reason, kind, link or day to look again does.
             let key = { (c: MemoryChange) in "\(c.day) \(c.version.noteId)" }
-            let ended = Dictionary(list.filter { $0.what == "ended" }.map { (key($0), $0.version.body) }, uniquingKeysWith: { a, _ in a })
+            let ended = Dictionary(list.filter { $0.what == "ended" }.map { (key($0), $0.version) }, uniquingKeysWith: { a, _ in a })
             let started = Set(list.filter { $0.what == "started" }.map(key))
             var entries: [JSONValue] = []
             for change in list where !(change.what == "ended" && started.contains(key(change))) {
                 guard case .object(var o) = note(change.version, names) else { continue }
                 o["day"] = .string(change.day)
                 o["what"] = .string(change.what)
-                if change.what == "started", let old = ended[key(change)] { o["what"] = "reworded"; o["old_wording"] = .string(clean(old)) }
+                if change.what == "started", let old = ended[key(change)] {
+                    o["what"] = .string(old.body == change.version.body ? "details changed" : "reworded")
+                    o["changed"] = changed(old, change.version)
+                }
                 entries.append(.object(o))
             }
             return ["from": .string(from), "to": .string(to), "for": .string(who?.label ?? "Everyone"), "count": .int(entries.count),
@@ -98,18 +104,45 @@ public enum MemoryTools {
         return .object(o)
     }
 
-    /// One logged edit: when, by whom, what was done, and the wording before and after. Ending a note can touch several
-    /// versions, so its wordings come as a list.
+    /// One logged edit: when, by whom and what was done. A change or correction gives the old and new value of each
+    /// field it changed; a new note gives its wording; ending a note can touch several versions, so its wordings come as
+    /// a list.
     static func edit(_ e: MemoryEdit) -> JSONValue {
-        func wording(_ v: JSONValue?) -> JSONValue {
-            switch v {
-            case .object(let o)?: return o["body"]?.string.map { .string(clean($0)) } ?? .null
-            case .array(let a)?: return .array(a.compactMap { $0["body"]?.string.map { .string(clean($0)) } })
-            default: return .null
+        var o: [String: JSONValue] = ["day": .string(String(e.at.prefix(10))), "by": .text(e.who.map { $0 == .you ? "user" : "assistant" }),
+                                      "action": .string(e.action)]
+        if let before = version(e.before), let after = version(e.after) {
+            o["changed"] = changed(before, after)
+        } else if let after = version(e.after) {
+            o["wording"] = .string(clean(after.body))
+        } else {
+            func wordings(_ v: JSONValue?) -> JSONValue {
+                guard case .array(let a)? = v else { return .null }
+                return .array(a.compactMap { $0["body"]?.string.map { .string(clean($0)) } })
             }
+            o["old_wording"] = wordings(e.before)
+            o["new_wording"] = wordings(e.after)
         }
-        return ["day": .string(String(e.at.prefix(10))), "by": .text(e.who.map { $0 == .you ? "user" : "assistant" }), "action": .string(e.action),
-                "old_wording": wording(e.before), "new_wording": wording(e.after)]
+        return .object(o)
+    }
+
+    /// A version as the edit list keeps it (one JSON object), read back as a note; nil for anything else.
+    static func version(_ v: JSONValue?) -> MemoryNote? {
+        guard case .object? = v, let data = try? JSONEncoder().encode(v) else { return nil }
+        return try? DB.decoder.decode(MemoryNote.self, from: data)
+    }
+
+    /// The old and new value of each field that differs between two versions of a note.
+    static func changed(_ old: MemoryNote, _ new: MemoryNote) -> JSONValue {
+        var out: [String: JSONValue] = [:]
+        func field(_ name: String, _ a: JSONValue, _ b: JSONValue) { if a != b { out[name] = ["old": a, "new": b] } }
+        func link(_ l: NoteLink?) -> JSONValue { l.map { ["kind": .string($0.kind.rawValue), "id": .int($0.id)] } ?? .null }
+        field("wording", .string(clean(old.body)), .string(clean(new.body)))
+        field("kind", .string(old.kind.rawValue), .string(new.kind.rawValue))
+        field("why", .text(old.why.map(clean)), .text(new.why.map(clean)))
+        field("why_not", .text(old.whyNot.map(clean)), .text(new.whyNot.map(clean)))
+        field("points_at", link(old.link), link(new.link))
+        field("look_again_on", .text(old.lookAgainOn), .text(new.lookAgainOn))
+        return .object(out)
     }
 
     // MARK: search_past_chats

@@ -63,12 +63,11 @@ final class MemoryToolsTests: XCTestCase {
         XCTAssertEqual(strings(versions, "about"), ["Sister", "Sister"])
         let edits = list(o["edits"])
         XCTAssertEqual(strings(edits, "action"), ["remember", "change"])
-        XCTAssertEqual(edits.last?["old_wording"]?.string, "Riya likes her SIP on the 5th")
-        XCTAssertEqual(edits.last?["new_wording"]?.string, "Riya likes her SIP on the 10th")
+        XCTAssertEqual(edits.last?["changed"], ["wording": ["old": "Riya likes her SIP on the 5th", "new": "Riya likes her SIP on the 10th"]])
         o = try object(await run(["what": "note_history", "note_id": .int(goal)]))
         XCTAssertEqual(strings(list(o["versions"]), "wording"), ["Arjun plans to retire at 58"])
         XCTAssertEqual(strings(list(o["edits"]), "action"), ["remember", "correct"])
-        XCTAssertEqual(list(o["edits"]).last?["old_wording"]?.string, "Arjun plans to retire at 55")
+        XCTAssertEqual(list(o["edits"]).last?["changed"], ["wording": ["old": "Arjun plans to retire at 55", "new": "Arjun plans to retire at 58"]])
         XCTAssertEqual(list(o["edits"]).last?["by"]?.string, "user")
 
         // What was true on a day, for everyone or one person (with the whole household's).
@@ -94,7 +93,7 @@ final class MemoryToolsTests: XCTestCase {
         // A new wording on the same day is one "reworded" entry with the old wording, not "ended" and "started".
         XCTAssertEqual(lines(changes), ["2026-01-01 started Riya likes her SIP on the 5th", "2026-01-01 started Arjun plans to retire at 58",
                                         "2026-02-01 reworded Riya likes her SIP on the 10th"])
-        XCTAssertEqual(changes.last?["old_wording"]?.string, "Riya likes her SIP on the 5th")
+        XCTAssertEqual(changes.last?["changed"], ["wording": ["old": "Riya likes her SIP on the 5th", "new": "Riya likes her SIP on the 10th"]])
         o = try object(await run(["what": "changes", "from": "2026-01-01", "to": "2026-02-28", "person": "Riya"]))
         XCTAssertEqual(o["for"]?.string, "Sister")
         XCTAssertEqual(lines(list(o["changes"])), ["2026-01-01 started Riya likes her SIP on the 5th", "2026-02-01 reworded Riya likes her SIP on the 10th"])
@@ -111,6 +110,27 @@ final class MemoryToolsTests: XCTestCase {
             XCTAssertTrue(r.isError, "\(input)")
             XCTAssertTrue(r.content.contains(says), "\(input): \(r.content)")
         }
+
+        // A change of the reason alone is "details changed", with the old and new reason; a change of wording and reason is
+        // "reworded", with both. The edit list says the same.
+        guard case .saved(let gold) = try await memory.remember(person: arjun, kind: .plan, body: "Arjun buys gold every Diwali",
+                                                                details: NoteDetails(why: "His father did"), source: "chat", by: .agent, on: "2026-04-01")
+        else { return XCTFail("not saved") }
+        try await memory.change(gold, to: "Arjun buys gold every Diwali", kind: .decision, details: NoteDetails(why: "It is a family custom"),
+                                source: "page", by: .you, on: "2026-05-01")
+        try await memory.change(gold, to: "Arjun buys gold on Dhanteras", details: NoteDetails(why: "The prices are lower then"),
+                                source: "page", by: .you, on: "2026-06-01")
+        o = try object(await run(["what": "changes", "from": "2026-04-01", "to": "2026-06-30", "person": "Me"]))
+        let goldChanges = list(o["changes"]).filter { $0["note_id"] == .int(gold) }
+        XCTAssertEqual(strings(goldChanges, "what"), ["started", "details changed", "reworded"])
+        XCTAssertEqual(goldChanges[1]["changed"], ["kind": ["old": "plan", "new": "decision"], "why": ["old": "His father did", "new": "It is a family custom"]])
+        XCTAssertEqual(goldChanges[2]["changed"], ["wording": ["old": "Arjun buys gold every Diwali", "new": "Arjun buys gold on Dhanteras"],
+                                                   "why": ["old": "It is a family custom", "new": "The prices are lower then"]])
+        o = try object(await run(["what": "note_history", "note_id": .int(gold)]))
+        let goldEdits = list(o["edits"])
+        XCTAssertEqual(strings(goldEdits, "action"), ["remember", "change", "change"])
+        XCTAssertEqual(goldEdits[0]["wording"]?.string, "Arjun buys gold every Diwali")
+        XCTAssertEqual(goldEdits[1]["changed"], ["kind": ["old": "plan", "new": "decision"], "why": ["old": "His father did", "new": "It is a family custom"]])
 
         // Ending a note on a day before a later version: the edit keeps every wording it ended.
         guard case .saved(let car) = try await memory.remember(person: arjun, kind: .plan, body: "Arjun wants a red car", source: "chat", by: .agent, on: "2026-01-01")
