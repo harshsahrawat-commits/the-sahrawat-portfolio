@@ -62,7 +62,8 @@ public struct AssistantReply: Sendable {
 
 /// Something that answers the assistant's requests. The real one is Claude; tests use a stand-in that never leaves the Mac.
 public protocol AssistantModel: Sendable {
-    /// Answers one request. `onText` gets the answer's words as they arrive, to show them as they are written.
+    /// Answers one request. `onText` gets the answer's words as they arrive, to show them as they are written. A failure
+    /// after tokens were spent comes as a `PaidFailure` carrying them, so the cost still counts.
     func reply(_ request: AssistantRequest, onText: @escaping @Sendable (String) -> Void) async throws -> AssistantReply
 }
 
@@ -72,38 +73,64 @@ public struct ClaudeAssistantClient: AssistantModel {
     /// Lets a request ask Claude to drop earlier reasoning it can't check, instead of refusing the request (see `body`).
     static let bindingBeta = "thinking-binding-controls-2026-08-01"
 
+    /// One session for every request, so a new client never adds a session of its own.
+    static let sharedSession = ClaudeClient.makeSession()
+
     let secrets: SecretStore
     let session: URLSession
+    /// How long to wait before trying again, from the try's number, the server's Retry-After and whether it was busy.
+    let pause: @Sendable (_ attempt: Int, _ retryAfter: Double?, _ busy: Bool) -> Double
 
     public init(secrets: SecretStore) {
+        self.init(secrets: secrets, session: Self.sharedSession)
+    }
+
+    init(secrets: SecretStore, session: URLSession, pause: @escaping @Sendable (Int, Double?, Bool) -> Double = ClaudeAssistantClient.standardPause) {
         self.secrets = secrets
-        session = ClaudeClient.makeSession()
+        self.session = session
+        self.pause = pause
+    }
+
+    /// As long as the server asked (Retry-After) or 8, 16, 32 seconds when busy; 4, 8, 16 seconds after a network hiccup.
+    static func standardPause(attempt: Int, retryAfter: Double?, busy: Bool) -> Double {
+        busy ? max(0, min(retryAfter ?? pow(2.0, Double(attempt)) * 4, 120)) : pow(2.0, Double(attempt)) * 2
     }
 
     public func reply(_ request: AssistantRequest, onText: @escaping @Sendable (String) -> Void) async throws -> AssistantReply {
         let key = try ClaudeClient.key(secrets)
         let body = Self.body(request)
         let betas = (request.model.serverFallback ? [ClaudeClient.fallbackBeta] : []) + [Self.bindingBeta]
+        // Tokens used by tries that failed part way: they are billed, so they are counted with the answer or the error.
+        var spent: [ReadResult.Attempt] = []
         var attempt = 0
         while true {
             attempt += 1
+            var collector = BlockCollector()
             var shown = false
             do {
                 let bytes = try await ClaudeClient.open(body, key: key, betas: betas, session: session)
-                var collector = BlockCollector()
                 for try await line in bytes.lines {
                     if let words = try collector.take(line) {
                         shown = true
                         onText(words)
                     }
                 }
-                return collector.reply(chosen: request.model.id)
-            } catch ClaudeError.busy(_, _, let wait) where attempt < 4 && !shown {
+                var reply = collector.reply(chosen: request.model.id)
+                reply.attempts = spent + reply.attempts
+                return reply
+            } catch {
+                spent += collector.spent(chosen: request.model.id)
                 // Tried again only before any words were shown, so an answer never appears twice.
-                let seconds = max(0, min(wait ?? pow(2.0, Double(attempt)) * 4, 120))
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            } catch let error as URLError where ClaudeClient.retryable.contains(error.code) && attempt < 4 && !shown {
-                try await Task.sleep(nanoseconds: UInt64(pow(2.0, Double(attempt)) * 2_000_000_000))
+                var wait: Double?
+                if attempt < 4, !shown {
+                    if case ClaudeError.busy(_, _, let after) = error { wait = pause(attempt, after, true) }
+                    if let e = error as? URLError, ClaudeClient.retryable.contains(e.code) { wait = pause(attempt, nil, false) }
+                }
+                guard let wait else {
+                    if let claude = error as? ClaudeError, !spent.isEmpty { throw PaidFailure(error: claude, attempts: spent) }
+                    throw error
+                }
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             }
         }
     }
@@ -169,6 +196,8 @@ struct BlockCollector {
         var signature = ""
         var json = ""
         var citations: [JSONValue] = []
+        /// The block's content_block_stop arrived, so it is whole.
+        var finished = false
     }
 
     var base = StreamCollector()
@@ -199,6 +228,8 @@ struct BlockCollector {
             }
             partials[index] = p
             return words
+        case "content_block_stop":
+            partials[index]?.finished = true
         default:
             break
         }
@@ -222,20 +253,22 @@ struct BlockCollector {
                 b["thinking"] = .string(p.thinking)
                 b["signature"] = .string(p.signature)
             case "tool_use":
-                if !p.json.isEmpty {
-                    if case .object? = JSONValue.parse(p.json) { b["input"] = JSONValue.parse(p.json) } else {
-                        b["input"] = [:]
-                        if let id = b["id"]?.string { broken.insert(id) }
-                    }
-                } else if b["input"]?.object == nil {
+                // Run only when whole: the block finished and its input is a complete JSON object (a request with no
+                // input streams none, and keeps the empty input it started with).
+                let input = p.json.isEmpty ? b["input"] : JSONValue.parse(p.json)
+                if p.finished, let input, input.object != nil { b["input"] = input } else {
                     b["input"] = [:]
+                    if let id = b["id"]?.string { broken.insert(id) }
                 }
             default:
                 break   // redacted reasoning and the fallback marker go back as they came
             }
             out.append(.object(b))
         }
-        return (Self.echoForm(out), broken)
+        // Only requests that are sent back can be answered: one left out after a fallback gets no result either.
+        let kept = Self.echoForm(out)
+        let keptIds = Set(kept.compactMap { $0["type"]?.string == "tool_use" ? $0["id"]?.string : nil })
+        return (kept, broken.intersection(keptIds))
     }
 
     /// After a fallback model takes over partway through an answer, only the text and the fallback marker are kept from
@@ -245,6 +278,11 @@ struct BlockCollector {
         guard let last = blocks.lastIndex(where: { $0["type"]?.string == "fallback" }) else { return blocks }
         let before = blocks[..<last].filter { ["text", "fallback"].contains($0["type"]?.string ?? "") }
         return Array(before) + blocks[last...]
+    }
+
+    /// What a try that failed part way had used, if it got as far as starting an answer.
+    func spent(chosen: String) -> [ReadResult.Attempt] {
+        base.model == nil ? [] : base.answer.attempts(chosen: chosen)
     }
 
     func reply(chosen: String) -> AssistantReply {

@@ -31,6 +31,10 @@ final class ClaudeAssistantClientTests: XCTestCase {
             #"data: {"type":"content_block_stop","index":2}"#,
             #"data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_b","name":"calculator","input":{}}}"#,
             #"data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"expression\": \"1 +"}}"#,
+            #"data: {"type":"content_block_stop","index":3}"#,
+            #"data: {"type":"content_block_start","index":4,"content_block":{"type":"tool_use","id":"toolu_c","name":"overview","input":{}}}"#,
+            #"data: {"type":"content_block_stop","index":4}"#,
+            #"data: {"type":"content_block_start","index":5,"content_block":{"type":"tool_use","id":"toolu_d","name":"overview","input":{}}}"#,
             #"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":321}}"#,
         ])
         XCTAssertEqual(words, ["Let me ", "check."])
@@ -40,8 +44,11 @@ final class ClaudeAssistantClientTests: XCTestCase {
             ["type": "text", "text": "Let me check."],
             ["type": "tool_use", "id": "toolu_a", "name": "find_records", "input": ["kind": "deposits", "person": "Me"]],
             ["type": "tool_use", "id": "toolu_b", "name": "calculator", "input": [:]],
+            ["type": "tool_use", "id": "toolu_c", "name": "overview", "input": [:]],
+            ["type": "tool_use", "id": "toolu_d", "name": "overview", "input": [:]],
         ])
-        XCTAssertEqual(reply.brokenInputs, ["toolu_b"], "an input cut off part way is never run")
+        XCTAssertEqual(reply.brokenInputs, ["toolu_b", "toolu_d"],
+                       "an input cut off part way, or a request that never finished, is never run; a finished one with no input is fine")
         XCTAssertEqual(reply.stopReason, "max_tokens")
         XCTAssertEqual(reply.model, "claude-opus-5-5")
         XCTAssertEqual(reply.attempts.first?.usage, TokenUsage(input: 900, output: 321, cacheRead: 4000, cacheWrite: 200))
@@ -57,6 +64,7 @@ final class ClaudeAssistantClientTests: XCTestCase {
             #"data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
             #"data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Partly "}}"#,
             #"data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_x","name":"overview","input":{}}}"#,
+            #"data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"per"}}"#,
             #"data: {"type":"content_block_start","index":3,"content_block":{"type":"text","text":""}}"#,
             #"data: {"type":"content_block_start","index":4,"content_block":{"type":"fallback","from":{"model":"claude-opus-5-5"},"to":{"model":"claude-opus-5"}}}"#,
             #"data: {"type":"content_block_start","index":5,"content_block":{"type":"text","text":""}}"#,
@@ -72,6 +80,56 @@ final class ClaudeAssistantClientTests: XCTestCase {
         XCTAssertEqual(reply.model, "claude-opus-5")
         XCTAssertEqual(reply.attempts.map(\.model), ["claude-opus-5-5", "claude-opus-5"])
         XCTAssertTrue(ChatMessage(role: "assistant", content: reply.content).toolUses.isEmpty, "the stopped model's tool request is not run")
+        XCTAssertEqual(reply.brokenInputs, [], "nor answered: a result for a request that isn't sent back would be refused")
+    }
+
+    /// A try that fails part way is tried again, and the tokens it used still count. The requests go to a stand-in
+    /// server inside the test, with a made-up key: nothing leaves the Mac.
+    func testAFailedTryIsTriedAgainAndStillCounted() async throws {
+        StubClaude.reset([
+            (200, StubClaude.events([
+                #"{"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":900,"output_tokens":1,"cache_read_input_tokens":4000}}}"#,
+                #"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#,
+                #"{"type":"error","error":{"type":"overloaded_error","message":"made up"}}"#,
+            ])),
+            (200, StubClaude.events([
+                #"{"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":950,"output_tokens":1}}}"#,
+                #"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+                #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done."}}"#,
+                #"{"type":"content_block_stop","index":0}"#,
+                #"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":40}}"#,
+            ])),
+        ])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubClaude.self]
+        let client = ClaudeAssistantClient(secrets: MemorySecretStore([SecretService.claudeKey + "\u{1F}x": "made-up-key"]),
+                                           session: URLSession(configuration: config), pause: { _, _, _ in 0 })
+        let request = AssistantRequest(model: ModelMix.assistant, system: ["Made up instructions"], tools: [], messages: [.user("Made up question")],
+                                       maxTokens: 16_000)
+        let reply = try await client.reply(request, onText: { _ in })
+        XCTAssertEqual(reply.content, [["type": "text", "text": "Done."]])
+        XCTAssertEqual(reply.attempts.map(\.usage), [TokenUsage(input: 900, output: 1, cacheRead: 4000), TokenUsage(input: 950, output: 40)],
+                       "the failed try's tokens are counted too")
+        let seen = StubClaude.seen
+        XCTAssertEqual(seen.count, 2)
+        XCTAssertEqual(seen.first?.value(forHTTPHeaderField: "anthropic-beta"), "server-side-fallback-2026-07-01,thinking-binding-controls-2026-08-01")
+        XCTAssertEqual(seen.first?.value(forHTTPHeaderField: "anthropic-version"), "2026-10-21")
+        XCTAssertEqual(seen.first?.url?.host, "api.anthropic.com")
+
+        // A failure after words were shown isn't tried again, and its tokens come with the error.
+        StubClaude.reset([(200, StubClaude.events([
+            #"{"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":900,"output_tokens":1}}}"#,
+            #"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Half"}}"#,
+            #"{"type":"error","error":{"type":"overloaded_error","message":"made up"}}"#,
+        ]))])
+        do {
+            _ = try await client.reply(request, onText: { _ in })
+            XCTFail("the failure is reported")
+        } catch let failure as PaidFailure {
+            XCTAssertEqual(failure.attempts.map(\.usage), [TokenUsage(input: 900, output: 1)])
+        }
+        XCTAssertEqual(StubClaude.seen.count, 1, "not tried again once words were shown")
     }
 
     func testAStreamErrorIsReported() {
@@ -123,4 +181,29 @@ final class ClaudeAssistantClientTests: XCTestCase {
         XCTAssertNil(b["tools"])
         XCTAssertEqual(b["output_config"], ["effort": "high"])
     }
+}
+
+/// A stand-in for Claude's server inside the tests: it answers from a list and keeps the requests it was sent.
+final class StubClaude: URLProtocol {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var answers: [(Int, String)] = []
+    nonisolated(unsafe) private static var requests: [URLRequest] = []
+
+    static func reset(_ list: [(Int, String)]) { lock.withLock { answers = list; requests = [] } }
+    static var seen: [URLRequest] { lock.withLock { requests } }
+    static func events(_ list: [String]) -> String { list.map { "data: \($0)\n\n" }.joined() }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let (status, body) = Self.lock.withLock {
+            Self.requests.append(request)
+            return Self.answers.isEmpty ? (500, "{}") : Self.answers.removeFirst()
+        }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["content-type": "text/event-stream"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
