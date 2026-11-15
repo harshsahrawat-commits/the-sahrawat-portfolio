@@ -244,7 +244,8 @@ final class AppState: ObservableObject {
 
     /// Locking closes any open window first (Settings, History, People, a password box), so nothing stays on top of
     /// the lock screen, and none can be opened until it is unlocked.
-    /// A question being answered is stopped too, so the assistant changes nothing while the app is locked.
+    /// A question being answered is stopped too, so nothing more is asked or changed while the app is locked. A change
+    /// already under way finishes and is saved with its chat, so its card and Undo are there after unlocking.
     func lock() { sheet = nil; Self.askModel.stop(); locked = true }
 
     private func observeLocking() {

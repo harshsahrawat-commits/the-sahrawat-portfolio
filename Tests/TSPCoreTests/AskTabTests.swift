@@ -30,6 +30,9 @@ final class AskTabTests: XCTestCase {
         let newest = try await assistant.newestChat(since: started)
         XCTAssertEqual(newest, chat)
 
+        let deposits = try await assistant.ask(.init("Which deposits mature in the next 90 days?"), in: chat)
+        XCTAssertTrue(deposits.answer.contains("fixed deposit"), deposits.answer)
+
         let second = try await assistant.ask(.init("Watch Example Share for me"), in: chat)
         XCTAssertTrue(second.answer.hasPrefix("Done."), second.answer)
         let saved = try await assistant.savedMessages(in: chat)

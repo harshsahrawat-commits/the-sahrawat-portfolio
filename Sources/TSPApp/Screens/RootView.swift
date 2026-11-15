@@ -288,6 +288,8 @@ struct TopBar: View {
             // Kept out of the layouts above so there is only ever one popover.
             IconButton(icon: "bell", label: panelOpen || showPanel ? "Hide Needs you" : "Show Needs you", badge: app.needs.count,
                        active: panelOpen || showPanel) {
+                // The bell always opens on "Needs you", whichever tab was used last.
+                if !(panelOpen || showPanel) { UserDefaults.standard.set("needs", forKey: "tsp.sideTab") }
                 if wide { openPanel() } else { showPanel.toggle() }
             }
             .popover(isPresented: $showPanel, arrowEdge: .bottom) {

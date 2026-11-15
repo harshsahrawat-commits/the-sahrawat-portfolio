@@ -53,6 +53,9 @@ final class AskModel: ObservableObject {
     @Published var streamed = ""
     @Published var problem: String?
     private var task: Task<Void, Never>?
+    /// Bumped by New chat and by a move between the real data and the sample family, so a question that ends after it
+    /// writes nothing into the new state.
+    private var generation = 0
 
     var busy: Bool { asking != nil }
 
@@ -66,34 +69,44 @@ final class AskModel: ObservableObject {
         let question = Assistant.Question(text, pageNote: pageNote, thinkHarder: thinkHarder, page: page, person: person)
         let started = Date()
         let chatBefore = chat
+        let changesBefore = changes.count
         thinkHarder = false
+        generation += 1
+        let mine = generation
         task = Task { [weak self] in
+            var chatAfter = chatBefore
+            var problem: String?
             do {
                 let outcome = try await assistant.ask(question, in: chatBefore) { words in
-                    Task { @MainActor in self?.streamed += words }
+                    Task { @MainActor in if self?.generation == mine { self?.streamed += words } }
                 }
-                self?.chat = outcome.chat ?? chatBefore
+                chatAfter = outcome.chat ?? chatBefore
                 switch outcome.ending {
-                case .declined: self?.problem = "Claude declined to answer that. Try asking it another way."
-                case .noAnswer: self?.problem = "No answer came back. Try again."
-                case .cutShort: self?.problem = "The answer was cut short. Ask for the rest, or a shorter answer."
-                case .roundLimit: self?.problem = "That needed more looking up than one question allows. Try a narrower question."
+                case .declined: problem = "Claude declined to answer that. Try asking it another way."
+                case .noAnswer: problem = "No answer came back. Try again."
+                case .cutShort: problem = "The answer was cut short. Ask for the rest, or a shorter answer."
+                case .roundLimit: problem = "That needed more looking up than one question allows. Try a narrower question."
                 case .answered: break
                 }
             } catch is CancellationError {
-                // Stopped: a new chat may have been saved before the stop, so it is picked up from the saved chats.
-                if chatBefore == nil { self?.chat = try? await assistant.newestChat(since: started) }
+                // Stopped: a new chat may have been saved before the stop, so it is picked up from the saved chats. The
+                // look-up runs apart from the stopped task, which can no longer reach the database.
+                if chatBefore == nil { chatAfter = await Task.detached { try? await assistant.newestChat(since: started) }.value }
             } catch let failure as AskFailure {
-                self?.chat = failure.chat
-                self?.problem = failure.localizedDescription
+                chatAfter = failure.chat
+                problem = failure.localizedDescription
             } catch {
-                self?.problem = error.localizedDescription
+                problem = error.localizedDescription
             }
-            if self?.problem != nil && self?.draft.isEmpty == true { self?.draft = text }
-            await self?.reload(with: assistant)
-            self?.asking = nil
-            self?.streamed = ""
-            await after()
+            let loaded = await Task.detached { await AskModel.load(chatAfter, with: assistant) }.value
+            guard let self, self.generation == mine else { return }
+            self.chat = chatAfter
+            self.problem = problem
+            if problem != nil && self.draft.isEmpty { self.draft = text }
+            (self.messages, self.changes) = loaded
+            self.asking = nil
+            self.streamed = ""
+            if self.changes.count != changesBefore { await after() }
         }
     }
 
@@ -104,6 +117,7 @@ final class AskModel: ObservableObject {
 
     func newChat() {
         guard !busy else { return }
+        generation += 1
         chat = nil
         messages = []
         changes = []
@@ -115,6 +129,7 @@ final class AskModel: ObservableObject {
     func reset() {
         stop()
         task = nil
+        generation += 1
         chat = nil
         messages = []
         changes = []
@@ -125,9 +140,15 @@ final class AskModel: ObservableObject {
     }
 
     func reload(with assistant: Assistant) async {
-        guard let chat else { messages = []; changes = []; return }
-        messages = (try? await assistant.savedMessages(in: chat)) ?? []
-        changes = (try? await assistant.changes(in: chat)) ?? []
+        let mine = generation
+        let loaded = await AskModel.load(chat, with: assistant)
+        guard generation == mine else { return }
+        (messages, changes) = loaded
+    }
+
+    nonisolated static func load(_ chat: Int?, with assistant: Assistant) async -> ([Assistant.SavedMessage], [Assistant.ChatChange]) {
+        guard let chat else { return ([], []) }
+        return ((try? await assistant.savedMessages(in: chat)) ?? [], (try? await assistant.changes(in: chat)) ?? [])
     }
 }
 
@@ -146,7 +167,8 @@ struct AskPanel: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             if ask.messages.isEmpty && !ask.busy { starters }
-                            ForEach(shown) { m in turn(m) }
+                            let cards = cardsAfter
+                            ForEach(shown(cards)) { m in turn(m, cards: cards) }
                             if let q = ask.asking { asking(q) }
                             if let p = ask.problem {
                                 Text(p).font(.small).foregroundStyle(Color.ink)
@@ -165,12 +187,12 @@ struct AskPanel: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .task(id: "\(app.refresh)") { await ask.reload(with: app.assistant) }
+        .task(id: "\(app.refresh)") { if app.assistantOn { await ask.reload(with: app.assistant) } }
     }
 
     /// What Harsh sees: his questions and the assistant's words. Notes from the app and tool results stay out of view.
-    var shown: [Assistant.SavedMessage] {
-        let anchors = Set(cardsAfter.keys)
+    func shown(_ cards: [Int: [Assistant.ChatChange]]) -> [Assistant.SavedMessage] {
+        let anchors = Set(cards.keys)
         return ask.messages.filter { m in
             (m.role == "user" && !m.message.text.isEmpty) || (m.role == "assistant" && !m.message.text.isEmpty) || anchors.contains(m.id)
         }
@@ -219,7 +241,7 @@ struct AskPanel: View {
         }
     }
 
-    @ViewBuilder func turn(_ m: Assistant.SavedMessage) -> some View {
+    @ViewBuilder func turn(_ m: Assistant.SavedMessage, cards: [Int: [Assistant.ChatChange]]) -> some View {
         let text = m.message.text
         if m.role == "user" {
             Text(text).font(.tsp(14, 650)).textSelection(.enabled)
@@ -232,7 +254,7 @@ struct AskPanel: View {
                 Text(text).font(.tsp(14, 550)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(cardsAfter[m.id] ?? []) { c in ChangeCard(change: c) }
+            ForEach(cards[m.id] ?? []) { c in ChangeCard(change: c) }
         }
     }
 
@@ -302,12 +324,13 @@ struct ChangeCard: View {
             Icon(name: change.isUndo ? "undo" : "check", size: 16, weight: 2.6)
                 .frame(width: 30, height: 30).background(RoundedRectangle(cornerRadius: 8).fill(change.undone || change.isUndo ? Color.track : Color.lime))
             VStack(alignment: .leading, spacing: 3) {
-                Text(change.isUndo ? "Undone" : "Changed").font(.tsp(11.5, 800)).foregroundStyle(Color.muted)
+                Text(change.isUndo ? "Undid" : "Changed").font(.tsp(11.5, 800)).foregroundStyle(Color.muted)
                 Text(change.label).font(.tsp(13.5, 750)).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if change.undone {
-                Chip(text: "Undone", size: 11)
+                // An undo that was itself undone (from History) means the change is back.
+                Chip(text: change.isUndo ? "Put back" : "Undone", size: 11)
             } else if !change.isUndo {
                 Button("Undo") {
                     app.perform("Undone") { _ = try await app.store.undo(batch: change.id) }

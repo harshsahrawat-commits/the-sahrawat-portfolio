@@ -13,6 +13,9 @@ public struct DemoAssistant: AssistantModel {
         }
         let question = (request.messages.last { $0.role == "user" && !$0.text.isEmpty }?.text ?? "").lowercased()
         let round = request.messages.count
+        if question.contains("deposit") || question.contains("fd") {
+            return Self.use("find_records", ["kind": "deposits"], round: round)
+        }
         if question.contains("watch") {
             return Self.use("change_watchlist", ["action": "add", "kind": "share", "name": "Example Share", "code": "EXMPL.NS",
                                                  "reason": "You asked me to watch it"], round: round)
@@ -40,6 +43,11 @@ public struct DemoAssistant: AssistantModel {
         let value = JSONValue.parse(result)
         if value?["changed"] == true, let what = value?["what"]?.string {
             return "Done. \(what) You can undo it with the button below. (This is the sample family's stand-in assistant, not Claude.)"
+        }
+        if value?["kind"] == "deposits", let items = value?["items"]?.array {
+            let next = items.filter { $0["matured"] != true }.min { ($0["maturity"]?.string ?? "9") < ($1["maturity"]?.string ?? "9") }
+            let when = next.flatMap { n in n["maturity"]?.string.map { "\(n["bank"]?.string ?? "A deposit") matures next, on \(Dates.long($0))." } }
+            return "The sample family has \(items.count) fixed deposit\(items.count == 1 ? "" : "s"). \(when ?? "") (This is the sample family's stand-in assistant, not Claude.)"
         }
         if let net = value?["net_worth"]?.double {
             return "The sample family is worth \(Money.full(net)) today, after what it owes. (This is the sample family's stand-in assistant, not Claude.)"

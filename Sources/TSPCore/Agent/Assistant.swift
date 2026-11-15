@@ -157,6 +157,8 @@ public struct Assistant: Sendable {
         }
 
         while true {
+            // Stopped between rounds (the last round was saved): nothing more is asked.
+            if Task.isCancelled { throw CancellationError() }
             let reply: AssistantReply
             do {
                 try await beforeEachRequest()
@@ -193,6 +195,11 @@ public struct Assistant: Sendable {
                 keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs))
                 return Outcome(chat: chatId, answer: message.text, ending: Self.cutShort.contains(stop) ? .cutShort : .answered,
                                rounds: rounds, dollars: dollars)
+            }
+            // A question stopped before its tools run changes nothing: this round isn't saved, and its cost still counts.
+            if Task.isCancelled {
+                await recordAnyway(costs, chat: chatId)
+                throw CancellationError()
             }
             rounds += 1
             let over = rounds > limits.rounds
@@ -250,8 +257,9 @@ public struct Assistant: Sendable {
 
     /// The newest chat made since a moment, to pick up a new chat whose question was stopped after it was saved.
     public func newestChat(since: Date) async throws -> Int? {
-        try await db.scalarInt("select max(id)::int from chats where created_at >= $1::timestamptz",
-                               [.text(ISO8601DateFormatter().string(from: since))])
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return try await db.scalarInt("select max(id)::int from chats where created_at >= $1::timestamptz", [.text(stamp.string(from: since))])
     }
 
     /// Runs the tools Claude asked for, all at once, and returns their results in the order they were asked for, for one
@@ -297,8 +305,12 @@ public struct Assistant: Sendable {
         let toRecord = costs
         costs.removeAll()
         let id: Int
+        let db = self.db
+        let assistant = self
         do {
-            id = try await db.transaction { tx -> Int in
+            // Saved apart from the question's task: if the question is stopped while its tools run, a change they made
+            // is still saved with its chat and message, so its card and Undo are there.
+            id = try await Task.detached { try await db.transaction { tx -> Int in
                 let id: Int
                 if let chat {
                     // Held until the transaction ends, so nothing else writes to the chat meanwhile; gone if deleted.
@@ -323,10 +335,10 @@ public struct Assistant: Sendable {
                     try await tx.execute("update assistant_changes set chat_id = $1, message_id = $2 where batch_id = $3",
                                          [.int(id), .opt(asked), .int(batch)])
                 }
-                for cost in toRecord { try await insert(cost, chat: id, into: tx) }
+                for cost in toRecord { try await assistant.insert(cost, chat: id, into: tx) }
                 try await tx.execute("update chats set updated_at = now(), data_version = $2 where id = $1", [.int(id), .int(version)])
                 return id
-            }
+            } }.value
         } catch {
             // Nothing was saved, but the tokens were spent: they still count (with no chat link if the chat is gone).
             await recordAnyway(toRecord, chat: chat)
