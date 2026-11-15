@@ -36,6 +36,16 @@ enum Snapshots {
                 try? await Task.sleep(nanoseconds: 1_600_000_000)
                 capture(to: out.appendingPathComponent("ask-noted-person.png"))
                 app.person = nil
+                // Deleting the note: the app's Yes or No card, then Yes, as its button does.
+                AppState.askModel.draft = "Forget that Riya prefers paper statements"
+                AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {}
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                capture(to: out.appendingPathComponent("ask-delete-held.png"))
+                if let held = AppState.askModel.held.first(where: { $0.status == "waiting" }) {
+                    AppState.askModel.answer(held, yes: true, with: app.assistant) {}
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                capture(to: out.appendingPathComponent("ask-delete-done.png"))
                 guard let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) else { NSApp.terminate(nil); return }
                 // The narrowest width where the panel stays beside the page.
                 w.setContentSize(NSSize(width: 1260, height: 820))

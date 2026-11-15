@@ -38,6 +38,16 @@ public struct DemoAssistant: AssistantModel {
                 return Self.use("save_note", ["wording": .string(rest.prefix(1).uppercased() + rest.dropFirst()), "kind": "fact"], round: round)
             }
         }
+        // A question that starts "Forget (that) ..." asks to delete the note it names, found among the notes in view (the
+        // memory slot at the fixed start). The app then holds it for a Yes or No, as with Claude.
+        if let range = typed.range(of: #"^forget( that)?\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            let named = typed[range.upperBound...].lowercased()
+            for line in (request.system.last ?? "").split(separator: "\n") where line.hasPrefix("- Note ") && line.lowercased().contains(named) {
+                if let id = Int(line.dropFirst("- Note ".count).prefix(while: \.isNumber)) {
+                    return Self.use("delete_note", ["note_id": .number(Double(id))], round: round)
+                }
+            }
+        }
         if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
         }

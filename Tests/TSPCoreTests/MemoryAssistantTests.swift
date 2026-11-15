@@ -217,6 +217,24 @@ extension MemoryWriteToolsTests {
         XCTAssertEqual(notes.map(\.body), ["Riya prefers paper statements"])
     }
 
+    /// The sample family's stand-in asks to delete the note a "Forget that ..." names; only Yes deletes it.
+    func testTheSampleFamilysAssistantAsksBeforeForgetting() async throws {
+        let s = try await make()
+        let assistant = Assistant(engine: s.engine, model: DemoAssistant(), tools: DemoAssistant.tools, today: { "2026-11-15" })
+        let saved = try await assistant.ask(Assistant.Question("Remember that Riya prefers paper statements"))
+        let chat = try XCTUnwrap(saved.chat)
+        let asked = try await assistant.ask(Assistant.Question("Forget that Riya prefers paper statements"), in: chat)
+        XCTAssertTrue(asked.answer.hasPrefix("The app is asking you below: Delete note"), asked.answer)
+        let waiting = try await assistant.heldChanges(in: chat)
+        let held = try XCTUnwrap(waiting.first { $0.status == "waiting" })
+        var notes = try await s.memory.current(on: "2026-11-15")
+        XCTAssertEqual(notes.count, 1, "nothing is deleted before Yes")
+        let done = try await assistant.release(held.id)
+        XCTAssertEqual(done.status, "done")
+        notes = try await s.memory.current(on: "2026-11-15")
+        XCTAssertTrue(notes.isEmpty)
+    }
+
     /// The store itself won't let the agent remove, by ending a note, a wording Harsh wrote or corrected.
     func testTheStoreKeepsHarshsWordingFromTheAgentsEnd() async throws {
         let s = try await make()
