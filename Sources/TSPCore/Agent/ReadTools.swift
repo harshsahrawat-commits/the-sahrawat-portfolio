@@ -49,7 +49,7 @@ public enum ReadTools {
             }),
             "currency": "INR",
         ]
-        if let fx = snap.fx { out["us_dollar_rate"] = ["rupees": .money(fx), "date": .text(snap.fxDate)] }
+        if let fx = snap.fx { out["us_dollar_rate"] = ["rupees": .figure(fx), "date": .text(snap.fxDate)] }
         if who == nil {
             var each: [JSONValue] = []
             for p in try await ctx.store.people() {
@@ -99,12 +99,12 @@ public enum ReadTools {
             "paid_in_rupees": .money(sums.counted > 0 ? sums.paid : nil),
             "gain_in_rupees": .money(sums.gain),
             "gain_counts": .string("\(sums.counted) of \(sums.total) holdings have both a buying price and a price"),
-            "us_dollar_rate": fx.map { ["rupees": .money($0.rate), "date": .string($0.date)] } ?? .null,
+            "us_dollar_rate": fx.map { ["rupees": .figure($0.rate), "date": .string($0.date)] } ?? .null,
             "holdings": .array(list.prefix(limit).map { h in
                 let gain: Double? = { if let v = h.value, let c = h.cost, c > 0 { return v - c }; return nil }()
                 return [
                     "name": .string(h.name), "symbol": .text(h.symbol), "kind": .string(h.kind), "owner": owner(h.personId, names),
-                    "units": .number(h.units), "currency": .string(h.currency), "price": .money(h.lastPrice),
+                    "units": .figure(h.units), "currency": .string(h.currency), "price": .figure(h.lastPrice),
                     "price_date": .text(h.valueDate), "worth": .money(h.value), "worth_in_rupees": .money(Portfolio.rupees(h, fx: fx?.rate)),
                     "paid": .money(h.cost), "gain": .money(gain), "not_sure": .bool(h.notSure),
                 ]
@@ -139,7 +139,7 @@ public enum ReadTools {
           and ($2::date is null or t.date >= $2::date) and ($3::date is null or t.date <= $3::date)
           and ($4::text is null or t.direction = $4)
           and ($5::text is null or lower(coalesce(t.category, 'Other')) = lower($5))
-          and ($6::text is null or t.description ilike '%' || $6 || '%')
+          and ($6::text is null or strpos(lower(t.description), lower($6)) > 0)
         """
         let args: [SQLValue] = [.opt(who?.id), .opt(from), .opt(to), .opt(direction), .opt(category), .opt(words)]
         let rows = try await ctx.store.db.rows(BankTransaction.self, """
@@ -227,7 +227,7 @@ public enum ReadTools {
         case "deposits":
             for f in try await ctx.store.fixedDeposits(person: pid) {
                 items.append([
-                    "bank": .string(f.bank), "owner": owner(f.personId, names), "put_in": .money(f.principal), "rate": .money(f.rate),
+                    "bank": .string(f.bank), "owner": owner(f.personId, names), "put_in": .money(f.principal), "rate": .figure(f.rate),
                     "start": .text(f.startDate), "maturity": .text(f.maturityDate), "at_maturity": .money(f.maturityAmount),
                     "worth_today": .money(f.valueToday(ctx.today)), "interest_paid": .text(f.payout),
                     "matured": .bool(f.hasMatured(ctx.today)),
@@ -249,7 +249,7 @@ public enum ReadTools {
                 items.append([
                     "lender": .string(l.lender), "kind": .string(l.kind), "owner": owner(l.personId, names),
                     "still_owed": notRead ? .null : .money(l.outstanding), "amount_owed_not_read_yet": .bool(notRead),
-                    "as_of": .text(l.asOf), "first_borrowed": .money(l.principal), "rate": .money(l.rate),
+                    "as_of": .text(l.asOf), "first_borrowed": .money(l.principal), "rate": .figure(l.rate),
                     "emi": .money(l.emi), "emi_day": .int(l.emiDay), "ends": .text(l.endDate),
                 ])
             }
@@ -270,8 +270,8 @@ public enum ReadTools {
                     "worth": .money(pr.value.map { $0 * share }), "worth_known": .bool(pr.value != nil),
                     "paid": .money(pr.cost.map { $0 * share }), "worth_date": .text(pr.valueDate),
                     "rent_a_month": .money(pr.rentMonthly.map { $0 * share }), "property_tax_a_year": .money(pr.propertyTaxYearly.map { $0 * share }),
-                    "tax_due": .text(pr.taxDue), "share_shown": .money(share),
-                    "owners": .array((pr.owners ?? []).map { ["person": owner($0.personId, names), "share": .money($0.share)] }),
+                    "tax_due": .text(pr.taxDue), "share_shown": .figure(share),
+                    "owners": .array((pr.owners ?? []).map { ["person": owner($0.personId, names), "share": .figure($0.share)] }),
                 ])
             }
             note = pid == nil ? nil : "Worth, paid, rent and tax are this person's share."
@@ -279,7 +279,8 @@ public enum ReadTools {
             for m in try await ctx.store.metals(person: pid) {
                 items.append([
                     "metal": .string(m.metal), "form": .string(m.form), "what": .text(m.description), "owner": owner(m.personId, names),
-                    "grams": .money(m.grams), "purity": .text(m.purity), "worth": .money(m.value ?? m.cost), "worth_date": .text(m.valueDate),
+                    "grams": .figure(m.grams), "purity": .text(m.purity), "worth": .money(m.value), "paid": .money(m.cost),
+                    "worth_known": .bool(m.value != nil), "worth_date": .text(m.valueDate),
                 ])
             }
             let funds = try await ctx.store.metalFunds(person: pid)
@@ -290,7 +291,7 @@ public enum ReadTools {
                     "worth_in_rupees": .money(Portfolio.rupees(h, fx: fx)), "worth_date": .text(h.valueDate),
                 ])
             }
-            note = "Funds and bonds also appear among holdings; they are counted once in every total."
+            note = "Funds and bonds also appear among holdings; they are counted once in every total. A piece with no worth known counts at what was paid, as on the Gold and silver page."
         case "accounts":
             for a in try await ctx.store.bankAccounts(person: pid) {
                 items.append([
@@ -302,7 +303,9 @@ public enum ReadTools {
             note = "The watchlist isn't built yet."
         case "needs_you":
             for n in await ctx.engine.needsYou() {
-                items.append(["kind": .string(n.kind.rawValue), "title": .string(n.title), "detail": .text(n.detail)])
+                // A mailbox or sender card names an email address: it stays on the Mac.
+                let mail = n.kind == .mailbox || n.kind == .sender
+                items.append(["kind": .string(n.kind.rawValue), "title": .string(n.title), "detail": mail ? .null : .text(n.detail)])
             }
         default:   // coming_up
             let unread = Set(try await ctx.store.openReviews().filter { $0.entityTable == "loans" }.compactMap(\.entityId))
@@ -345,7 +348,8 @@ public enum ReadTools {
         let all = try await ctx.store.holdings(person: nil)
         let matches = all.filter { $0.name.lowercased().contains(asked) || $0.symbol?.lowercased() == asked }
         guard let h = matches.first else { throw ToolError.badInput("No holding matches \(asked).") }
-        guard let key = h.currency == "USD" ? h.symbol : (h.isin ?? h.symbol) else { throw ToolError.badInput("\(h.name) has no code to look its prices up by.") }
+        // The key the price updater saves prices under (Prices.swift): the ISIN, or the symbol when there is none.
+        guard let key = h.isin ?? h.symbol else { throw ToolError.badInput("\(h.name) has no code to look its prices up by.") }
         struct Point: Decodable { let date: String; let price: Double; let currency: String }
         let points = try await ctx.store.db.rows(Point.self, """
         select date::text as date, price::float8 as price, currency from prices where key = $1 and date >= $2::date order by date
@@ -353,7 +357,7 @@ public enum ReadTools {
         return [
             "what": "price", "holding": .string(h.name), "symbol": .text(h.symbol),
             "also_matched": .array(matches.dropFirst().prefix(5).map { .string($0.name) }),
-            "points": .array(points.map { ["date": .string($0.date), "price": .money($0.price), "currency": .string($0.currency)] }),
+            "points": .array(points.map { ["date": .string($0.date), "price": .figure($0.price), "currency": .string($0.currency)] }),
         ]
     }
 
@@ -412,6 +416,7 @@ public enum ReadTools {
 /// read, so nothing in an expression can do anything but sums.
 public enum Calculator {
     public static func evaluate(_ text: String) throws -> Double {
+        guard text.count <= 500 else { throw ToolError.badInput("That sum is too long for the calculator.") }
         var p = Parser(Array(text.replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "₹", with: "")))
         let v = try p.expression()
         p.skipSpaces()
@@ -443,22 +448,27 @@ public enum Calculator {
             }
         }
 
+        /// Every nested step (a bracket, a power, a sign) counts, so no sum can nest deep enough to crash.
+        mutating func deeper() throws {
+            depth += 1
+            guard depth < 60 else { throw ToolError.badInput("That sum nests too deeply for the calculator.") }
+        }
+
         mutating func power() throws -> Double {
             let base = try unary()
-            if eat("^") { return Foundation.pow(base, try power()) }   // right to left: 2^3^2 = 2^9
+            if eat("^") { try deeper(); defer { depth -= 1 }; return Foundation.pow(base, try power()) }   // right to left: 2^3^2 = 2^9
             return base
         }
 
         mutating func unary() throws -> Double {
-            if eat("-") { return -(try unary()) }
-            if eat("+") { return try unary() }
+            if eat("-") { try deeper(); defer { depth -= 1 }; return -(try unary()) }
+            if eat("+") { try deeper(); defer { depth -= 1 }; return try unary() }
             return try atom()
         }
 
         mutating func atom() throws -> Double {
             if eat("(") {
-                depth += 1
-                guard depth < 50 else { throw ToolError.badInput("Too many brackets.") }
+                try deeper()
                 let v = try expression()
                 guard eat(")") else { throw ToolError.badInput("A bracket isn't closed.") }
                 depth -= 1

@@ -107,6 +107,11 @@ final class AgentReadToolsTests: XCTestCase {
         XCTAssertThrowsError(try Calculator.evaluate("2 + "))
         XCTAssertThrowsError(try Calculator.evaluate("(2 + 3"))
         XCTAssertThrowsError(try Calculator.evaluate("system(\"rm\")"))
+        // A long chain of signs or powers once recursed deep enough to crash: now it's refused.
+        XCTAssertThrowsError(try Calculator.evaluate(String(repeating: "-", count: 400) + "1"))
+        XCTAssertThrowsError(try Calculator.evaluate(Array(repeating: "2", count: 200).joined(separator: "^")))
+        XCTAssertThrowsError(try Calculator.evaluate(String(repeating: "1+", count: 300) + "1"))
+        XCTAssertEqual(try Calculator.evaluate("--5"), 5)
     }
 
     /// A wrong request becomes a plain error Claude can correct: an unknown tool, a person who isn't in the family,
@@ -133,6 +138,10 @@ final class AgentReadToolsTests: XCTestCase {
         r = await runner.run("find_transactions", input: ["from": "2026-11-10", "to": "2026-11-01"], context: ctx)
         XCTAssertTrue(r.isError)
         r = await runner.run("find_holdings", input: ["limit": 5000], context: ctx)
+        XCTAssertTrue(r.isError)
+        r = await runner.run("find_holdings", input: ["limit": .number(1e19)], context: ctx)   // once crashed the conversion
+        XCTAssertTrue(r.isError)
+        r = await runner.run("recent_changes", input: ["limit": .number(-1e300)], context: ctx)
         XCTAssertTrue(r.isError)
         r = await runner.run("spending_by_category", input: ["month": "October"], context: ctx)
         XCTAssertTrue(r.isError)
@@ -173,6 +182,57 @@ final class AgentReadToolsTests: XCTestCase {
         XCTAssertEqual(num(o["count"]), 1)
         o = try decode(await runner.run("find_transactions", input: ["person": "Mother"], context: ctx))
         XCTAssertEqual(num(o["count"]), 0)
+        await engine.stop()
+    }
+
+    /// Fixes from the self-check, each on made-up records: a US holding's price history by the key prices are saved
+    /// under; rates kept exact; a gold piece with no worth says so; words matched as plain text; no email address in
+    /// Needs you; an answer that can't be written is an error, not an empty answer.
+    func testDetailsFromTheSelfCheck() async throws {
+        let root = URL(fileURLWithPath: "/tmp/tspr-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let ctx = AgentContext(engine: engine, today: "2026-11-15")
+        let runner = ToolRunner(tools: ReadTools.all)
+
+        _ = try await store.add("holdings", ["kind": "stock_us", "name": "Example US Corp", "symbol": "EXUS", "isin": "US0000000001",
+                                             "units": 2, "currency": "USD"], label: "made up")
+        try await store.db.execute("insert into prices(key, date, price, currency, source) values ('US0000000001', '2026-11-10', 123.4567, 'USD', 'test')")
+        var o = try decode(await runner.run("history", input: ["what": "price", "holding": "EXUS"], context: ctx))
+        XCTAssertEqual(arr(o["points"]).count, 1, "prices are saved under the ISIN when there is one")
+
+        _ = try await store.add("fixed_deposits", ["bank": "Test Bank", "principal": 1000, "rate": 7.125, "maturity_date": "2027-01-01"], label: "made up")
+        o = try decode(await runner.run("find_records", input: ["kind": "deposits"], context: ctx))
+        guard case .object(let fd) = arr(o["items"]).first else { return XCTFail("no deposit") }
+        XCTAssertEqual(num(fd["rate"]), 7.125)
+
+        _ = try await store.add("metals", ["metal": "gold", "form": "coin", "description": "Made up coin", "cost": 60000], label: "made up")
+        o = try decode(await runner.run("find_records", input: ["kind": "gold"], context: ctx))
+        guard case .object(let coin) = arr(o["items"]).first else { return XCTFail("no coin") }
+        XCTAssertEqual(coin["worth"], .null)
+        XCTAssertEqual(num(coin["paid"]), 60000)
+        XCTAssertEqual(coin["worth_known"], .bool(false))
+
+        let acct = try await store.add("accounts", ["kind": "bank", "institution": "Test Bank", "currency": "INR"], label: "made up")
+        for (i, text) in ["Paid 50% advance", "Paid 500 to shop", "AXB charge"].enumerated() {
+            _ = try await store.add("transactions", ["account_id": .number(Double(acct)), "date": "2026-11-05", "description": .string(text),
+                                                     "amount": 10, "direction": "out", "dedup_key": .string("made-up-\(i)")], label: "made up")
+        }
+        o = try decode(await runner.run("find_transactions", input: ["words": "50%"], context: ctx))
+        XCTAssertEqual(num(o["count"]), 1, "% is a character, not a wildcard")
+        o = try decode(await runner.run("find_transactions", input: ["words": "A_B"], context: ctx))
+        XCTAssertEqual(num(o["count"]), 0)
+
+        _ = try await store.add("mailboxes", ["provider": "gmail", "address": "made.up@example.com", "secret_account": "made-up", "status": "choose"], label: "made up")
+        let needs = await runner.run("find_records", input: ["kind": "needs_you"], context: ctx)
+        XCTAssertFalse(needs.content.contains("made.up@example.com"), "an email address stays on the Mac")
+        XCTAssertTrue(needs.content.contains("Pick money senders"))
+
+        let broken = AgentTool(name: "broken", description: "x", inputSchema: ToolSchema.object([:])) { _, _ in ["value": .number(.nan)] }
+        let r = await ToolRunner(tools: [broken]).run("broken", input: [:], context: ctx)
+        XCTAssertTrue(r.isError, "an answer that can't be written is an error, never an empty answer")
         await engine.stop()
     }
 

@@ -67,7 +67,8 @@ public struct ToolInput: Sendable {
 
     public func int(_ key: String, default value: Int, range: ClosedRange<Int>) throws -> Int {
         guard let n = try number(key) else { return value }
-        guard n == n.rounded(), range.contains(Int(n)) else {
+        // The range is checked on the number itself: a huge one would crash the conversion.
+        guard n == n.rounded(), n >= Double(range.lowerBound), n <= Double(range.upperBound) else {
             throw ToolError.badInput("\(key) must be a whole number from \(range.lowerBound) to \(range.upperBound)")
         }
         return Int(n)
@@ -128,7 +129,10 @@ public struct ToolRunner: Sendable {
         guard let tool = tool(name) else { return ToolResult(content: ToolError.unknownTool(name).localizedDescription, isError: true) }
         do {
             let answer = try await tool.run(ToolInput(input), context)
-            return ToolResult(content: Self.encode(answer), isError: false)
+            guard let text = Self.encode(answer) else {
+                return ToolResult(content: "The app couldn't write that answer down (a figure it holds isn't a number).", isError: true)
+            }
+            return ToolResult(content: text, isError: false)
         } catch let e as ToolError {
             return ToolResult(content: e.localizedDescription, isError: true)
         } catch {
@@ -136,10 +140,11 @@ public struct ToolRunner: Sendable {
         }
     }
 
-    static func encode(_ value: JSONValue) -> String {
+    /// Compact JSON, or nil when the answer can't be written (a figure that isn't a finite number).
+    static func encode(_ value: JSONValue) -> String? {
         let e = JSONEncoder()
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? e.encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        return (try? e.encode(value)).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 
@@ -147,7 +152,9 @@ public struct ToolRunner: Sendable {
 
 extension JSONValue {
     /// A number for an answer, rounded to paise (or 2 places), or null when it isn't known.
-    static func money(_ v: Double?) -> JSONValue { v.map { .number(($0 * 100).rounded() / 100) } ?? .null }
+    static func money(_ v: Double?) -> JSONValue { v.flatMap { $0.isFinite ? .number(($0 * 100).rounded() / 100) : nil } ?? .null }
+    /// A figure that isn't a rupee amount (a rate, price, grams, share), as it is, or null when it isn't known.
+    static func figure(_ v: Double?) -> JSONValue { v.flatMap { $0.isFinite ? .number($0) : nil } ?? .null }
     static func text(_ v: String?) -> JSONValue { v.map { .string($0) } ?? .null }
     static func int(_ v: Int?) -> JSONValue { v.map { .number(Double($0)) } ?? .null }
 }
