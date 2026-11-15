@@ -71,44 +71,82 @@ public enum ChangeTools {
     }
 
     /// The record a held question is about, in words built by the app from the record itself, so two alike records never
-    /// read the same: whose it is, and its amount, date or masked number. Claude's wording plays no part.
+    /// read the same: whose it is, and its amount and date. Claude's wording plays no part. Only an account shows its
+    /// masked number (Harsh, 2026-11-15, allowed that for accounts only); other records are told apart by owner, amount
+    /// and date. Every figure is the one the app's own pages and tools show.
     static func describe(_ kind: String, id: Int, ctx: AgentContext) async throws -> String? {
-        struct Row: Decodable { let name: String?; let amount: Double?; let day: String?; let person: Int?; let extra: String?; let more: String? }
+        struct Row: Decodable {
+            let name: String?; let amount: Double?; let other: Double?; let day: String?; let person: Int?; let number: String?; let sort: String?
+        }
         let sql: String
         switch kind {
-        case "deposit": sql = "select bank as name, principal::float8 as amount, maturity_date::text as day, person_id as person, right(number, 4) as extra, null as more from fixed_deposits where id = $1"
-        case "ppf": sql = "select institution as name, balance::float8 as amount, as_of::text as day, person_id as person, right(number, 4) as extra, null as more from ppf_accounts where id = $1"
-        case "loan": sql = "select lender as name, outstanding::float8 as amount, end_date::text as day, person_id as person, right(number, 4) as extra, kind as more from loans where id = $1"
-        case "insurance": sql = "select insurer as name, sum_assured::float8 as amount, end_date::text as day, person_id as person, right(number, 4) as extra, coalesce(name, kind) as more from insurance_policies where id = $1"
-        case "property": sql = "select name, coalesce(value, cost)::float8 as amount, null as day, null::int as person, city as extra, kind as more from properties where id = $1"
-        case "gold": sql = "select coalesce(description, form) as name, coalesce(value, cost)::float8 as amount, bought_on::text as day, person_id as person, grams::text as extra, metal as more from metals where id = $1"
-        case "holding": sql = "select name, null::float8 as amount, as_of::text as day, person_id as person, units::text as extra, coalesce(symbol, isin) as more from holdings where id = $1"
-        case "account": sql = "select institution as name, null::float8 as amount, null as day, person_id as person, right(number, 4) as extra, kind as more from accounts where id = $1"
-        case "transaction": sql = "select t.description as name, t.amount::float8 as amount, t.date::text as day, a.person_id as person, a.institution || coalesce(' ••' || right(a.number, 4), '') as extra, t.direction as more from transactions t join accounts a on a.id = t.account_id where t.id = $1"
-        case "watchlist": sql = "select name, target_price::float8 as amount, null as day, person_id as person, code as extra, null as more from watchlist where id = $1"
+        case "deposit": sql = "select bank as name, principal::float8 as amount, null::float8 as other, maturity_date::text as day, person_id as person, null as number, null as sort from fixed_deposits where id = $1"
+        case "ppf": sql = "select institution as name, balance::float8 as amount, null::float8 as other, as_of::text as day, person_id as person, null as number, null as sort from ppf_accounts where id = $1"
+        case "loan": sql = "select lender as name, outstanding::float8 as amount, null::float8 as other, end_date::text as day, person_id as person, null as number, kind as sort from loans where id = $1"
+        case "insurance": sql = "select insurer as name, sum_assured::float8 as amount, null::float8 as other, end_date::text as day, person_id as person, name as number, kind as sort from insurance_policies where id = $1"
+        case "property": sql = "select name, value::float8 as amount, cost::float8 as other, city as day, null::int as person, null as number, null as sort from properties where id = $1"
+        case "gold": sql = "select coalesce(description, form) as name, value::float8 as amount, cost::float8 as other, grams::text as day, person_id as person, form as number, metal as sort from metals where id = $1"
+        case "holding": sql = "select name, units::float8 as amount, null::float8 as other, coalesce(symbol, isin) as day, person_id as person, null as number, null as sort from holdings where id = $1"
+        case "account": sql = "select institution as name, null::float8 as amount, null::float8 as other, null as day, person_id as person, number, kind as sort from accounts where id = $1"
+        case "transaction": sql = "select t.description as name, t.amount::float8 as amount, null::float8 as other, t.date::text as day, a.person_id as person, a.number, a.institution || '|' || t.direction as sort from transactions t join accounts a on a.id = t.account_id where t.id = $1"
+        case "watchlist": sql = "select name, null::float8 as amount, null::float8 as other, code as day, person_id as person, null as number, null as sort from watchlist where id = $1"
         default: return nil
         }
         guard let r = try await ctx.store.db.row(Row.self, sql, [.int(id)]) else { return nil }
         let names = try await ReadTools.names(ctx)
-        let whose = r.person.flatMap { names[$0] }.map { "\($0)'s" }
+        let owner = r.person.flatMap { names[$0] }
+        let whose = owner.map { "\($0)'s" }
         let name = "\"\((r.name ?? "").prefix(60))\""
-        let money = r.amount.map { Money.full($0) }
-        let day = r.day.map { Dates.long($0) }
-        var parts: [String]
+        func money(_ v: Double?) -> String? { v.map { Money.full($0, paise: $0 != $0.rounded()) } }
+        func plain(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%g", v) }
+        let parts: [String?]
         switch kind {
-        case "deposit": parts = ["the fixed deposit at \(name)", whose, money, day.map { "maturing \($0)" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
-        case "ppf": parts = ["the PPF account at \(name)", whose, money.map { "balance \($0)" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
-        case "loan": parts = ["the \(r.more ?? "") loan from \(name)", whose, money.map { "\($0) still owed" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
-        case "insurance": parts = ["the policy \(r.more.map { "\"\($0)\" " } ?? "")from \(name)", r.person.flatMap { names[$0] }.map { "covering \($0)" }, money.map { "cover \($0)" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
-        case "property": parts = ["the property \(name)", r.extra.map { "in \($0)" }, money.map { "worth \($0)" }].compactMap { $0 }
-        case "gold": parts = ["the \(r.more ?? "gold") piece \(name)", whose, r.extra.map { "\($0) g" }, money].compactMap { $0 }
-        case "holding": parts = ["the holding \(name)\(r.more.map { " (\($0))" } ?? "")", whose, r.extra.map { "\($0) units" }].compactMap { $0 }
-        case "account": parts = ["the \(r.more ?? "") account at \(name)\(r.extra.map { " ••\($0)" } ?? "")", whose].compactMap { $0 }
-        case "transaction": parts = ["the transaction \(name)", day.map { "on \($0)" }, money.map { "\($0) \(r.more == "in" ? "in" : "out")" }, r.extra.map { "in \($0)" }].compactMap { $0 }
-        default: parts = ["\((r.name ?? "").prefix(60))\(r.extra.map { " (\($0))" } ?? "")", whose.map { "for \($0.dropLast(2))" }].compactMap { $0 }
+        case "deposit":
+            parts = ["the fixed deposit at \(name)", whose, money(r.amount), r.day.map { "maturing \(Dates.long($0))" }]
+        case "ppf":
+            parts = ["the PPF account at \(name)", whose, money(r.amount).map { "balance \($0)" }, r.day.map { "as of \(Dates.long($0))" }]
+        case "loan":
+            // A loan whose amount hasn't been read yet isn't said to be paid off (as in find_records).
+            let reviews = try await ctx.store.openReviews()
+            let unread = (r.amount ?? 0) == 0 && reviews.contains { $0.entityTable == "loans" && $0.entityId == id }
+            let owed = unread ? "the amount still owed not read yet" : money(r.amount).map { "\($0) still owed" }
+            parts = ["the \(loanWords[r.sort ?? ""] ?? "loan") from \(name)", whose, owed, r.day.map { "ending \(Dates.long($0))" }]
+        case "insurance":
+            let plan = r.number.map { " \"\($0.prefix(60))\"" } ?? ""
+            parts = ["the \(policyWords[r.sort ?? ""] ?? "insurance policy")\(plan) from \(name)", owner.map { "covering \($0)" },
+                     money(r.amount).map { "cover \($0)" }, r.day.map { "ending \(Dates.long($0))" }]
+        case "property":
+            parts = ["the property \(name)", r.day.map { "in \($0)" },
+                     money(r.amount).map { "worth \($0)" } ?? money(r.other).map { "bought for \($0)" }]
+        case "gold":
+            let what = [r.sort == "silver" ? "silver" : "gold", formWords[r.number ?? ""]].compactMap { $0 }.joined(separator: " ")
+            parts = ["the \(what) \(name)", whose, r.day.flatMap(Double.init).map { "\(plain($0)) g" },
+                     money(r.amount).map { "worth \($0)" } ?? money(r.other).map { "bought for \($0)" }]
+        case "holding":
+            parts = ["the holding \(name)\(r.day.map { " (\($0))" } ?? "")", whose, r.amount.map { "\(plain($0)) units" }]
+        case "account":
+            let masked = Account.mask(r.number)
+            parts = ["the \(accountWords[r.sort ?? ""] ?? "account") at \(name)\(masked.isEmpty ? "" : " \(masked)")", whose]
+        case "transaction":
+            let place = (r.sort ?? "").split(separator: "|", maxSplits: 1).map(String.init)
+            let masked = Account.mask(r.number)
+            parts = ["the transaction \(name)", r.day.map { "on \(Dates.long($0))" },
+                     money(r.amount).map { "\($0) \(place.last == "in" ? "in" : "out")" },
+                     place.first.map { "in the \($0) account\(masked.isEmpty ? "" : " \(masked)")" }, whose.map { "\($0)" }]
+        default:
+            parts = ["\((r.name ?? "").prefix(60))\(r.day.map { " (\($0))" } ?? "")", owner.map { "for \($0)" }]
         }
-        return parts.joined(separator: ", ")
+        return parts.compactMap { $0 }.joined(separator: ", ")
     }
+
+    /// Plain words for the kinds the app stores, so a question never shows a stored key such as "broker_us".
+    static let loanWords = ["home": "home loan", "car": "car loan", "personal": "personal loan", "education": "education loan",
+                            "gold": "gold loan", "card": "credit card dues", "other": "loan"]
+    static let policyWords = ["life": "life insurance policy", "term": "term life policy", "health": "health insurance policy",
+                              "vehicle": "vehicle insurance policy", "home": "home insurance policy", "other": "insurance policy"]
+    static let accountWords = ["bank": "bank account", "cash": "cash", "wallet": "wallet", "demat": "demat account", "folio": "fund folio",
+                               "broker_us": "US share account", "card": "credit card", "loan": "loan account"]
+    static let formWords = ["jewellery": "jewellery", "coin": "coin", "bar": "bar", "digital": "digital gold", "other": "piece"]
 
     static func done(_ change: (batch: Int, record: Int?), _ what: String) -> JSONValue {
         ["changed": true, "change_id": .int(change.batch), "id": .int(change.record), "what": .string(what),
@@ -164,7 +202,7 @@ public enum ChangeTools {
             let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
             let item = try await describe("watchlist", id: id, ctx: ctx) ?? name
             if let ask = try await hold("change_watchlist", input, ctx, question: "Remove \(item) from the watchlist?") { return ask }
-            let made = try await change(ctx, "Remove from watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
+            let made = try await change(ctx, "Remove \(item) from the watchlist", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await Store.removeRows("watchlist", id: id, in: tx)
                 return nil
             }
@@ -248,7 +286,8 @@ public enum ChangeTools {
         }
         let what = try await describe(kind, id: id, ctx: ctx) ?? (named.isEmpty ? "this \(place.words)" : "the \(place.words) \"\(named.prefix(80))\"")
         if let ask = try await hold("delete_record", input, ctx, question: "Delete \(what)?") { return ask }
-        let made = try await change(ctx, "Delete \(place.words): \(named.prefix(60))", reason: why, table: place.table) { tx in
+        // Labelled with the same words as the question, so History, recent changes and an undo tell alike records apart.
+        let made = try await change(ctx, "Delete \(what)", reason: why, table: place.table) { tx in
             try await Store.removeRows(place.table, id: id, in: tx)
             return nil
         }

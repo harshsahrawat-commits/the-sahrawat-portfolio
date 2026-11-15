@@ -126,7 +126,7 @@ final class ChangeToolsTests: XCTestCase {
         deposits = try await store.fixedDeposits(person: nil)
         XCTAssertEqual(deposits.count, 0, "Yes carries it out")
         let made = try await changes(db)
-        XCTAssertEqual(made.map(\.label), ["Delete fixed deposit: Test Bank"])
+        XCTAssertEqual(made.map(\.label), ["Delete the fixed deposit at \"Test Bank\", ₹1,000, maturing Friday 1 January 2027"])
         XCTAssertEqual(made.first?.chatId, chat)
         XCTAssertEqual(made.first?.messageId, askedBy, "its Undo card goes under the message that held it")
         do {
@@ -270,7 +270,8 @@ final class ChangeToolsTests: XCTestCase {
         XCTAssertEqual(retried.status, "done")
         let doneBatch = try await engine.db.scalarInt("select batch_id::int from held_changes where id = $1", [.int(secondId)])
         let deleted = try await engine.db.scalarText("select label from batches where id = $1", [.int(doneBatch ?? 0)])
-        XCTAssertEqual(deleted, "Delete fixed deposit: Second Bank", "marked done in the change's own batch")
+        XCTAssertEqual(deleted, "Delete the fixed deposit at \"Second Bank\", ₹1,000, maturing Friday 1 January 2027",
+                       "marked done in the change's own batch")
 
         for t in ChangeTools.all { XCTAssertNil(t.inputSchema["properties"]?["confirmed"], "\(t.name) has no way to confirm") }
         await engine.stop()
@@ -294,8 +295,43 @@ final class ChangeToolsTests: XCTestCase {
         }
         XCTAssertEqual(questions, ["Delete the fixed deposit at \"Test Bank\", Mother's, ₹3,00,000, maturing Thursday 10 December 2026?",
                                    "Delete the fixed deposit at \"Test Bank\", Sister's, ₹3,00,000, maturing Thursday 10 December 2026?"])
-        // Every kind that can be deleted has its own words.
+        // After Yes on both, History and the undo questions tell them apart too.
         let ctx = AgentContext(engine: engine)
+        let assistantForYes = Assistant(engine: engine, model: StandInAssistant([]), tools: ChangeTools.all)
+        struct HeldId: Decodable { let id: Int }
+        let heldIds = try await engine.db.rows(HeldId.self, "select id from held_changes order by id")
+        for h in heldIds { try await assistantForYes.release(h.id) }
+        let labels = try await store.batches(limit: 2).map(\.label)
+        XCTAssertEqual(Set(labels).count, 2, "two alike deletes have two different labels: \(labels)")
+        XCTAssertTrue(labels.allSatisfy { $0.contains("Mother's") || $0.contains("Sister's") })
+
+        // Every kind is described in plain words with the figures the app shows, and only an account shows its masked
+        // number. A loan whose amount isn't read yet isn't called paid off.
+        let loan = try await store.add("loans", ["lender": "Test Lender", "kind": "card", "outstanding": 0], label: "made up")
+        try await engine.db.execute("insert into review_items(entity_table, entity_id, message) values ('loans', $1, 'Made up: amount not read')", [.int(loan)])
+        let policy = try await store.add("insurance_policies", ["insurer": "Test Insurer", "kind": "term", "number": "POL123456789",
+                                                                "sum_assured": 5000000], label: "made up")
+        let account = try await store.add("accounts", ["kind": "broker_us", "institution": "Test Broker", "number": "AB12345678",
+                                                       "currency": "USD"], label: "made up")
+        let short = try await store.add("accounts", ["kind": "bank", "institution": "Tiny Bank", "number": "12", "currency": "INR"], label: "made up")
+        let fdNumbered = try await store.add("fixed_deposits", ["bank": "Number Bank", "principal": 1000, "number": "FD99887766"], label: "made up")
+        let words = [
+            try await ChangeTools.describe("loan", id: loan, ctx: ctx),
+            try await ChangeTools.describe("insurance", id: policy, ctx: ctx),
+            try await ChangeTools.describe("account", id: account, ctx: ctx),
+            try await ChangeTools.describe("account", id: short, ctx: ctx),
+            try await ChangeTools.describe("deposit", id: fdNumbered, ctx: ctx),
+        ].compactMap { $0 }
+        XCTAssertEqual(words, [
+            "the credit card dues from \"Test Lender\", the amount still owed not read yet",
+            "the term life policy from \"Test Insurer\", cover ₹50,00,000",
+            "the US share account at \"Test Broker\" ••5678",
+            "the bank account at \"Tiny Bank\"",
+            "the fixed deposit at \"Number Bank\", ₹1,000",
+        ])
+        for w in words { XCTAssertFalse(w.contains("_") || w.contains("₹0 still") || w.contains("9887766") || w.contains("456789"), w) }
+
+        // Every kind that can be deleted has its own words.
         for kind in ChangeTools.deletable.keys {
             let none = try await ChangeTools.describe(kind, id: 999_999, ctx: ctx)
             XCTAssertNil(none, "no such record: \(kind)")
