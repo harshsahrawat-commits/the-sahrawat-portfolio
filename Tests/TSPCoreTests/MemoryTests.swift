@@ -3,7 +3,7 @@ import XCTest
 
 /// The agent's memory on a throwaway PostgreSQL, with a made-up family: Arjun, his mother Kavita, his sister Riya.
 final class MemoryTests: XCTestCase {
-    struct Family { let memory: MemoryStore; let arjun: Int; let kavita: Int; let riya: Int }
+    struct Family { let memory: MemoryStore; let store: Store; let arjun: Int; let kavita: Int; let riya: Int }
 
     func family(_ t: TestDatabase) async throws -> Family {
         try await Schema.migrate(t.db)
@@ -12,7 +12,7 @@ final class MemoryTests: XCTestCase {
         let arjun = try await store.add("people", ["name": "Arjun", "label": "Me", "sort": 0], label: "Add person")
         let kavita = try await store.add("people", ["name": "Kavita", "label": "Mother", "sort": 1], label: "Add person")
         let riya = try await store.add("people", ["name": "Riya", "label": "Sister", "sort": 2], label: "Add person")
-        return Family(memory: MemoryStore(db: t.db, paths: t.paths), arjun: arjun, kavita: kavita, riya: riya)
+        return Family(memory: MemoryStore(db: t.db, paths: t.paths), store: store, arjun: arjun, kavita: kavita, riya: riya)
     }
 
     func saved(_ result: RememberResult, file: StaticString = #filePath, line: UInt = #line) -> Int {
@@ -117,6 +117,37 @@ final class MemoryTests: XCTestCase {
         await expectError(.tooLong) { try await m.correct(job, to: String(repeating: "a", count: 401), on: "2025-07-01") }
     }
 
+    /// Why, why not, a link and a day to look again.
+    func testDetailsAndSource() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
+        let account = try await t.db.insert("accounts", ["person_id": .from(f.arjun), "kind": "bank", "institution": "Test Bank", "number": "000000001111"])
+        let details = NoteDetails(why: "It has the lowest charges", whyNot: "The other bank is too far", link: NoteLink(.account, account),
+                                  lookAgainOn: "2027-01-15")
+        let id = saved(try await m.remember(person: f.arjun, kind: .decision, body: "Arjun keeps his salary in Test Bank", details: details,
+                                            source: "chat", by: .agent, on: "2026-01-01"))
+        try await m.change(id, to: "Arjun keeps his salary in Test Bank for now", source: "page", by: .you, on: "2026-03-01")
+        let versions = try await m.history(id).versions
+        XCTAssertEqual(versions.count, 2)
+        for v in versions {  // a change keeps the details it wasn't given
+            XCTAssertEqual(v.why, "It has the lowest charges")
+            XCTAssertEqual(v.whyNot, "The other bank is too far")
+            XCTAssertEqual(v.link, NoteLink(.account, account))
+            XCTAssertEqual(v.lookAgainOn, "2027-01-15")
+        }
+        _ = saved(try await m.remember(person: nil, kind: .plan, body: "Save for Riya's wedding", details: NoteDetails(link: NoteLink(.goal, 7)),
+                                       source: "document:12", by: .agent, on: "2026-01-01"))
+        await expectError(.linkNotFound) {
+            _ = try await m.remember(person: nil, kind: .fact, body: "Gold fund note", details: NoteDetails(link: NoteLink(.holding, 999)), source: "chat", by: .agent)
+        }
+        await expectError(.holdsAmount) {
+            _ = try await m.remember(person: nil, kind: .fact, body: "A note", details: NoteDetails(why: "It saves Rs 500"), source: "chat", by: .agent)
+        }
+        await expectError(.tooLong) {
+            _ = try await m.remember(person: nil, kind: .fact, body: "A note", details: NoteDetails(whyNot: String(repeating: "b", count: 401)), source: "chat", by: .agent)
+        }
+    }
+
     func testForgetLeavesNoTrace() async throws {
         let t = try TestDatabase(); defer { t.close() }
         let f = try await family(t), m = f.memory
@@ -124,7 +155,8 @@ final class MemoryTests: XCTestCase {
         for day in 1...20 {
             _ = saved(try await m.remember(person: f.kavita, kind: .plan, body: "Kavita's book club meets on day \(day)", source: "chat", by: .agent, on: "2026-01-01"))
         }
-        let id = saved(try await m.remember(person: f.riya, kind: .plan, body: "Riya wants to visit \(marker) lake", source: "chat", by: .agent, on: "2026-01-01"))
+        let id = saved(try await m.remember(person: f.riya, kind: .plan, body: "Riya wants to visit \(marker) lake", details: NoteDetails(why: "Her friends went to \(marker)"),
+                                            source: "chat", by: .agent, on: "2026-01-01"))
         try await m.change(id, to: "Riya will visit \(marker) lake in May", source: "chat", by: .you, on: "2026-03-01")
         try await m.correct(id, to: "Riya will visit \(marker) lake in June", on: "2026-03-01")
         try await t.db.execute("analyze")
@@ -298,6 +330,67 @@ final class MemoryTests: XCTestCase {
         try await m.forget(goal)
         let loggedAfter = try await t.db.scalarInt("select count(*) from change_log")
         XCTAssertEqual(loggedAfter, logged)
+    }
+
+    /// Undoing "Add person" while the agent keeps notes about that person explains itself in plain words.
+    func testUndoingAPersonWithNotesSaysWhy() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t)
+        _ = saved(try await f.memory.remember(person: f.riya, kind: .fact, body: "Riya is moving to Pune", source: "chat", by: .agent, on: "2026-01-01"))
+        let addRiya = try await f.store.batches().first { $0.label == "Add person" }?.id
+        do {
+            _ = try await f.store.undo(batch: try XCTUnwrap(addRiya))
+            XCTFail("the undo should be refused")
+        } catch {
+            guard case .personHasNotes? = error as? Store.UndoError else { return XCTFail("not a plain message: \(error)") }
+            XCTAssertEqual(error.localizedDescription, "The agent keeps notes about this person. Forget those notes first, then undo.")
+        }
+        let people = try await t.db.scalarInt("select count(*) from people")
+        XCTAssertEqual(people, 3)
+    }
+
+    /// What a note may say: no money amounts in its wording, and a source of a fixed shape.
+    func testTheStoreRefusesAmountsAndOddSources() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
+        await expectError(.holdsAmount) { _ = try await m.remember(person: f.arjun, kind: .fact, body: "Riya's SIP is 5000 every month", source: "chat", by: .agent, on: "2026-01-01") }
+        let id = saved(try await m.remember(person: f.arjun, kind: .fact, body: "Mother is 62", source: "chat", by: .agent, on: "2026-01-01"))
+        await expectError(.holdsAmount) { try await m.change(id, to: "Kavita's pension is 25k", source: "chat", by: .agent, on: "2026-02-01") }
+        await expectError(.holdsAmount) { try await m.correct(id, to: "The car loan EMI is INR 12000", on: "2026-02-01") }
+        for source in ["chat about the rent", "statement", "email:", "page:12a", ""] {
+            await expectError(.badSource) { _ = try await m.remember(person: nil, kind: .fact, body: "A note", source: source, by: .agent) }
+        }
+        let bodies = try await t.db.scalarText("select string_agg(body, '|') from memory_notes")
+        XCTAssertEqual(bodies, "Mother is 62")
+    }
+
+    func testAmountGuard() async throws {
+        let refused = [
+            "Arjun's SIP is ₹5000 a month", "Kavita keeps Rs. 20000 in the locker", "The car loan EMI is INR 12000", "Arjun owes $300 to a friend",
+            "The US fund is worth USD 4000", "Kavita gave 500 rupees to the temple", "Gold bought for 2 lakh", "The flat cost 1.2 crore",
+            "Arjun's bonus was 3 lacs", "The plot is valued at 90 cr", "Riya earns 80k a month", "Kavita's FD is 10 L",
+            "The house is worth 1 million", "Arjun's FD is 1,00,000", "Riya has 100,000 in savings", "The plan costs 999/- per year",
+            "Kavita paid 2500₹ for the repair", "Riya's laptop was 85,000",
+            // Bare numbers of 4 or more digits that aren't years, number words, and currency words, signs and codes.
+            "Riya's SIP is 5000 every month", "Kavita's pension is 25000", "Arjun lent fifty thousand to a friend", "The repair cost a few hundred",
+            "The bonus was two lakh", "Kavita prefers to be paid in rupees", "Keep the US shares in dollars", "The fees are paid in EUR",
+            "The trip cost £90", "The flat number is 1203", "Rent went up by 1500 this year", "Arjun saves 12000 every month",
+        ]
+        let allowed = [
+            "Mother is 62", "Kavita turns 63 on 15 March", "Riya's PPF matures in 2031", "Arjun has 2 years left on his car loan",
+            "3 people live in the Gurugram flat", "The SIP date is the 5th of every month", "Riya prefers email statements",
+            "Kavita's policy renews every 12 months", "Arjun plans to retire at 58", "The flat is on the 4th floor", "Riya wants a 2BHK flat in Pune",
+            "Arjun's car insurance renews in March 2027", "Kavita has 2 grandchildren", "The family has 4 bank accounts",
+            "Riya's masters takes 2 years from 2026", "Arjun runs 10 kms on Sundays", "Kavita takes 2 tablets a day", "The FD rate is 7.1%",
+            "Arjun's loan ends on 31/03/2030", "Riya was born in 1998", "The locker is at branch 12", "Kavita visits the doctor every 3 months",
+            "Arjun holds 50 units of the index fund", "The family car is 6 years old", "Kavita prefers calls after 6 pm",
+            "Review the portfolio on 1 April every year", "Arjun owns 2 plots of land", "Riya's lease ends in 11 months",
+            "Kavita's pension starts at age 60", "Grandfather was born in 1931 and the house was built in 2099",
+        ]
+        XCTAssertEqual(refused.count, 30)
+        XCTAssertEqual(allowed.count, 30)
+        for s in refused { XCTAssertTrue(AmountGuard.holdsAmount(s), "should refuse: \(s)") }
+        for s in allowed { XCTAssertFalse(AmountGuard.holdsAmount(s), "should allow: \(s)") }
     }
 
     func testStartup() async throws {

@@ -4,11 +4,29 @@ import PostgresNIO
 public enum MemoryKind: String, Codable, CaseIterable, Sendable { case decision, preference, plan, fact }
 public enum MemoryAuthor: String, Codable, Sendable { case agent, you }
 
+/// What a note may point at. Holdings, accounts and properties are checked when saving; goals have no table yet.
+public struct NoteLink: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Sendable { case holding, account, property, goal }
+    public var kind: Kind, id: Int
+    public init(_ kind: Kind, _ id: Int) { self.kind = kind; self.id = id }
+}
+
+/// What a note says besides its sentence: why, why not, what it points at and when to look at it again.
+/// In `change`, a nil keeps the old value.
+public struct NoteDetails: Sendable {
+    public var why: String?, whyNot: String?, link: NoteLink?, lookAgainOn: String?
+    public init(why: String? = nil, whyNot: String? = nil, link: NoteLink? = nil, lookAgainOn: String? = nil) {
+        self.why = why; self.whyNot = whyNot; self.link = link; self.lookAgainOn = lookAgainOn
+    }
+}
+
 /// One version of a note: true from `validFrom` up to the day before `validUntil` (nil: still true).
 /// `personId` nil means the whole household.
 public struct MemoryNote: Codable, Hashable, Sendable {
-    public var noteId: Int, personId: Int?, kind: MemoryKind, body: String, source: String, changedBy: MemoryAuthor
+    public var noteId: Int, personId: Int?, kind: MemoryKind, body: String, why: String?, whyNot: String?
+    public var linkKind: NoteLink.Kind?, linkId: Int?, lookAgainOn: String?, source: String, changedBy: MemoryAuthor
     public var validFrom: String, validUntil: String?
+    public var link: NoteLink? { linkKind.flatMap { kind in linkId.map { NoteLink(kind, $0) } } }
 }
 
 /// One logged edit. `before` and `after` hold the version(s) it touched.
@@ -29,17 +47,20 @@ public enum RememberResult: Equatable, Sendable {
 
 /// Errors never carry a note's text.
 public enum MemoryError: Error, LocalizedError, Equatable {
-    case empty, tooLong, badDay, notFound, notTrueThatDay, useForget, youChangedThis, unreadableForgottenList
+    case empty, tooLong, holdsAmount, badDay, badSource, notFound, notTrueThatDay, useForget, youChangedThis, linkNotFound, unreadableForgottenList
     case database(String?)
     public var errorDescription: String? {
         switch self {
         case .empty: return "A note needs some words."
         case .tooLong: return "A note can be at most 400 characters."
+        case .holdsAmount: return "Notes can't hold money amounts. The amounts stay in your records."
         case .badDay: return "That date isn't a day like 2026-11-14."
+        case .badSource: return "Where a note came from must be chat, page, daily, document or email, with an optional number."
         case .notFound: return "That note isn't there."
         case .notTrueThatDay: return "That note isn't true on that day."
         case .youChangedThis: return "Harsh changed this wording, so the agent can't put it back or replace his version."
         case .useForget: return "That note started on that day, so ending it would leave nothing. Forget it instead."
+        case .linkNotFound: return "The item this note points at isn't there."
         case .unreadableForgottenList: return "The list of forgotten notes couldn't be read."
         case .database(let code): return "The note couldn't be saved or read" + (code.map { " (database code \($0))." } ?? ".")
         }
@@ -61,7 +82,7 @@ public final class MemoryStore: @unchecked Sendable {
 
     /// The columns every read returns, shaped as a MemoryNote.
     static let noteColumns = """
-    v.note_id, v.person_id, v.kind, v.body, v.source, v.changed_by,
+    v.note_id, v.person_id, v.kind, v.body, v.why, v.why_not, v.link_kind, v.link_id, v.look_again_on, v.source, v.changed_by,
     lower(v.valid_during) as valid_from, upper(v.valid_during) as valid_until
     """
     /// The same version as JSON, as the edit list keeps it.
@@ -73,17 +94,20 @@ public final class MemoryStore: @unchecked Sendable {
 
     // MARK: - Writing
 
-    public func remember(person: Int?, kind: MemoryKind, body: String, source: String, by: MemoryAuthor,
-                         on day: String? = nil) async throws -> RememberResult {
-        let body = try Self.checked(body), day = try Self.checkedDay(day)
+    public func remember(person: Int?, kind: MemoryKind, body: String, details: NoteDetails = .init(), source: String,
+                         by: MemoryAuthor, on day: String? = nil) async throws -> RememberResult {
+        let body = try Self.checked(body), day = try Self.checkedDay(day), source = try Self.checkedSource(source)
         return try await guarded {
+            let d = try await self.checked(details)
             if by == .agent, let id = try await self.wordingYouChanged(body) { return .matchesWordingYouChanged(id) }
             let id = try await self.db.jsonText("""
-                with v as (insert into memory_notes (note_id, created_at, valid_during, person_id, kind, body, source, changed_by)
-                           values (nextval('memory_note_ids'), clock_timestamp(), daterange($1::date, null), $2::int, $3, $4, $5, $6) returning *)
-                insert into memory_edits (note_id, who, action, after) select v.note_id, $6, 'remember', \(Self.noteJSON) from v
+                with v as (insert into memory_notes (note_id, created_at, valid_during, person_id, kind, body, why, why_not, link_kind, link_id,
+                                                     look_again_on, source, changed_by)
+                           values (nextval('memory_note_ids'), clock_timestamp(), daterange($1::date, null), $2::int, $3, $4, $5::text, $6::text,
+                                   $7::text, $8::bigint, $9::date, $10, $11) returning *)
+                insert into memory_edits (note_id, who, action, after) select v.note_id, $11, 'remember', \(Self.noteJSON) from v
                 returning note_id::text
-                """, [.text(day), .opt(person), .text(kind.rawValue), .text(body), .text(source), .text(by.rawValue)])
+                """, [.text(day), .opt(person), .text(kind.rawValue), .text(body)] + Self.args(d) + [.text(source), .text(by.rawValue)])
             guard let n = Int(id) else { throw MemoryError.database(nil) }
             return .saved(n)
         }
@@ -92,10 +116,11 @@ public final class MemoryStore: @unchecked Sendable {
     /// From `day` on, the note says `newBody`: the version true that day is closed and a new one opens. If that
     /// version started the same day, it is replaced in place instead (a range of no days isn't allowed). The agent
     /// can't put back wording Harsh changed away from or corrected, nor replace a version he wrote or corrected that same day.
-    public func change(_ noteId: Int, to newBody: String, kind: MemoryKind? = nil, source: String, by: MemoryAuthor,
-                       on day: String? = nil) async throws {
-        let body = try Self.checked(newBody), day = try Self.checkedDay(day)
+    public func change(_ noteId: Int, to newBody: String, kind: MemoryKind? = nil, details: NoteDetails = .init(), source: String,
+                       by: MemoryAuthor, on day: String? = nil) async throws {
+        let body = try Self.checked(newBody), day = try Self.checkedDay(day), source = try Self.checkedSource(source)
         try await guarded {
+            let d = try await self.checked(details)
             if by == .agent, try await self.wordingYouChanged(body) != nil { throw MemoryError.youChangedThis }
             try await self.db.transaction { tx in
                 try await Self.lock(noteId, tx)
@@ -111,18 +136,21 @@ public final class MemoryStore: @unchecked Sendable {
                         [.int(noteId), .text(day)]) ?? 0
                     if old.changedBy == .you || corrected > 0 { throw MemoryError.youChangedThis }
                 }
-                let args: [SQLValue] = [.int(noteId), .text(day), .text(body), .opt(kind?.rawValue), .text(source), .text(by.rawValue)]
+                let args: [SQLValue] = [.int(noteId), .text(day), .text(body), .opt(kind?.rawValue)] + Self.args(d) + [.text(source), .text(by.rawValue)]
                 if old.validFrom == day {
                     try await tx.execute("""
-                        update memory_notes set body = $3, kind = coalesce($4::text, kind), source = $5, changed_by = $6
+                        update memory_notes set body = $3, kind = coalesce($4::text, kind), why = coalesce($5::text, why), why_not = coalesce($6::text, why_not),
+                          link_kind = coalesce($7::text, link_kind), link_id = coalesce($8::bigint, link_id), look_again_on = coalesce($9::date, look_again_on),
+                          source = $10, changed_by = $11
                         where note_id = $1 and valid_during @> $2::date
                         """, args)
                 } else {
                     try await tx.execute("update memory_notes set valid_during = daterange(lower(valid_during), $2::date) where note_id = $1 and valid_during @> $2::date",
                                          [.int(noteId), .text(day)])
                     try await tx.execute("""
-                        insert into memory_notes (note_id, created_at, valid_during, person_id, kind, body, source, changed_by)
-                        select note_id, created_at, daterange($2::date, $7::date), person_id, coalesce($4::text, kind), $3, $5, $6
+                        insert into memory_notes (note_id, created_at, valid_during, person_id, kind, body, why, why_not, link_kind, link_id, look_again_on, source, changed_by)
+                        select note_id, created_at, daterange($2::date, $12::date), person_id, coalesce($4::text, kind), $3, coalesce($5::text, why),
+                          coalesce($6::text, why_not), coalesce($7::text, link_kind), coalesce($8::bigint, link_id), coalesce($9::date, look_again_on), $10, $11
                         from memory_notes where note_id = $1 and upper(valid_during) = $2::date
                         """, args + [.opt(old.validUntil)])
                 }
@@ -377,13 +405,43 @@ public final class MemoryStore: @unchecked Sendable {
         guard rows != "0" else { throw MemoryError.notFound }
     }
 
-    /// The wording as it will be saved, or the reason it can't be. Only its size is checked here; what a note may say
-    /// (no money amounts, where it came from) is checked from memory step 1b on.
+    /// The details as they will be saved: why and why not are checked like the wording; a linked holding, account or
+    /// property must exist; the day to look again must be a day.
+    func checked(_ d: NoteDetails) async throws -> NoteDetails {
+        func text(_ s: String?) throws -> String? {
+            guard let s, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return try Self.checked(s)
+        }
+        if let link = d.link {
+            var found = link.id > 0
+            if let table = ["holding": "holdings", "account": "accounts", "property": "properties"][link.kind.rawValue] {
+                found = try await db.scalarInt("select count(*) from \(table) where id = $1", [.int(link.id)]) ?? 0 > 0
+            }
+            guard found else { throw MemoryError.linkNotFound }
+        }
+        return NoteDetails(why: try text(d.why), whyNot: try text(d.whyNot), link: d.link, lookAgainOn: try d.lookAgainOn.map { try Self.checkedDay($0) })
+    }
+
+    /// The bound values for why, why_not, link_kind, link_id and look_again_on, in that order.
+    static func args(_ d: NoteDetails) -> [SQLValue] {
+        [.opt(d.why), .opt(d.whyNot), .opt(d.link?.kind.rawValue), .opt(d.link?.id), .opt(d.lookAgainOn)]
+    }
+
+    /// Where a note came from: chat, page, daily, document or email, optionally with a number (document:12).
+    static func checkedSource(_ source: String) throws -> String {
+        guard source.range(of: #"^(chat|page|daily|document|email)(:[0-9]{1,12})?$"#, options: .regularExpression) != nil else {
+            throw MemoryError.badSource
+        }
+        return source
+    }
+
+    /// The wording as it will be saved, or the reason it can't be: not empty, at most 400 characters, no money amount.
     static func checked(_ body: String) throws -> String {
         let text = body.replacingOccurrences(of: "\u{0}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw MemoryError.empty }
         // The database counts characters as Unicode code points.
         guard text.unicodeScalars.count <= maxLength else { throw MemoryError.tooLong }
+        guard !AmountGuard.holdsAmount(text) else { throw MemoryError.holdsAmount }
         return text
     }
 
