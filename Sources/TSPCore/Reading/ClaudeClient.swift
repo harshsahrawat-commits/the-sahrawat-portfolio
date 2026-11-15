@@ -61,12 +61,8 @@ public struct ClaudeClient: ReadingModel {
 
     public init(secrets: SecretStore) {
         self.secrets = secrets
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 600
-        config.timeoutIntervalForResource = 1800
-        config.urlCache = nil
         // The key goes only to api.anthropic.com: redirects are refused, never followed with the key.
-        session = URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
+        session = Self.makeSession()
     }
 
     public var hasKey: Bool { secrets.read(service: SecretService.claudeKey, account: nil)?.isEmpty == false }
@@ -84,11 +80,8 @@ public struct ClaudeClient: ReadingModel {
             attempt += 1
             do {
                 let answer = try await stream(body: .object(body), key: key, fallbackBeta: choice.serverFallback)
-                // Who answered: a mid-stream fallback block names the model that took over; otherwise message_start.
-                let served = answer.fallbackTo ?? answer.model
-                let attempts: [ReadResult.Attempt] = answer.iterations.isEmpty
-                    ? [.init(model: served ?? choice.id, usage: answer.usage)]
-                    : answer.iterations.enumerated().map { i, it in .init(model: it.model ?? (i == 0 ? choice.id : served ?? choice.id), usage: it.usage) }
+                let served = answer.served
+                let attempts = answer.attempts(chosen: choice.id)
                 switch answer.stopReason {
                 case "refusal": throw PaidFailure(error: .refused, attempts: attempts)
                 case "max_tokens": throw PaidFailure(error: .tooLong, attempts: attempts)
@@ -138,12 +131,22 @@ public struct ClaudeClient: ReadingModel {
                                                 .cannotFindHost, .dnsLookupFailed]
 
     private func stream(body: JSONValue, key: String, fallbackBeta: Bool) async throws -> StreamCollector.Answer {
-        var req = URLRequest(url: Self.endpoint)
+        let bytes = try await Self.open(body, key: key, betas: fallbackBeta ? [Self.fallbackBeta] : [], session: session)
+        var collector = StreamCollector()
+        for try await line in bytes.lines { try collector.take(line) }
+        return collector.answer
+    }
+
+    /// Sends one streaming request to the Messages API and returns its events once the answer has begun. A refused key,
+    /// a busy server and any other failure become a ClaudeError. Statement reading and the assistant both come here, so
+    /// there is one way to reach Claude.
+    static func open(_ body: JSONValue, key: String, betas: [String], session: URLSession) async throws -> URLSession.AsyncBytes {
+        var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.setValue(key, forHTTPHeaderField: "x-api-key")
-        req.setValue(Self.apiVersion, forHTTPHeaderField: "anthropic-version")
-        if fallbackBeta { req.setValue(Self.fallbackBeta, forHTTPHeaderField: "anthropic-beta") }
+        req.setValue(apiVersion, forHTTPHeaderField: "anthropic-version")
+        if !betas.isEmpty { req.setValue(betas.joined(separator: ","), forHTTPHeaderField: "anthropic-beta") }
         req.httpBody = Data(body.encodedString().utf8)
 
         let (bytes, response) = try await session.bytes(for: req)
@@ -159,10 +162,17 @@ public struct ClaudeClient: ReadingModel {
             }
             throw ClaudeError.http(status, message)
         }
+        return bytes
+    }
 
-        var collector = StreamCollector()
-        for try await line in bytes.lines { try collector.take(line) }
-        return collector.answer
+    /// The session every call to Claude uses: nothing cached, long time limits for long answers, and redirects refused,
+    /// so the key goes only to api.anthropic.com.
+    static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 600
+        config.timeoutIntervalForResource = 1800
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: RefuseRedirects(), delegateQueue: nil)
     }
 }
 
@@ -172,6 +182,16 @@ struct StreamCollector {
     struct Answer {
         var text: String; var usage: TokenUsage; var model: String?
         var stopReason: String? = nil; var fallbackTo: String? = nil; var iterations: [Iteration] = []
+
+        /// Who answered: a mid-stream fallback block names the model that took over; otherwise message_start.
+        var served: String? { fallbackTo ?? model }
+
+        /// Each model's turn at the request with the tokens it used, so each is priced at its own rates.
+        func attempts(chosen: String) -> [ReadResult.Attempt] {
+            iterations.isEmpty
+                ? [.init(model: served ?? chosen, usage: usage)]
+                : iterations.enumerated().map { i, it in .init(model: it.model ?? (i == 0 ? chosen : served ?? chosen), usage: it.usage) }
+        }
     }
     var text = ""
     var stopReason: String?
