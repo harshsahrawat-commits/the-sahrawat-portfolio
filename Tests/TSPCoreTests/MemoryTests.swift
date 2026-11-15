@@ -391,6 +391,13 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(allowed.count, 30)
         for s in refused { XCTAssertTrue(AmountGuard.holdsAmount(s), "should refuse: \(s)") }
         for s in allowed { XCTAssertFalse(AmountGuard.holdsAmount(s), "should allow: \(s)") }
+        // Found by the self-check: a year before a full stop or comma is still a year; salaries in LPA and "bucks" are amounts.
+        for s in ["Riya's PPF matures in 2031.", "In 2027, Arjun moves to Pune", "Born in 1998; moved in 2024."] {
+            XCTAssertFalse(AmountGuard.holdsAmount(s), "should allow: \(s)")
+        }
+        for s in ["Arjun earns 12 LPA", "Riya earns 1.2 lpa", "Arjun pays 50 bucks", "The fund grew to 2031.5"] {
+            XCTAssertTrue(AmountGuard.holdsAmount(s), "should refuse: \(s)")
+        }
     }
 
     func testStartup() async throws {

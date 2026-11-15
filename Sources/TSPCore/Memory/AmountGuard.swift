@@ -5,16 +5,17 @@ import Foundation
 /// Some harmless sentences are refused too ("a 10k run", "flat 1203"); that is accepted.
 public enum AmountGuard {
     private static let patterns: [NSRegularExpression] = [
-        // A currency sign, word or code anywhere: ₹, $, €, £, ¥, Rs, INR, USD, EUR, GBP, rupees, dollars, euros, paise.
-        #"[₹$€£¥]|\b(?:rs|inr|usd|eur|gbp|rupees?|dollars?|euros?|paise)\b"#,
-        // A number with an amount suffix, or the Indian "/-": 50k, 10 L, 2.5 cr, 999/-.
-        #"\d\s*(?:/-|(?:k|l|cr)\b)"#,
+        // A currency sign, word or code anywhere: ₹, $, €, £, ¥, Rs, INR, USD, EUR, GBP, rupees, dollars, euros, paise, bucks.
+        #"[₹$€£¥]|\b(?:rs|inr|usd|eur|gbp|rupees?|dollars?|euros?|paise|bucks?)\b"#,
+        // A number with an amount suffix, or the Indian "/-": 50k, 10 L, 2.5 cr, 12 LPA, 999/-.
+        #"\d\s*(?:/-|(?:k|l|cr|lpa)\b)"#,
         // A number word: hundred, thousand, lakh, crore, million, billion.
         #"\b(?:hundreds?|thousands?|lakhs?|lacs?|crores?|millions?|billions?)\b"#,
         // Digits grouped in thousands, Indian or Western: 1,00,000 or 100,000 (and 1,000).
         #"(?<![\d.,])\d{1,3}(?:,\d{2})*(?:,\d{3})+(?!\d)"#,
-        // A bare number of 4 or more digits that isn't a year from 1900 to 2099.
-        #"(?<![\d.,])(?!(?:19|20)\d{2}(?![\d.,]))\d{4,}"#,
+        // A bare number of 4 or more digits that isn't a year from 1900 to 2099 (a year may end a sentence or clause:
+        // "in 2031." or "In 2027, …"; "2031.5" is not a year).
+        #"(?<![\d.,])(?!(?:19|20)\d{2}(?!\d|[.,]\d))\d{4,}"#,
     ].map { try! NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
 
     public static func holdsAmount(_ text: String) -> Bool {
