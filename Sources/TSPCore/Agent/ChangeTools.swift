@@ -92,15 +92,20 @@ public enum ChangeTools {
         return false
     }
 
-    /// A plain yes: a yes word or phrase, and no no. Claude judges the answer too; this only stops a delete going
-    /// through on anything that isn't one.
+    /// A plain yes: a yes word or phrase, and nothing that says no, holds back or asks. Any question mark, and any no
+    /// word anywhere (in English or Hindi), means it is not a yes. Claude judges the answer too; this only stops a held
+    /// change going through on anything that isn't one.
     static func saysYes(_ text: String) -> Bool {
-        let words = text.lowercased().split { !$0.isLetter && $0 != "'" }.map(String.init)
+        // The Mac types curly apostrophes, so "don’t" is read the same as "don't".
+        let plain = text.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
+        guard !plain.contains("?") else { return false }
+        let words = plain.split { !$0.isLetter && $0 != "'" }.map(String.init)
+        let noWords: Set<String> = ["no", "nope", "not", "never", "don't", "dont", "didn't", "didnt", "isn't", "won't", "can't", "shouldn't",
+                                    "wait", "stop", "cancel", "keep", "hold", "later", "nahi", "nahin", "na", "mat", "ruko", "unsure"]
+        guard !words.contains(where: noWords.contains) else { return false }
+        let yesWords: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "confirmed", "haan", "han", "theek"]
+        if words.contains(where: yesWords.contains) { return true }
         let joined = " " + words.joined(separator: " ") + " "
-        if words.first == "no" || words.first == "nope" { return false }
-        for no in [" don't ", " dont ", " do not ", " not now ", " cancel ", " keep it ", " stop ", " wait "] where joined.contains(no) { return false }
-        let yes = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "confirmed", "haan", "ha", "y"]
-        if words.contains(where: yes.contains) { return true }
         return [" go ahead ", " do it ", " delete it ", " remove it ", " undo it ", " please do "].contains { joined.contains($0) }
     }
 
