@@ -4,9 +4,10 @@ import Foundation
 /// settling a "not sure" item, deleting a record, and undoing one of its own changes.
 ///
 /// Every change is one batch in the app's change history, marked as the assistant's, with the reason it gave, so History
-/// shows it and the usual Undo works. A change can carry "not sure", which puts a card in "Needs you". A delete, or an
-/// undo, waits for Harsh's yes: the first request is held, and the same request goes through only when his next message
-/// says yes (Harsh, 2026-11-15: deletes, and changes to more than 10 records at once, are asked about in the chat first).
+/// shows it and the usual Undo works. A change can carry "not sure", which puts a card in "Needs you". A delete, a
+/// removal from the watchlist, or an undo is held: the app itself asks Harsh "Do you want to ...?" on a card with Yes
+/// and No, and only his press of Yes carries it out (Harsh, 2026-11-15: "the app itself asks me, "Do you want to delete
+/// this?" and this gives me two options: yes or no"). Nothing typed, by him or in a tool answer, can release it.
 public enum ChangeTools {
     public static let all: [AgentTool] = [changeWatchlist, settleNeedsYou, deleteRecord, undoChange]
 
@@ -14,7 +15,6 @@ public enum ChangeTools {
 
     static let reasonField = ToolSchema.text("In a few words, why this change: usually what Harsh asked, in his words.")
     static let notSureField = ToolSchema.text("Only if you are not sure this is right: what you are unsure of. Harsh then gets a card to check it.")
-    static let confirmedField: JSONValue = ["type": "boolean", "description": "true only when sending the same request again after Harsh said yes to it in his latest message."]
 
     static func reason(_ input: ToolInput) throws -> String {
         guard let r = try input.string("reason") else { throw ToolError.badInput("reason is needed: say in a few words why, usually what Harsh asked.") }
@@ -50,69 +50,26 @@ public enum ChangeTools {
         return (id, row.name ?? "")
     }
 
-    /// A delete waits for Harsh's yes. Not confirmed: nothing changes, and the answer says what to ask him. Confirmed: it
-    /// goes through only if this same request was held while answering his previous message and his latest message says
-    /// yes; otherwise it is refused, so nothing in a tool answer or a record can confirm a delete on his behalf.
-    static func held(_ name: String, _ input: ToolInput, _ ctx: AgentContext, ask: String) throws -> JSONValue? {
-        let request = what(input.raw)
-        guard try input.bool("confirmed") == true else {
-            return ["held": true, "changed": false, "ask_harsh": .string("\(ask) Nothing changes until he says yes in his next message.")]
-        }
-        guard heldThenAnswered(name, request, in: ctx.transcript) else {
-            throw ToolError.badInput("Harsh hasn't said yes to this yet. Ask him in your answer, and send the same request with confirmed true only after his next message says yes.")
-        }
-        return nil
-    }
-
-    /// What a request changes, without the words around it (its reason, a doubt, the confirmation), so a resend with a
-    /// reworded reason is still the same request.
-    static func what(_ raw: [String: JSONValue]) -> [String: JSONValue] {
-        raw.filter { !["confirmed", "reason", "not_sure"].contains($0.key) }
-    }
-
-    /// Whether Harsh said yes to this request: it was held while answering his previous message, and his latest message
-    /// (the next one he wrote, a user message with words, not tool results or a note from the app) says yes. A hold
-    /// from further back, or one answered with anything but a yes, doesn't count.
-    static func heldThenAnswered(_ name: String, _ request: [String: JSONValue], in transcript: [ChatMessage]) -> Bool {
-        let fromHarsh = transcript.indices.filter { transcript[$0].role == "user" && transcript[$0].content.contains { $0["type"]?.string == "text" } }
-        guard let latest = fromHarsh.last, saysYes(transcript[latest].text) else { return false }
-        let previous = fromHarsh.dropLast().last ?? -1
-        var heldIds = Set<String>()
-        for i in transcript.indices where i > previous && i < latest {
-            let m = transcript[i]
-            for use in m.toolUses where use["name"]?.string == name && use["input"]?["confirmed"]?.bool != true {
-                if what(use["input"]?.object ?? [:]) == request, let id = use["id"]?.string { heldIds.insert(id) }
+    /// Holds a change for Harsh's Yes or No. The request is saved as a held change, the card in the Ask tab asks
+    /// `question` with Yes and No, and nothing changes now. Returns nil (go ahead) only when the app is carrying out this
+    /// very held change because Harsh pressed Yes: that is set by the app, never by anything Claude sends.
+    static func hold(_ name: String, _ input: ToolInput, _ ctx: AgentContext, question: String) async throws -> JSONValue? {
+        if let releasing = ctx.releasing {
+            // Carrying out a held change: it must be this tool, with exactly what was held.
+            struct Row: Decodable { let tool: String; let input: JSONValue }
+            guard let row = try await ctx.store.db.row(Row.self, "select tool, input from held_changes where id = $1 and status = 'releasing'",
+                                                       [.int(releasing)]),
+                  row.tool == name, row.input == .object(input.raw) else {
+                throw ToolError.badInput("This isn't the change Harsh said yes to.")
             }
-            for block in m.content where m.role == "user" && block["type"]?.string == "tool_result" && block["is_error"] == nil {
-                guard let id = block["tool_use_id"]?.string, heldIds.contains(id),
-                      let answer = block["content"]?.string.flatMap(JSONValue.parse) else { continue }
-                if answer["held"] == true { return true }
-            }
+            return nil
         }
-        return false
-    }
-
-    /// A plain yes, and nothing else: every word of the reply must come from a short list of yes words and the few
-    /// words that go with them ("yes", "ok, delete it", "haan ji, kar do"), with at least one yes or go-ahead, and no
-    /// question mark. Anything more ("ok, leave it", "ok let me think", "is that ok") is not a yes, and the assistant
-    /// asks again. Claude judges the answer too; this only stops a held change going through on anything less.
-    static func saysYes(_ text: String) -> Bool {
-        // The Mac types curly apostrophes, so "that’s" is read the same as "that's".
-        let plain = text.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
-        guard !plain.contains("?"), !plain.contains("？") else { return false }
-        let words = plain.split { !($0.isLetter || $0.isNumber) && $0 != "'" }.map(String.init)
-        guard !words.isEmpty else { return false }
-        let yes: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "confirm", "confirmed", "proceed",
-                                "absolutely", "definitely", "correct", "haan", "han", "ji", "theek"]
-        let goAhead: Set<String> = ["go", "do", "delete", "remove", "undo", "kar", "karo"]
-        let alongside: Set<String> = ["please", "ahead", "it", "them", "that's", "thats", "fine", "right", "now", "thanks", "thank", "you",
-                                      "hai", "do", "go"]
-        guard words.allSatisfy({ yes.contains($0) || goAhead.contains($0) || alongside.contains($0) }) else { return false }
-        if words.contains(where: yes.contains) { return true }
-        // No yes word: only a whole go-ahead, such as "do it", "go ahead", "delete it", "kar do" or "please do".
-        let joined = words.joined(separator: " ")
-        return ["do it", "go ahead", "delete it", "remove it", "undo it", "kar do", "karo", "please do", "please go ahead",
-                "please delete it", "please remove it", "please undo it"].contains(joined)
+        let held = try await ctx.store.db.transaction { tx in
+            try await tx.insert("held_changes", ["tool": .string(name), "input": .object(input.raw), "ask": .string(question)])
+        }
+        ctx.changes.addHeld(held)
+        return ["held": true, "changed": false, "held_id": .int(held), "question": .string(question),
+                "note": "Nothing has changed. The app asks Harsh this with Yes and No buttons under your answer, and only his press of Yes carries it out. Tell him in a short sentence what is waiting for him. If he answers in words, point him to the buttons."]
     }
 
     static func done(_ change: (batch: Int, record: Int?), _ what: String) -> JSONValue {
@@ -124,7 +81,7 @@ public enum ChangeTools {
 
     static let changeWatchlist = AgentTool(
         name: "change_watchlist",
-        description: "Add, edit or remove an item on the watchlist: a share, fund, gold or a property area the family is thinking of buying. Removing waits for Harsh's yes. A property area is only a locality and a city, never a house or plot number.",
+        description: "Add, edit or remove an item on the watchlist: a share, fund, gold or a property area the family is thinking of buying. Removing waits for Harsh to press Yes on the app's question. A property area is only a locality and a city, never a house or plot number.",
         inputSchema: ToolSchema.object([
             "action": ToolSchema.choice(["add", "edit", "remove"], "What to do."),
             "id": ToolSchema.integer("For edit or remove: the item's id from find_records kind watchlist."),
@@ -138,7 +95,7 @@ public enum ChangeTools {
             "buy_at": ToolSchema.number("A price Harsh would like to buy at, in rupees."),
             "bought_on": ToolSchema.text("The date it was bought, as YYYY-MM-DD, once it is bought."),
             "still_watching": ["type": "boolean", "description": "false to stop watching it without removing it."],
-            "reason": reasonField, "not_sure": notSureField, "confirmed": confirmedField,
+            "reason": reasonField, "not_sure": notSureField,
         ], required: ["action", "reason"]),
         strict: true, changes: true
     ) { input, ctx in
@@ -167,7 +124,7 @@ public enum ChangeTools {
             return done(made, "Changed \(name) on the watchlist.")
         default:
             let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
-            if let ask = try held("change_watchlist", input, ctx, ask: "Ask Harsh whether to remove \(name) from the watchlist.") { return ask }
+            if let ask = try await hold("change_watchlist", input, ctx, question: "Remove \(name) from the watchlist?") { return ask }
             let made = try await change(ctx, "Remove from watchlist: \(name)", reason: why, table: "watchlist") { tx in
                 try await Store.removeRows("watchlist", id: id, in: tx)
                 return nil
@@ -233,11 +190,11 @@ public enum ChangeTools {
 
     static let deleteRecord = AgentTool(
         name: "delete_record",
-        description: "Delete one record. Always held for Harsh's yes first: send it, ask him, and send the same request with confirmed true only after his next message says yes. kind gold is a gold or silver piece (its id); a gold fund or bond is a holding (its holding_id). Deleting an account also deletes its transactions and balances; a property its owners and papers; a holding its transactions. Undo brings them back. A watchlist item is removed with change_watchlist.",
+        description: "Delete one record. It is always held: the app asks Harsh with Yes and No buttons, and it is deleted only when he presses Yes. kind gold is a gold or silver piece (its id); a gold fund or bond is a holding (its holding_id). Deleting an account also deletes its transactions and balances; a property its owners and papers; a holding its transactions. Undo brings them back. A watchlist item is removed with change_watchlist.",
         inputSchema: ToolSchema.object([
             "kind": ToolSchema.choice(deletable.keys.sorted(), "What kind of record."),
             "id": ToolSchema.integer("The record's id from a find tool."),
-            "reason": reasonField, "confirmed": confirmedField,
+            "reason": reasonField,
         ], required: ["kind", "id", "reason"]),
         strict: true, changes: true
     ) { input, ctx in
@@ -251,7 +208,7 @@ public enum ChangeTools {
             throw ToolError.badInput("This account still has holdings in it. They need deleting or moving to another account first.")
         }
         let what = named.isEmpty ? "this \(place.words)" : "the \(place.words) \"\(named.prefix(80))\""
-        if let ask = try held("delete_record", input, ctx, ask: "Ask Harsh whether to delete \(what).") { return ask }
+        if let ask = try await hold("delete_record", input, ctx, question: "Delete \(what)?") { return ask }
         let made = try await change(ctx, "Delete \(place.words): \(named.prefix(60))", reason: why, table: place.table) { tx in
             try await Store.removeRows(place.table, id: id, in: tx)
             return nil
@@ -263,8 +220,8 @@ public enum ChangeTools {
 
     static let undoChange = AgentTool(
         name: "undo_change",
-        description: "Undo one of your own earlier changes, by its change_id (from the change's answer or recent_changes). Held for Harsh's yes first, like a delete, since an undo can remove records. Harsh can undo any change himself in History.",
-        inputSchema: ToolSchema.object(["change_id": ToolSchema.integer("The change to undo."), "reason": reasonField, "confirmed": confirmedField],
+        description: "Undo one of your own earlier changes, by its change_id (from the change's answer or recent_changes). Held like a delete, since an undo can remove records: the app asks Harsh with Yes and No buttons. Harsh can undo any change himself in History.",
+        inputSchema: ToolSchema.object(["change_id": ToolSchema.integer("The change to undo."), "reason": reasonField],
                                        required: ["change_id", "reason"]),
         strict: true, changes: true
     ) { input, ctx in
@@ -274,7 +231,7 @@ public enum ChangeTools {
             throw ToolError.badInput("Only your own changes can be undone here. Harsh can undo any change in History.")
         }
         let label = try await ctx.store.db.scalarText("select label from batches where id = $1", [.int(id)]) ?? "the change"
-        if let ask = try held("undo_change", input, ctx, ask: "Ask Harsh whether to undo \"\(label)\".") { return ask }
+        if let ask = try await hold("undo_change", input, ctx, question: "Undo \"\(label)\"?") { return ask }
         do {
             // The undo is its own batch, saved with the reason in one go, and linked to the chat like any change.
             let (_, undo) = try await ctx.store.undo(batch: id, assistantReason: why)

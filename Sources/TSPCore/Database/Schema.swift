@@ -9,7 +9,30 @@ public enum Schema {
         "loans", "review_items", "category_rules", "watchlist",
     ]
 
-    public static let migrations: [String] = [migration1, migration2, migration3, migration4, migration5]
+    public static let migrations: [String] = [migration1, migration2, migration3, migration4, migration5, migration6]
+
+    /// Changes the assistant may not make on its own: a delete, a removal from the watchlist, an undo, or a change to more
+    /// than 10 records at once. Each waits here until Harsh presses Yes or No on the app's own question in the Ask tab
+    /// (Harsh, 2026-11-15: "the app itself asks me, "Do you want to delete this?" and this gives me two options: yes or
+    /// no"). Nothing typed releases one. A held change goes with its chat when the chat is deleted.
+    static let migration6 = """
+    create table held_changes (
+      id serial primary key,
+      chat_id int references chats(id) on delete cascade,
+      message_id bigint references chat_messages(id) on delete set null,
+      tool text not null,                 -- the change tool that asked
+      input jsonb not null,               -- what it asked for, run as it is when Harsh presses Yes
+      ask text not null,                  -- the question the card shows, such as: Delete the fixed deposit "Test Bank"?
+      status text not null default 'waiting',
+      batch_id bigint references batches(id),
+      result text,                        -- what happened, in plain words
+      told boolean not null default false,   -- the assistant has been told how it was answered
+      created_at timestamptz not null default now(),
+      decided_at timestamptz,
+      check (status in ('waiting', 'releasing', 'done', 'declined', 'failed'))
+    );
+    create index held_changes_chat on held_changes(chat_id);
+    """
 
     /// The assistant's tables (the AI agent build plan, step 1). The watchlist is a record like any other: its changes
     /// are logged and can be undone. Chats are not: deleting a chat removes it for good, after one check (Harsh,
