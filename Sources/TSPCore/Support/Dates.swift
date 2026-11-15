@@ -26,6 +26,11 @@ public enum Dates {
         return formatter("yyyy-MM-dd").date(from: String(s.prefix(10)))
     }
 
+    /// The full date with its weekday: "Sunday 15 November 2026".
+    public static func long(_ iso: String) -> String {
+        parseISO(iso).map { formatter("EEEE d MMMM yyyy").string(from: $0) } ?? iso
+    }
+
     /// Friendly short date: "10 Nov" this year, "10 Nov 2025" otherwise.
     public static func short(_ iso: String?) -> String {
         guard let d = parseISO(iso) else { return "—" }
