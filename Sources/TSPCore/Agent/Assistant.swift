@@ -94,6 +94,7 @@ public struct Assistant: Sendable {
     ///
     /// One question at a time in a chat: a second one while the first is still being answered is refused, so the two
     /// never mix. If the question fails after a new chat was made for it, the error is an `AskFailure` naming that chat.
+    /// A question that is stopped ends with a plain `CancellationError` either way.
     public func ask(_ question: Question, in chat: Int? = nil, onText: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Outcome {
         let progress = Progress()
         defer { progress.claimed.forEach(ChatsInUse.shared.release) }
@@ -104,6 +105,8 @@ public struct Assistant: Sendable {
         do {
             return try await answer(question, in: chat, progress: progress, onText: onText)
         } catch {
+            // A question Harsh stopped ends the same quiet way, whether or not a new chat was made for it.
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
             if chat == nil, let made = progress.chat { throw AskFailure(chat: made, underlying: error) }
             throw error
         }

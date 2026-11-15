@@ -177,10 +177,14 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(all.suffix(3).map(\.role), ["user", "system", "assistant"])
         XCTAssertEqual(all[all.count - 2].text, AssistantInstructions.figuresChanged)
 
-        // Same day, nothing changed: no note at all.
+        // Same day, nothing changed: no note at all. The day's date note is still in the chat sent, and the instructions
+        // say it holds until a newer one, so the date stays known.
         _ = try await assistant.ask(.init("Third question"), in: chat)
         all = try await assistant.messages(in: chat)
         XCTAssertEqual(all.suffix(2).map(\.role), ["user", "assistant"])
+        let sent = try XCTUnwrap(model.requests.last).messages
+        XCTAssertEqual(Assistant.lastDate(in: sent), "2026-11-15")
+        XCTAssertTrue(AssistantInstructions.text.contains("Today's date holds until a newer date note"))
 
         // The next day, nothing changed: the new date only. "Think harder" goes to Fable 5.2 at high effort.
         day.value = "2026-11-16"
@@ -489,6 +493,35 @@ final class AssistantTests: XCTestCase {
         }
         let rows = try await costs(engine.db)
         XCTAssertEqual(rows.count, 1, "what it spent still counts")
+        await engine.stop()
+    }
+
+    /// A question stopped after its first round made a new chat ends just as quietly.
+    func testANewChatStoppedAfterItsFirstRoundEndsQuietly() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let model = StandInAssistant([
+            StandInAssistant.use([("overview", [:])]),
+            { _ in
+                do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch {
+                    throw PaidFailure(error: .http(0, error.localizedDescription), attempts: [.init(model: "claude-opus-5-5", usage: StandInAssistant.usage)])
+                }
+                throw URLError(.timedOut)
+            },
+        ])
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        let task = Task { try await assistant.ask(.init("Made up question")) }
+        for _ in 0..<50 where model.requests.count < 2 { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertEqual(model.requests.count, 2, "the first round was saved and the second request began")
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("the stopped question doesn't answer")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "ends quietly, not as \(error)")
+        }
+        let saved = try await engine.db.scalarInt("select count(*)::int from chat_messages")
+        XCTAssertEqual(saved, 4, "the first round stays saved")
         await engine.stop()
     }
 
