@@ -23,9 +23,12 @@ public final class Engine: @unchecked Sendable {
     public private(set) var backup: BackupManager!
     /// The weekly half-price reading of uploaded files; nil where files are read at once (tests, the sample family).
     public private(set) var weekly: WeeklyReader?
-    /// The agent's long-term memory; nil while it is unavailable (it couldn't be set up).
-    public private(set) var memory: MemoryStore?
+    /// The agent's long-term memory; nil while it is unavailable (it couldn't be set up). A restore replaces it while the
+    /// assistant may be reading it, so it is read and replaced under a lock.
+    public var memory: MemoryStore? { memoryLock.withLock { memoryStore } }
     public var memoryAvailable: Bool { memory != nil }
+    private let memoryLock = NSLock()
+    private var memoryStore: MemoryStore?
     let model: ReadingModel
     let batches: BatchReading?
     /// Set only for the made-up sample family: its mailboxes are folders of made-up emails, never real ones.
@@ -50,7 +53,8 @@ public final class Engine: @unchecked Sendable {
         try server.start()
         db = DB(socketPath: server.socketPath, user: server.user, database: server.databaseName)
         try await Schema.migrate(db)
-        memory = await MemorySchema.start(db, paths: paths)
+        let started = await MemorySchema.start(db, paths: paths)
+        memoryLock.withLock { memoryStore = started }
         store = Store(db: db)
         reader = DocumentReader(db: db, paths: paths, secrets: secrets, model: model)
         mail = MailService(db: db, secrets: secrets, reader: reader, sampleMail: sampleMail)
@@ -69,7 +73,8 @@ public final class Engine: @unchecked Sendable {
     /// A restore that fails part-way may already have swapped the database in, so memory is set up again either way.
     func restoring(_ restore: () throws -> Void) async throws {
         let result = Result { try restore() }
-        memory = await MemorySchema.start(db, paths: paths)
+        let started = await MemorySchema.start(db, paths: paths)
+        memoryLock.withLock { memoryStore = started }
         try result.get()
     }
 
