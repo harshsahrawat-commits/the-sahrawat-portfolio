@@ -555,12 +555,16 @@ final class MemoryTests: XCTestCase {
         try await t.db.execute("insert into memory_edits (note_id, who, action, after) select note_id, 'agent', 'remember', jsonb_build_object('body', body) from memory_notes")
         try await t.db.execute("analyze")
 
-        // One warm-up call, then five timed ones. The fastest shows what the code can do; the slower ones show how busy
-        // the Mac was (a load average of 6 to 8 once pushed a single timing past 0.1 s), so the fastest is held to 0.1 s.
+        // The read's own time in the database (issue #60): the fastest of five EXPLAIN ANALYZE readings of the very query
+        // current() runs is held to 0.1 s, so a busy Mac can't fail it. The wall-clock read, which a busy Mac slows, is a
+        // loose backstop (1 s) for the app's own decoding.
         let warm = try await m.current(on: "2026-11-14")
         XCTAssertEqual(warm.count, 10000)
-        var times: [TimeInterval] = []
+        var database: [Double] = [], times: [TimeInterval] = []
         for _ in 0..<5 {
+            let plan = try await t.db.jsonText("explain (analyze, format json) " + MemoryStore.asJSON(MemoryStore.currentNotesSQL),
+                                               [.text("2026-11-14"), .opt(Int?.none)])
+            database.append((JSONValue.parse(plan)?.array?.first?["Execution Time"]?.double ?? .infinity) / 1000)
             let clock = Date()
             let now = try await m.current(on: "2026-11-14")
             times.append(Date().timeIntervalSince(clock))
@@ -570,9 +574,12 @@ final class MemoryTests: XCTestCase {
         let clock = Date()
         try await m.forget(5000)
         let forgetTime = Date().timeIntervalSince(clock)
-        print("Memory speed with 10,000 notes: current() " + times.map { String(format: "%.0f", $0 * 1000) }.joined(separator: ", ")
-              + String(format: " ms (fastest %.0f ms), forget() %.0f ms", (times.min() ?? 0) * 1000, forgetTime * 1000))
-        XCTAssertLessThan(times.min() ?? .infinity, 0.1)
+        print("Memory speed with 10,000 notes: in the database " + database.map { String(format: "%.0f", $0 * 1000) }.joined(separator: ", ")
+              + String(format: " ms (fastest %.0f ms); current() ", (database.min() ?? 0) * 1000)
+              + times.map { String(format: "%.0f", $0 * 1000) }.joined(separator: ", ")
+              + String(format: " ms (fastest %.0f ms); forget() %.0f ms", (times.min() ?? 0) * 1000, forgetTime * 1000))
+        XCTAssertLessThanOrEqual(database.min() ?? .infinity, 0.1, "the database's own time for the read")
+        XCTAssertLessThan(times.min() ?? .infinity, 1, "the whole read, as a loose backstop")
         XCTAssertLessThan(forgetTime, 3)
         let left = try await t.db.scalarInt("select count(*) from memory_notes")
         XCTAssertEqual(left, 9999)
