@@ -63,7 +63,8 @@ final class AskModel: ObservableObject {
 
     var busy: Bool { asking != nil }
 
-    func send(with assistant: Assistant, pageNote: String, page: String, person: Int?, after: @escaping () async -> Void) {
+    func send(with assistant: Assistant, pageNote: String, page: String?, person: Int?, after: @escaping () async -> Void,
+              saved: @escaping () -> Void = {}) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
         draft = ""
@@ -110,6 +111,7 @@ final class AskModel: ObservableObject {
             (self.messages, self.changes, self.held) = loaded
             self.asking = nil
             self.streamed = ""
+            saved()
             if self.changes.count != changesBefore { await after() }
         }
     }
@@ -189,8 +191,13 @@ final class AskModel: ObservableObject {
 struct AskPanel: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var ask: AskModel
+    /// The full Your Chats screen, rather than the Ask tab beside a page.
+    let full: Bool
 
-    init() { _ask = ObservedObject(wrappedValue: AppState.askModel) }
+    init(model: AskModel? = nil, full: Bool = false) {
+        _ask = ObservedObject(wrappedValue: model ?? AppState.askModel)
+        self.full = full
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -273,7 +280,8 @@ struct AskPanel: View {
     var starters: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Ask about anything in TSP").font(.tsp(16, 800))
-            Text("It knows which page you're on and whose figures are showing.").font(.small).foregroundStyle(Color.muted)
+            Text(full ? "It looks things up in your records, for everyone or for the person chosen at the top."
+                      : "It knows which page you're on and whose figures are showing.").font(.small).foregroundStyle(Color.muted)
             ForEach(["What is the family worth today?", "Which deposits mature in the next 90 days?", "Watch Example Share for me"], id: \.self) { s in
                 Button { ask.draft = s } label: {
                     Text(s).font(.tsp(13.5, 650)).multilineTextAlignment(.leading)
@@ -329,6 +337,17 @@ struct AskPanel: View {
 
     var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if !full, let chat = ask.chat, !ask.busy {
+                // Carries this chat on, full screen, in Your Chats.
+                HStack {
+                    Spacer(minLength: 0)
+                    Button { app.openChat(chat) } label: {
+                        HStack(spacing: 4) { Text("Open in Your Chats"); Icon(name: "right", size: 12, weight: 2.4) }
+                            .font(.tsp(12.5, 750)).underline()
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             TextField("Ask a question", text: $ask.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.tsp(14, 600))
@@ -349,6 +368,7 @@ struct AskPanel: View {
                 }
                 .buttonStyle(.smallPlain)
                 .disabled(ask.busy || ask.chat == nil)
+
                 Spacer(minLength: 0)
                 if ask.busy {
                     Button("Stop") { ask.stop() }.buttonStyle(.smallCoral)
@@ -361,8 +381,12 @@ struct AskPanel: View {
     }
 
     func send() {
-        ask.send(with: app.assistant, pageNote: app.pageNote(), page: app.screen.rawValue, person: app.person) {
+        // In Your Chats no page is open: the note says so, and the chat isn't labelled with a page.
+        let note = full ? AssistantInstructions.chatsNote(person: app.person.map { app.label(for: $0) }) : app.pageNote()
+        ask.send(with: app.assistant, pageNote: note, page: full ? nil : app.screen.rawValue, person: app.person) {
             await app.afterChange()
+        } saved: {
+            app.chatList += 1
         }
     }
 }
@@ -441,6 +465,159 @@ struct HeldCard: View {
         HStack(spacing: 8) {
             Button("Yes") { answer(true) }.buttonStyle(.smallInk)
             Button("No") { answer(false) }.buttonStyle(.smallPlain)
+        }
+    }
+}
+
+/// The Your Chats screen: one chat at a time, full screen, in the style of Claude and ChatGPT, at an easy reading width.
+struct ChatScreen: View {
+    @EnvironmentObject var app: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Your Chats").font(.pageTitle)
+            AskPanel(model: AppState.chatsModel, full: true)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// "Your Chats" in the side menu: New chat, Search chats, then every chat, newest first. A chat begun in the Ask tab is
+/// labelled with its page. Right-click to rename or delete; deleting asks once, then the chat is gone for good.
+struct YourChatsList: View {
+    @EnvironmentObject var app: AppState
+    let wide: Bool
+    /// Told how many chats the list holds each time it loads.
+    var loaded: (Int) -> Void = { _ in }
+    /// Asked to bring the search box and its results into view.
+    var reveal: () -> Void = {}
+    /// Told when the full list appears, as the menu widens.
+    var shown: () -> Void = {}
+    /// Watched so the open chat's highlight follows New chat and a switch of chats.
+    @ObservedObject private var chatsModel = AppState.chatsModel
+    @AppStorage("tsp.chatsOpen") private var open = true
+    @State private var chats: [Assistant.ChatSummary] = []
+    @State private var search = ""
+    @State private var hits: [ChatSearchHit] = []
+    @State private var renaming: Assistant.ChatSummary?
+    @State private var newTitle = ""
+    @State private var deleting: Assistant.ChatSummary?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if wide {
+                HStack(spacing: 6) {
+                    Text("Chats").font(.tsp(12.5, 800)).foregroundStyle(Color.muted)
+                    Spacer(minLength: 0)
+                    Button { open.toggle() } label: { Icon(name: open ? "chevLeft" : "chevRight", size: 13, weight: 2.4).rotationEffect(.degrees(open ? -90 : 0)) }
+                        .buttonStyle(.plain)
+                        .help(open ? "Fold the chats away" : "Show the chats")
+                        .accessibilityLabel(open ? "Fold the chats away" : "Show the chats")
+                }
+                .padding(.horizontal, 12).padding(.top, 14)
+                .onAppear { shown() }
+                if open && app.assistantOn {
+                    row(icon: "plus", title: "New chat", on: app.chatScreen && chatsModel.chat == nil) { app.openChat(nil) }
+                    TextField("Search chats", text: $search)
+                        .textFieldStyle(.plain).font(.tsp(13, 600))
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .outlined(10)
+                        .padding(.horizontal, 4)
+                        .id("chatsSearch")
+                    if search.trimmingCharacters(in: .whitespaces).isEmpty {
+                        ForEach(chats) { c in chatRow(c) }
+                    } else {
+                        if hits.isEmpty { Text("No chats match.").font(.small).foregroundStyle(Color.muted).padding(.horizontal, 12) }
+                        ForEach(hits, id: \.chatId) { h in
+                            row(icon: "doc", title: h.title ?? "Chat", detail: h.snippet, on: false) { app.openChat(h.chatId) }
+                        }
+                    }
+                } else if open {
+                    Text("Your chats show here once the assistant is on.").font(.small).foregroundStyle(Color.muted).padding(.horizontal, 12)
+                }
+            }
+            // A folded menu shows no list: its "Your Chats" item under Home opens the chats.
+        }
+        .task(id: "\(app.chatList)-\(app.refresh)-\(app.sampleMode)") { await load() }
+        // Found again when a chat is renamed or deleted, so a result never points at a chat that is gone.
+        .task(id: "\(search)-\(app.chatList)") { await find() }
+        .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Title", text: $newTitle)
+            Button("Save") {
+                if let c = renaming { app.perform { try await app.assistant.rename(chat: c.id, to: newTitle); app.chatList += 1 } }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .alert("Delete this chat?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete", role: .destructive) {
+                if let c = deleting { delete(c) }
+                deleting = nil
+            }
+            Button("Cancel", role: .cancel) { deleting = nil }
+        } message: {
+            Text("It is removed for good. Changes the assistant made from it stay in History.")
+        }
+    }
+
+    func chatRow(_ c: Assistant.ChatSummary) -> some View {
+        let page = c.startedOnPage.flatMap { Screen(rawValue: $0)?.title }
+        return row(icon: "doc", title: c.title, detail: page.map { "From \($0)" },
+                   on: app.chatScreen && chatsModel.chat == c.id) { app.openChat(c.id) }
+            .contextMenu {
+                Button("Rename") { newTitle = c.title; renaming = c }
+                Button("Delete…", role: .destructive) { deleting = c }
+            }
+    }
+
+    func row(icon: String, title: String, detail: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 10) {
+                Icon(name: icon, size: 16, weight: 2.2).frame(width: 20, height: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.tsp(13.5, on ? 800 : 650)).lineLimit(1)
+                    if let detail { Text(detail).font(.tsp(11.5, 600)).foregroundStyle(Color.muted).lineLimit(2) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(on ? Color.lime : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverable()
+    }
+
+    func load() async {
+        guard app.assistantOn else { chats = []; loaded(0); return }
+        chats = (try? await app.assistant.chats()) ?? []
+        loaded(chats.count)
+    }
+
+    func find() async {
+        let words = search.trimmingCharacters(in: .whitespaces)
+        guard !words.isEmpty, app.assistantOn else { hits = []; return }
+        try? await Task.sleep(nanoseconds: 250_000_000)   // waits for typing to pause
+        guard !Task.isCancelled else { return }
+        hits = (try? await ChatSearch.find(words, limit: 20, in: app.engine.db)) ?? []
+        reveal()
+    }
+
+    func delete(_ c: Assistant.ChatSummary) {
+        let models = [AppState.askModel, AppState.chatsModel]
+        // A chat still answering is left as it is: its answer is still being saved into it.
+        if models.contains(where: { $0.chat == c.id && $0.busy }) {
+            app.show("This chat is still answering. Delete it when it has finished.")
+            return
+        }
+        // A chat open in either place is closed first, so nothing writes to it.
+        for model in models where model.chat == c.id { model.reset() }
+        app.perform("Chat deleted") {
+            try await app.assistant.deleteChat(c.id)
+            app.chatList += 1
         }
     }
 }

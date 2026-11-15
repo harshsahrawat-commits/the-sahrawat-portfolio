@@ -69,7 +69,8 @@ final class AppState: ObservableObject {
     }
     /// The Stocks page's India or US tab, kept while pages are rebuilt (opening Settings once sent it back to India).
     @Published var stocksMarket = "in"
-    @Published var screen: Screen = .home
+    /// Any way of opening a page (the menu, Upload, a Needs you button) leaves the Your Chats screen.
+    @Published var screen: Screen = .home { didSet { if chatScreen { chatScreen = false } } }
     @Published var needs: [NeedsYou] = []
     @Published var refresh = 0
     @Published var busy: String?
@@ -133,6 +134,8 @@ final class AppState: ObservableObject {
     private func adopt(_ outcome: SampleSwitch.Outcome) {
         // A chat belongs to the data it was asked about, so the Ask tab starts afresh on the other side.
         Self.askModel.reset()
+        Self.chatsModel.reset()
+        chatScreen = false
         engine = outcome.engine
         sampleMode = outcome.sample
         UserDefaults.standard.set(outcome.sample, forKey: Self.sampleKey)
@@ -157,6 +160,7 @@ final class AppState: ObservableObject {
 
     private func switchEngine(sample: Bool, working: String) async {
         Self.askModel.stop()
+        Self.chatsModel.stop()
         sheet = nil
         phase = .working(working)
         do {
@@ -189,6 +193,33 @@ final class AppState: ObservableObject {
 
     /// The Ask tab's chat, kept while pages change.
     static let askModel = AskModel()
+    /// The Your Chats screen's chat, apart from the Ask tab's, which keeps its own until its "New chat".
+    static let chatsModel = AskModel()
+
+    /// The Your Chats screen is showing in place of the page. Clicking any page in the side menu goes back to it.
+    @Published var chatScreen = false
+    /// Bumped when a chat is saved, renamed or deleted, so the list in the side menu reloads.
+    @Published var chatList = 0
+
+    /// Opens a chat (or a new one) on the Your Chats screen.
+    func openChat(_ id: Int?) {
+        let model = Self.chatsModel
+        // Already open there: shown as it is (with any message on show), brought up to date when not answering.
+        if model.chat == id {
+            chatScreen = true
+            if !model.busy { Task { await model.reload(with: assistant) } }
+            return
+        }
+        guard !model.busy else {
+            chatScreen = true
+            show("This chat is still answering. Open the other one when it has finished.")
+            return
+        }
+        model.newChat()
+        model.chat = id
+        chatScreen = true
+        Task { await model.reload(with: assistant) }
+    }
 
     /// The assistant for the data being shown. The sample family's is a stand-in that never leaves the Mac.
     var assistant: Assistant { Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil) }
@@ -246,7 +277,7 @@ final class AppState: ObservableObject {
     /// the lock screen, and none can be opened until it is unlocked.
     /// A question being answered is stopped too, so nothing more is asked or changed while the app is locked. A change
     /// already under way finishes and is saved with its chat, so its card and Undo are there after unlocking.
-    func lock() { sheet = nil; Self.askModel.stop(); locked = true }
+    func lock() { sheet = nil; Self.askModel.stop(); Self.chatsModel.stop(); locked = true }
 
     private func observeLocking() {
         let ws = NSWorkspace.shared.notificationCenter

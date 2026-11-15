@@ -58,6 +58,11 @@ public enum AssistantInstructions {
 
     static let datePrefix = "Today's date: "
 
+    /// The note sent with a question asked on the Your Chats screen, where no page is open.
+    public static func chatsNote(person: String?) -> String {
+        "Asked in Your Chats, with no page open; the person chosen at the top is \(person ?? "everyone")."
+    }
+
     /// How Harsh answered one of the app's Yes or No questions, told to the assistant with his next question.
     public static func heldAnswer(_ ask: String, status: String, result: String?) -> String {
         switch status {

@@ -226,6 +226,48 @@ public struct Assistant: Sendable {
     /// Stop reasons that mean the answer reached a length limit.
     static let cutShort: Set<String> = ["max_tokens", "model_context_window_exceeded", "pause_turn"]
 
+    // MARK: Your Chats
+
+    /// A chat's short title from its first question: its first words, on the Mac. (Haiku titles come once the assistant
+    /// is switched on with the real key.)
+    public static func title(for question: String) -> String {
+        let words = question.split(whereSeparator: \.isWhitespace).prefix(8).joined(separator: " ")
+        let short = words.count > 60 ? String(words.prefix(57)) + "..." : words
+        return short.isEmpty ? "New chat" : short
+    }
+
+    /// A chat in the Your Chats list.
+    public struct ChatSummary: Decodable, Identifiable, Sendable {
+        public let id: Int
+        public let title: String
+        /// The page a chat began on in the Ask tab, or nil when begun in Your Chats.
+        public let startedOnPage: String?
+        public let updatedAt: String
+    }
+
+    /// Every chat, newest first.
+    public func chats(limit: Int = 200) async throws -> [ChatSummary] {
+        try await db.rows(ChatSummary.self, """
+        select c.id, coalesce(c.title, 'Chat') as title, c.started_on_page, c.updated_at::text as updated_at
+        from chats c where exists (select 1 from chat_messages m where m.chat_id = c.id)
+        order by c.updated_at desc, c.id desc limit $1
+        """, [.int(limit)])
+    }
+
+    public func rename(chat: Int, to title: String) async throws {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        try await db.execute("update chats set title = $2 where id = $1", [.int(chat), .text(String(clean.prefix(80)))])
+    }
+
+    /// Deletes a chat for good, after Harsh's one "Delete this chat?" check (Harsh, 2026-11-15). Its messages and its
+    /// unanswered questions go with it; changes the assistant made from it stay in History with their reason.
+    public func deleteChat(_ chat: Int) async throws {
+        guard ChatsInUse.shared.claim(chat) else { throw AssistantError.chatBusy }
+        defer { ChatsInUse.shared.release(chat) }
+        try await db.execute("delete from chats where id = $1", [.int(chat)])
+    }
+
     /// A chat's messages, in order, exactly as saved.
     public func messages(in chat: Int) async throws -> [ChatMessage] {
         try await db.rows(ChatMessage.self, "select role, content, model from chat_messages where chat_id = $1 order by seq", [.int(chat)])
@@ -335,7 +377,8 @@ public struct Assistant: Sendable {
                     }
                     id = chat
                 } else {
-                    id = try await tx.insert("chats", ["started_on_page": .from(question.page), "person_id": .from(question.person)])
+                    id = try await tx.insert("chats", ["started_on_page": .from(question.page), "person_id": .from(question.person),
+                                                       "title": .string(Assistant.title(for: question.text))])
                 }
                 var seq = try await tx.scalarInt("select coalesce(max(seq), 0)::int from chat_messages where chat_id = $1", [.int(id)]) ?? 0
                 var asked: Int?
