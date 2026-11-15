@@ -62,6 +62,18 @@ final class AskTabTests: XCTestCase {
         let cards = try await assistant.changes(in: chat)
         XCTAssertEqual(cards.map(\.label), ["Add to watchlist: Example Share", "Remove from watchlist: Example Share"])
 
+        // A Yes cut off part way shows as stuck after a few minutes, and can then be answered again, here with No.
+        _ = try await assistant.ask(.init("Remove Example Share from the watchlist"), in: chat)
+        let heldNow = try await assistant.heldChanges(in: chat)
+        let waiting = try XCTUnwrap(heldNow.last)
+        try await engine.db.execute("update held_changes set status = 'releasing', decided_at = now() - interval '6 minutes' where id = $1",
+                                    [.int(waiting.id)])
+        let stuck = try await assistant.heldChanges(in: chat).last
+        XCTAssertEqual(stuck?.stuck, true)
+        try await assistant.decline(waiting.id)
+        let declined = try await assistant.heldChanges(in: chat).last
+        XCTAssertEqual(declined?.status, "declined")
+
         // The removal's Undo card puts it back.
         let removal = try XCTUnwrap(cards.last)
         _ = try await engine.store.undo(batch: removal.id)

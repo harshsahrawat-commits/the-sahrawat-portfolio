@@ -376,11 +376,15 @@ public struct Assistant: Sendable {
         public let status: String
         public let result: String?
         public let told: Bool
+        /// A Yes that was cut off (the app quit part way) and can be answered again.
+        public let stuck: Bool
     }
 
     public func heldChanges(in chat: Int) async throws -> [HeldChange] {
         try await db.rows(HeldChange.self, """
-        select id, message_id::int as message_id, ask, status, result, told from held_changes where chat_id = $1 order by id
+        select id, message_id::int as message_id, ask, status, result, told,
+               status = 'releasing' and decided_at < now() - interval '5 minutes' as stuck
+        from held_changes where chat_id = $1 order by id
         """, [.int(chat)])
     }
 
@@ -406,7 +410,9 @@ public struct Assistant: Sendable {
             """, [.int(id), .text("It couldn't be done. What it was about may have changed or gone since the question was asked.")])
         }
         guard let row = try await db.row(HeldChange.self, """
-        select id, message_id::int as message_id, ask, status, result, told from held_changes where id = $1
+        select id, message_id::int as message_id, ask, status, result, told,
+               status = 'releasing' and decided_at < now() - interval '5 minutes' as stuck
+        from held_changes where id = $1
         """, [.int(id)]) else { throw AssistantError.chatGone }
         return row
     }
@@ -415,7 +421,8 @@ public struct Assistant: Sendable {
     public func decline(_ id: Int) async throws {
         let text = try await db.jsonText("""
         with u as (update held_changes set status = 'declined', result = 'Nothing changed.', decided_at = now()
-                   where id = $1 and status = 'waiting' returning id)
+                   where id = $1 and (status = 'waiting' or (status = 'releasing' and decided_at < now() - interval '5 minutes'))
+                   returning id)
         select count(*)::text from u
         """, [.int(id)])
         guard text.trimmingCharacters(in: .whitespacesAndNewlines) == "1" else { throw AssistantError.alreadyAnswered }

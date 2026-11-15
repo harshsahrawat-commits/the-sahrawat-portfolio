@@ -48,6 +48,8 @@ final class AskModel: ObservableObject {
     @Published var changes: [Assistant.ChatChange] = []
     /// The app's own Yes or No questions in this chat (a delete, a removal or an undo waiting for Harsh).
     @Published var held: [Assistant.HeldChange] = []
+    /// Questions being answered right now, so their buttons can't be pressed twice.
+    @Published var answering: Set<Int> = []
     @Published var draft = ""
     @Published var thinkHarder = false
     /// The question being answered, and the answer's words so far.
@@ -153,26 +155,33 @@ final class AskModel: ObservableObject {
     nonisolated static func load(_ chat: Int?, with assistant: Assistant) async
         -> ([Assistant.SavedMessage], [Assistant.ChatChange], [Assistant.HeldChange]) {
         guard let chat else { return ([], [], []) }
-        return ((try? await assistant.savedMessages(in: chat)) ?? [], (try? await assistant.changes(in: chat)) ?? [],
-                (try? await assistant.heldChanges(in: chat)) ?? [])
+        async let messages = try? assistant.savedMessages(in: chat)
+        async let changes = try? assistant.changes(in: chat)
+        async let held = try? assistant.heldChanges(in: chat)
+        return (await messages ?? [], await changes ?? [], await held ?? [])
     }
 
     /// Harsh's answer to one of the app's questions: Yes carries the held change out, No leaves everything as it is.
     func answer(_ held: Assistant.HeldChange, yes: Bool, with assistant: Assistant, after: @escaping () async -> Void) {
-        let mine = generation
+        guard !answering.contains(held.id) else { return }
+        answering.insert(held.id)
+        problem = nil
         Task { [weak self] in
+            var changed = false
             var problem: String?
             do {
-                if yes { try await assistant.release(held.id) } else { try await assistant.decline(held.id) }
+                if yes { changed = try await assistant.release(held.id).status == "done" } else { try await assistant.decline(held.id) }
+            } catch AssistantError.alreadyAnswered {
+                // Answered already (a second press): the card shows how; nothing to report.
             } catch {
-                problem = error.localizedDescription
+                problem = "That didn't go through. Try again in a moment."
             }
-            let chat = self?.chat
-            let loaded = await AskModel.load(chat, with: assistant)
-            guard let self, self.generation == mine else { return }
-            (self.messages, self.changes, self.held) = loaded
+            // Other pages show the change even if the chat was left meanwhile.
+            if changed { await after() }
+            guard let self else { return }
+            self.answering.remove(held.id)
             if let problem { self.problem = problem }
-            await after()
+            await self.reload(with: assistant)
         }
     }
 }
@@ -229,7 +238,8 @@ struct AskPanel: View {
         var out: [Int: [Card]] = [:]
         let msgs = ask.messages
         func anchor(_ messageId: Int?) -> Int? {
-            guard let start = msgs.firstIndex(where: { $0.id == messageId }) else { return nil }
+            // A card whose message is unknown goes at the end of the chat, so it is never lost.
+            guard let start = msgs.firstIndex(where: { $0.id == messageId }) else { return msgs.last?.id }
             var anchor = msgs[start].id
             for m in msgs[start...].dropFirst() {
                 if m.role == "user" && !m.message.text.isEmpty { break }
@@ -293,7 +303,7 @@ struct AskPanel: View {
             ForEach(cards[m.id] ?? []) { card in
                 switch card {
                 case .change(let c): ChangeCard(change: c)
-                case .held(let h): HeldCard(held: h) { yes in
+                case .held(let h): HeldCard(held: h, busy: ask.answering.contains(h.id)) { yes in
                     ask.answer(h, yes: yes, with: app.assistant) { await app.afterChange() }
                 }
                 }
@@ -391,6 +401,7 @@ struct ChangeCard: View {
 /// Yes here carries it out; nothing typed in the chat does.
 struct HeldCard: View {
     let held: Assistant.HeldChange
+    var busy = false
     let answer: (Bool) -> Void
 
     var body: some View {
@@ -405,11 +416,13 @@ struct HeldCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             switch held.status {
+            case _ where busy:
+                Chip(text: "Working", icon: "clock", size: 11)
             case "waiting":
-                HStack(spacing: 8) {
-                    Button("Yes") { answer(true) }.buttonStyle(.smallInk)
-                    Button("No") { answer(false) }.buttonStyle(.smallPlain)
-                }
+                buttons
+            case "releasing" where held.stuck:
+                Text("That didn't finish last time. Answer again:").font(.small).foregroundStyle(Color.muted)
+                buttons
             case "releasing":
                 Chip(text: "Working", icon: "clock", size: 11)
             case "done":
@@ -422,5 +435,12 @@ struct HeldCard: View {
         }
         .padding(10)
         .outlined(12, dashed: held.status == "waiting")
+    }
+
+    var buttons: some View {
+        HStack(spacing: 8) {
+            Button("Yes") { answer(true) }.buttonStyle(.smallInk)
+            Button("No") { answer(false) }.buttonStyle(.smallPlain)
+        }
     }
 }

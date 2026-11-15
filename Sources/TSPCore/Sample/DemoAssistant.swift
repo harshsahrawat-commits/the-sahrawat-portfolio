@@ -13,12 +13,14 @@ public struct DemoAssistant: AssistantModel {
         if let results = last, results.role == "user", let answer = results.content.first(where: { $0["type"]?.string == "tool_result" }) {
             let text = answer["content"]?.string ?? ""
             // "Remove ... from the watchlist": after looking the watchlist up, ask to remove its first item.
-            if question.contains("remove"), let first = JSONValue.parse(text)?["items"]?.array?.first, let id = first["id"]?.double {
+            if question.contains("remove"), question.contains("watchlist"), let items = JSONValue.parse(text)?["items"]?.array,
+               let item = items.first(where: { question.contains(($0["name"]?.string ?? "\u{0}").lowercased()) }) ?? items.first,
+               let id = item["id"]?.double {
                 return Self.use("change_watchlist", ["action": "remove", "id": .number(id), "reason": "You asked me to remove it"], round: round)
             }
             return try await say(Self.summary(of: text), onText)
         }
-        if question.contains("remove") {
+        if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
         }
         if question.contains("deposit") || question.contains("fd") {
