@@ -8,18 +8,35 @@ final class SecretGuardTests: XCTestCase {
     func testTheReviewersExamples() {
         for text in ["The made-up CAS PDF password is tigerpass", "Mother's UPI MPIN is tiger", "Riya's CDSL TPIN is tiger",
                      "Netbanking IPIN is tiger@12", "Net banking pwd is tiger@12", "Netbanking pw: Lotus@1987", "The pass code is tiger",
-                     "Locker pass word is tiger", "The security code on the letter"] {
+                     "Locker pass word is tiger", "The security code on the letter",
+                     // Round 3.
+                     "Harsh's email pass for the statements inbox is tiger", "Riya's Gmail credentials are riya and tiger", "Net banking pswd is tiger"] {
             XCTAssertTrue(SecretGuard.holdsSecret(text), text)
         }
     }
 
-    /// Every word and phrase in the table, as written, in capitals, and as a plural.
+    /// Every word and phrase in the table, as written, in capitals, and as an English plural.
     func testEveryWordInTheTable() {
         XCTAssertGreaterThan(SecretGuard.words.count, 80)
+        // English plurals, worked out here on their own (not by the code under test): a word ending in s, x, z, ch or sh
+        // takes "es", any other "s".
+        func plural(_ phrase: String) -> String {
+            let last = phrase.split(separator: " ").last.map(String.init) ?? phrase
+            return ["s", "x", "z", "ch", "sh"].contains(where: last.hasSuffix) ? phrase + "es" : phrase + "s"
+        }
         for word in SecretGuard.words {
-            for text in ["The \(word) is noted", "THE \(word.uppercased()) IS NOTED", "Both \(word)s are noted", "\(word): noted"] {
+            for text in ["The \(word) is noted", "THE \(word.uppercased()) IS NOTED", "Both \(plural(word)) are noted", "\(word): noted"] {
                 XCTAssertTrue(SecretGuard.holdsSecret(text), text)
             }
+        }
+    }
+
+    /// Plurals written out in full, as people and CLAUDE.md write them.
+    func testPlurals() {
+        for text in ["Email passes are only in the keychain", "Harsh's email passes are tiger and lotus", "Both mail passes", "The e-mail passes",
+                     "Her email passwords", "Two passkeys", "The pass-keys", "Both MPINs", "All OTPs", "The CVVs", "Riya's credentials",
+                     "Old creds", "Sign-in codes", "The secret questions"] {
+            XCTAssertTrue(SecretGuard.holdsSecret(text), text)
         }
     }
 
@@ -28,7 +45,9 @@ final class SecretGuardTests: XCTestCase {
         for text in ["Her m-pin", "Her M PIN", "the T-PIN for CDSL", "UPI-PIN", "upi_pin", "an ATM-PIN", "the one-time code", "One Time Password",
                      "2FA code", "her mpin1234", "Pass-word", "net-banking password", "Mother’s maiden name", "API_KEY", "client-secret",
                      "a seed-phrase", "the e-mail OTP", "her TOTP app", "the CVV2", "card-verification number", "pincode 122001",
-                     "पासवर्ड है", "उसका पिन", "ओटीपी आया", "कूटशब्द", "कूट शब्द", "गुप्त कोड", "Kut shabd", "gupt-code"] {
+                     "पासवर्ड है", "उसका पिन", "ओटीपी आया", "कूटशब्द", "कूट शब्द", "गुप्त कोड", "Kut shabd", "gupt-code",
+                     "her e-mail pass", "the email_pass", "Mailpass", "his creds", "a pass-key", "the secret-code", "Access_code",
+                     "the unlock code", "Sign-in code", "signin code", "Sign In Code", "the log-in code", "loginCode"] {
             XCTAssertTrue(SecretGuard.holdsSecret(text), text)
         }
     }
@@ -57,7 +76,9 @@ final class SecretGuardTests: XCTestCase {
                      "The key reason is the location", "Bought in 2019", "Arjun is opinionated", "Pinky plans a trip", "The spare key is with the neighbour",
                      "Keys to the flat are with Riya", "The hotpot place", "A compassionate choice", "The keypad lock", "Ottoman sofa",
                      "Statements go to riya.sharma1987@example.com", "The fund's ISIN is INE009A01021", "Riya moved to HDFC in 2025",
-                     "Mother prefers paper statements", "Q3 results, #1 priority", "The flat is 3BHK", "Visit on 2026-12-01"] {
+                     "Mother prefers paper statements", "Q3 results, #1 priority", "The flat is 3BHK", "Visit on 2026-12-01",
+                     "Pine trees by the gate", "Riya bought pines", "Two spines of the book", "Pass keys to the tenant on Monday",
+                     "A bus pass", "The boarding passes"] {
             XCTAssertFalse(SecretGuard.holdsSecret(text), text)
         }
     }
