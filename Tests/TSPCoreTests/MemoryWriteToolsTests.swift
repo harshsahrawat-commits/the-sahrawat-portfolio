@@ -120,7 +120,8 @@ final class MemoryWriteToolsTests: XCTestCase {
                                                                  source: "chat", by: .agent, on: "2026-01-01") else { return XCTFail("not saved") }
         var o = try object(await s.runner.run("change_note", input: ["note_id": .int(id), "wording": "Riya likes her SIP on the 10th",
                                                                       "why": "Her salary moved", "from": "2026-06-01"], context: s.ctx))
-        XCTAssertEqual(o["noted"]?.string, "Noted, changed to: Riya likes her SIP on the 10th")
+        // A day other than today is named in the line.
+        XCTAssertEqual(o["noted"]?.string, "Noted, from 2026-06-01: Riya likes her SIP on the 10th")
         var history = try await s.memory.history(id)
         XCTAssertEqual(history.versions.map(\.body), ["Riya likes her SIP on the 5th", "Riya likes her SIP on the 10th"])
         XCTAssertEqual(history.versions.last?.why, "Her salary moved")
@@ -137,7 +138,7 @@ final class MemoryWriteToolsTests: XCTestCase {
         XCTAssertEqual(s.call.bodies.count, calls)
 
         o = try object(await s.runner.run("end_note", input: ["note_id": .int(id), "from": "2026-10-01"], context: s.ctx))
-        XCTAssertEqual(o["noted"]?.string, "Noted, no longer true: Riya likes her SIP on the 10th")
+        XCTAssertEqual(o["noted"]?.string, "Noted, no longer true from 2026-10-01: Riya likes her SIP on the 10th")
         XCTAssertEqual(o["no_longer_true_from"]?.string, "2026-10-01")
         history = try await s.memory.history(id)
         XCTAssertEqual(history.versions.last?.validUntil, "2026-10-01")
@@ -151,6 +152,32 @@ final class MemoryWriteToolsTests: XCTestCase {
         }
         let r = await s.runner.run("end_note", input: ["note_id": .int(fresh)], context: s.ctx)
         XCTAssertTrue(r.content.contains(try XCTUnwrap(MemoryError.useForget.errorDescription)), r.content)
+    }
+
+    /// The assistant changes or ends only what a note says now, from its latest wording's first day on: an earlier day
+    /// would rewrite or remove the later wording, which may be the user's own.
+    func testOnlyTheLatestWordingCanBeChangedOrEnded() async throws {
+        let s = try await make()
+        guard case .saved(let id) = try await s.memory.remember(person: nil, kind: .plan, body: "Arjun plans to retire at 55", source: "chat", by: .agent, on: "2026-01-01") else {
+            return XCTFail("not saved")
+        }
+        try await s.memory.change(id, to: "Arjun plans to retire at 58", source: "page", by: .you, on: "2026-02-01")
+        for (tool, input) in [("end_note", ["note_id": .int(id), "from": "2026-01-15"] as JSONValue),
+                              ("change_note", ["note_id": .int(id), "wording": "Arjun plans to retire at 56", "from": "2026-01-15"])] {
+            let r = await s.runner.run(tool, input: input, context: s.ctx)
+            XCTAssertTrue(r.isError, "\(tool): \(r.content)")
+            XCTAssertTrue(r.content.contains("newer wording from 2026-02-01"), r.content)
+        }
+        let history = try await s.memory.history(id)
+        XCTAssertEqual(history.versions.map(\.body), ["Arjun plans to retire at 55", "Arjun plans to retire at 58"])
+        XCTAssertEqual(history.versions.map(\.validUntil), ["2026-02-01", nil])
+        XCTAssertTrue(s.call.bodies.isEmpty, "refused before the money check")
+
+        // From a day ahead, the line names that day; the note today still says what it said.
+        let o = try object(await s.runner.run("change_note", input: ["note_id": .int(id), "wording": "Arjun plans to retire at 60", "from": "2026-12-01"], context: s.ctx))
+        XCTAssertEqual(o["noted"]?.string, "Noted, from 2026-12-01: Arjun plans to retire at 60")
+        let today = try await s.memory.current(on: "2026-11-15")
+        XCTAssertEqual(today.map(\.body), ["Arjun plans to retire at 58"])
     }
 
     /// Wording the user changed away from isn't saved again; their version stays.
@@ -225,7 +252,7 @@ final class MemoryWriteToolsTests: XCTestCase {
     }
 
     func testTheWriteSchemas() {
-        let tools = MemoryTools.write()
+        let tools = MemoryTools.write { MoneyCheck(call: StandInCall(Self.answer(Self.clean)), db: $0.engine.db) }
         XCTAssertEqual(tools.map(\.name), ["save_note", "change_note", "end_note"])
         let readNames = Set(ReadTools.all.map(\.name))
         func check(_ v: JSONValue, _ path: String) {
