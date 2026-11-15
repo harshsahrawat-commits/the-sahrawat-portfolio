@@ -166,18 +166,48 @@ final class SaveToolsTests: XCTestCase {
         await engine.stop()
     }
 
-    /// The list Claude is given: strict, marked as changing, a reason always asked for, and within Anthropic's limit of 20
-    /// strict tools with the change tools.
+    /// The list Claude is given: marked as changing, a reason always asked for, and inside Anthropic's limits on strict
+    /// tools, which count every optional field of every strict tool in a request against 24. Only the tools with almost
+    /// no optional fields are strict; the app checks every field of every tool itself.
     func testDefinitions() {
         XCTAssertEqual(SaveTools.all.count, 6)
         for t in SaveTools.all {
-            XCTAssertTrue(t.strict, t.name)
             XCTAssertTrue(t.changes, t.name)
             XCTAssertEqual(t.inputSchema["additionalProperties"], false, t.name)
             XCTAssertTrue(t.inputSchema["required"]?.array?.contains("reason") == true, t.name)
         }
-        let strict = (ReadTools.all + ChangeTools.all + SaveTools.all).filter(\.strict).count
-        XCTAssertLessThanOrEqual(strict, 15, "room left for the memory plan's 5 strict tools under the limit of 20")
-        XCTAssertEqual(Set((ReadTools.all + ChangeTools.all + SaveTools.all).map(\.name)).count, 19, "no name twice")
+        let tools = ReadTools.all + ChangeTools.all + SaveTools.all
+        let strict = tools.filter(\.strict)
+        let optional = strict.map { ($0.inputSchema["properties"]?.object?.count ?? 0) - ($0.inputSchema["required"]?.array?.count ?? 0) }.reduce(0, +)
+        XCTAssertLessThanOrEqual(strict.count, 15, "room for the memory plan's tools under the limit of 20")
+        XCTAssertLessThanOrEqual(optional, 8, "most of the 24 optional strict fields left for the memory plan")
+        XCTAssertEqual(Set(tools.map(\.name)).count, 19, "no name twice")
+    }
+
+    /// From the self-check: no negative units, an edit can empty a field but not a needed one, a policy takes its own
+    /// kinds, and recording a balance refuses account fields rather than dropping them.
+    func testDetailsFromTheSelfCheck() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        var r = await run("save_holding", ["action": "add", "name": "Example Share", "kind": "stock_in", "units": -10, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "no negative units")
+        r = await run("save_property", ["action": "add", "name": "Made up flat", "kind": "flat", "tenant": "Made up tenant", "reason": "x"], engine)
+        let flat = try XCTUnwrap(id(r))
+        r = await run("save_property", ["action": "edit", "id": .number(Double(flat)), "tenant": .null, "reason": "The tenant left"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let tenant = try await engine.db.scalarText("select tenant from properties where id = $1", [.int(flat)])
+        XCTAssertNil(tenant)
+        r = await run("save_property", ["action": "edit", "id": .number(Double(flat)), "name": "", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a needed field can't be emptied")
+        r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "term", "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "car", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "car is a loan kind")
+        r = await run("save_account_or_balance", ["action": "add", "bank": "Test Bank", "kind": "bank", "reason": "x"], engine)
+        let account = try XCTUnwrap(id(r))
+        r = await run("save_account_or_balance", ["action": "record_balance", "account_id": .number(Double(account)), "balance": 10, "on": "2026-11-10",
+                                                  "name": "Renamed", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a rename isn't dropped in silence")
+        await engine.stop()
     }
 }

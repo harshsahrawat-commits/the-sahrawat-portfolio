@@ -129,7 +129,7 @@ public enum ChangeTools {
             "still_watching": ["type": "boolean", "description": "false to stop watching it without removing it."],
             "reason": reasonField, "not_sure": notSureField, "confirmed": confirmedField,
         ], required: ["action", "reason"]),
-        strict: true, changes: true
+        changes: true
     ) { input, ctx in
         guard let action = try input.choice("action", ["add", "edit", "remove"]) else { throw ToolError.badInput("action is needed: add, edit or remove.") }
         let why = try reason(input)

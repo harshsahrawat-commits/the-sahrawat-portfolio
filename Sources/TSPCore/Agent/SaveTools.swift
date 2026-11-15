@@ -51,7 +51,15 @@ public enum SaveTools {
     /// The checked values of the fields given, as the table's columns. Adding needs the form's needed fields.
     static func values(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, adding: Bool) async throws -> [String: JSONValue] {
         var out: [String: JSONValue] = [:]
-        for f in form.fields where input.raw[f.key] != nil && input.raw[f.key] != .null {
+        for f in form.fields where input.raw[f.key] != nil {
+            // Editing: an empty value clears the field (a tenant who left, a loan's property link), except a needed one.
+            let blank = input.raw[f.key] == .null || input.raw[f.key]?.string?.trimmingCharacters(in: .whitespaces).isEmpty == true
+            if blank {
+                guard !adding else { continue }
+                guard !form.needed.contains(f.key) else { throw ToolError.badInput("\(f.key) can't be emptied: a \(form.words) needs it.") }
+                out[f.column] = .null
+                continue
+            }
             switch f.kind {
             case .text:
                 if let v = try input.string(f.key) { out[f.column] = .string(String(v.prefix(300))) }
@@ -59,7 +67,8 @@ public enum SaveTools {
                 guard let v = try input.number(f.key), v >= 0 else { throw ToolError.badInput("\(f.key) must be 0 or more.") }
                 out[f.column] = .number(v)
             case .number:
-                if let v = try input.number(f.key) { out[f.column] = .number(v) }
+                guard let v = try input.number(f.key), v >= 0 else { throw ToolError.badInput("\(f.key) must be 0 or more.") }
+                out[f.column] = .number(v)
             case .date:
                 if let v = try input.date(f.key) { out[f.column] = .string(v) }
             case .choice(let allowed):
@@ -180,7 +189,8 @@ public enum SaveTools {
     }
 
     /// Adds or edits one record of a form. Fields that belong to another form are refused rather than dropped.
-    static func addOrEdit(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = []) async throws -> JSONValue {
+    static func addOrEdit(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = [],
+                          afterAdding: ((Tx, Int) async throws -> Void)? = nil) async throws -> JSONValue {
         let mine = Set(form.fields.map(\.key))
         if let stray = others.subtracting(mine).sorted().first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
             throw ToolError.badInput("\(stray) isn't a field of a \(form.words).")
@@ -192,7 +202,9 @@ public enum SaveTools {
             let values = try await values(form, input, ctx, adding: true)
             let name = values[form.nameColumn]?.string ?? form.words
             let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
-                try await tx.insert(form.table, values)
+                let id = try await tx.insert(form.table, values)
+                try await afterAdding?(tx, id)
+                return id
             }
             return ChangeTools.done(made, "Added the \(form.words) \(name).")
         }
@@ -207,7 +219,7 @@ public enum SaveTools {
     }
 
     static func tool(_ name: String, _ description: String, _ form: Form) -> AgentTool {
-        AgentTool(name: name, description: description, inputSchema: schema([form]), strict: true, changes: true) { input, ctx in
+        AgentTool(name: name, description: description, inputSchema: schema([form]), changes: true) { input, ctx in
             try await addOrEdit(form, input, ctx)
         }
     }
@@ -221,9 +233,13 @@ public enum SaveTools {
     static let saveLoanOrPolicy = AgentTool(
         name: "save_loan_or_policy",
         description: "Add or edit a loan, or an insurance policy. Say which with what: loan or policy, and give only that one's fields.",
-        inputSchema: schema([loan, policy], extra: ["what": ToolSchema.choice(["loan", "policy"], "A loan or an insurance policy.")],
-                            required: ["what", "action", "reason"]),
-        strict: true, changes: true
+        inputSchema: schema([loan, policy], extra: [
+            "what": ToolSchema.choice(["loan", "policy"], "A loan or an insurance policy."),
+            "kind": ToolSchema.choice(["home", "car", "personal", "education", "gold", "card", "life", "term", "health", "vehicle", "other"],
+                                      "A loan: home, car, personal, education, gold, card or other. A policy: life, term, health, vehicle, home or other."),
+            "person": ToolSchema.text("Whose loan it is, or who the policy covers: a person's label or name."),
+        ], required: ["what", "action", "reason"]),
+        changes: true
     ) { input, ctx in
         guard let what = try input.choice("what", ["loan", "policy"]) else { throw ToolError.badInput("what is needed: loan or policy.") }
         let all = Set((loan.fields + policy.fields).map(\.key))
@@ -234,29 +250,19 @@ public enum SaveTools {
         name: "save_property",
         description: "Add a property, or edit one's details. When adding, owner gives it to one person in full; shared owners are set on the Properties page.",
         inputSchema: schema([property], extra: ["owner": ToolSchema.text("For add: the one person who owns it, by label or name.")]),
-        strict: true, changes: true
+        changes: true
     ) { input, ctx in
-        var owner: Int?
-        if let given = input.raw["owner"], given != .null {
-            guard try input.choice("action", ["add", "edit"]) == "add" else {
-                throw ToolError.badInput("owner can only be given when adding. Shared owners are set on the Properties page.")
-            }
-            guard let found = try await ReadTools.person(ToolInput(["person": given]), ctx)?.id else {
-                throw ToolError.badInput("owner must be one person in the family.")
-            }
-            owner = found
+        guard let given = input.raw["owner"], given != .null else { return try await addOrEdit(property, input, ctx, others: ["owner"]) }
+        guard try input.choice("action", ["add", "edit"]) == "add" else {
+            throw ToolError.badInput("owner can only be given when adding. Shared owners are set on the Properties page.")
         }
-        guard let owner else { return try await addOrEdit(property, input, ctx, others: ["owner"]) }
-        // Adding with one owner: the property and its owner go in as one change.
-        let values = try await values(property, input, ctx, adding: true)
-        let name = values["name"]?.string ?? "property"
-        let made = try await ChangeTools.change(ctx, "Add property: \(name)", reason: try ChangeTools.reason(input),
-                                                notSure: try input.string("not_sure"), table: "properties") { tx in
-            let id = try await tx.insert("properties", values)
+        guard let owner = try await ReadTools.person(ToolInput(["person": given]), ctx)?.id else {
+            throw ToolError.badInput("owner must be one person in the family.")
+        }
+        // The property and its owner go in as one change.
+        return try await addOrEdit(property, input, ctx) { tx, id in
             _ = try await tx.insert("property_owners", ["property_id": .number(Double(id)), "person_id": .number(Double(owner)), "share": 100])
-            return id
         }
-        return ChangeTools.done(made, "Added the property \(name).")
     }
 
     static let saveAccountOrBalance = AgentTool(
@@ -268,10 +274,13 @@ public enum SaveTools {
             "balance": ToolSchema.number("For record_balance: the balance, in rupees."),
             "on": ToolSchema.text("For record_balance: the date, YYYY-MM-DD."),
         ]),
-        strict: true, changes: true
+        changes: true
     ) { input, ctx in
         guard try input.choice("action", ["add", "edit", "record_balance"]) == "record_balance" else {
             return try await addOrEdit(account, input, ctx, others: ["account_id", "balance", "on"])
+        }
+        if let stray = (account.fields.map(\.key) + ["id"]).first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
+            throw ToolError.badInput("\(stray) isn't part of recording a balance. Change the account with action edit.")
         }
         let (accountId, bank) = try await ChangeTools.existing(input, key: "account_id", table: "accounts", column: "institution", ctx: ctx)
         guard let balance = try input.number("balance") else { throw ToolError.badInput("balance is needed.") }
@@ -323,16 +332,24 @@ public enum SaveTools {
             rows.append(t)
         }
         // Count every transaction the change would touch, similar ones included, before changing anything.
-        var touched = Set<Int>()
-        for t in rows { touched.formUnion(try await Engine.categoryTargets(t, rememberSimilar: remember, in: ctx.store.db)) }
-        if touched.count > manyAtOnce,
-           let ask = try ChangeTools.held("set_category", input, ctx, ask: "Ask Harsh whether to set \(touched.count) transactions to \(category).") {
-            return ask
+        let counted = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: ctx.store.db).count
+        var allowed = manyAtOnce
+        if counted > manyAtOnce {
+            if let ask = try ChangeTools.held("set_category", input, ctx, ask: "Ask Harsh whether to set \(counted) transactions to \(category).") {
+                return ask
+            }
+            allowed = counted
         }
-        let made = try await ChangeTools.change(ctx, "Category: \(category) (\(touched.count))", reason: why, table: "transactions") { tx in
-            for t in rows { _ = try await Engine.applyCategory(t, category: category, rememberSimilar: remember, in: tx) }
+        var changed = 0
+        let made = try await ChangeTools.change(ctx, "Category: \(category)", reason: why, table: "transactions") { tx in
+            // Counted again inside the change: more matching transactions may have come in since Harsh was asked.
+            let now = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: tx).count
+            guard now <= allowed else {
+                throw ToolError.badInput("\(now) transactions match now, more than Harsh was asked about. Ask him again.")
+            }
+            changed = try await Engine.applyCategory(rows, category: category, rememberSimilar: remember, in: tx)
             return rows.count == 1 ? rows[0].id : nil
         }
-        return ChangeTools.done(made, "Set \(touched.count) transaction\(touched.count == 1 ? "" : "s") to \(category).")
+        return ChangeTools.done(made, "Set \(changed) transaction\(changed == 1 ? "" : "s") to \(category).")
     }
 }
