@@ -60,7 +60,7 @@ public enum AssistantInstructions {
 
     /// The note sent with a question asked on the Your Chats screen, where no page is open.
     public static func chatsNote(person: String?) -> String {
-        "Asked in Your Chats, with no page open; the side menu shows \(person.map { "\($0)'s" } ?? "everyone's") figures."
+        "Asked in Your Chats, with no page open; the person chosen at the top is \(person ?? "everyone")."
     }
 
     /// How Harsh answered one of the app's Yes or No questions, told to the assistant with his next question.

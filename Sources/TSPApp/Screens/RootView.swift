@@ -137,6 +137,10 @@ struct MainLayout: View {
             .onChange(of: wide) { _, isWide in
                 if isWide && showPanelPopover && !app.chatScreen { showPanelPopover = false; needsOpen = true }
             }
+            // Leaving Your Chats in a wide window brings the panel back, so the popover closes.
+            .onChange(of: app.chatScreen) { _, chats in
+                if !chats && wide && showPanelPopover { showPanelPopover = false; needsOpen = true }
+            }
         }
         .overlay(alignment: .bottom) {
             if let toast = app.toast {
@@ -210,6 +214,9 @@ struct NavRail: View {
                             if rows != chatRows { chatRows = rows; if app.chatScreen { showChats(menu) } }
                         }, reveal: {
                             withAnimation(.easeOut(duration: 0.2)) { menu.scrollTo("chatsSearch", anchor: .top) }
+                        }, shown: {
+                            // The menu widened on Your Chats: the list is back, so bring it into view.
+                            if app.chatScreen { showChats(menu) }
                         })
                         .id("chats")
                     }
@@ -217,10 +224,6 @@ struct NavRail: View {
                 }
                 // The chat list is below the pages, so opening Your Chats brings it into view.
                 .onChange(of: app.chatScreen) { _, open in if open { showChats(menu) } }
-                .onChange(of: wide) { _, _ in
-                    // After the menu has finished widening, so the list is there to scroll to.
-                    Task { try? await Task.sleep(nanoseconds: 300_000_000); if app.chatScreen { showChats(menu) } }
-                }
             }
         }
         .frame(width: wide ? 212 : 88)

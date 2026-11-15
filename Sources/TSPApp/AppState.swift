@@ -69,7 +69,8 @@ final class AppState: ObservableObject {
     }
     /// The Stocks page's India or US tab, kept while pages are rebuilt (opening Settings once sent it back to India).
     @Published var stocksMarket = "in"
-    @Published var screen: Screen = .home
+    /// Any way of opening a page (the menu, Upload, a Needs you button) leaves the Your Chats screen.
+    @Published var screen: Screen = .home { didSet { if chatScreen { chatScreen = false } } }
     @Published var needs: [NeedsYou] = []
     @Published var refresh = 0
     @Published var busy: String?
@@ -203,7 +204,17 @@ final class AppState: ObservableObject {
     /// Opens a chat (or a new one) on the Your Chats screen.
     func openChat(_ id: Int?) {
         let model = Self.chatsModel
-        guard !model.busy else { chatScreen = true; return }
+        // Already open there: shown as it is (with any message on show), brought up to date when not answering.
+        if model.chat == id {
+            chatScreen = true
+            if !model.busy { Task { await model.reload(with: assistant) } }
+            return
+        }
+        guard !model.busy else {
+            chatScreen = true
+            show("This chat is still answering. Open the other one when it has finished.")
+            return
+        }
         model.newChat()
         model.chat = id
         chatScreen = true

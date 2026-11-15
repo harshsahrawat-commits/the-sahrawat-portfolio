@@ -127,7 +127,7 @@ final class YourChatsTests: XCTestCase {
         XCTAssertEqual(list.map(\.id), [fromPage])
         let gone = try await engine.db.scalarInt("select count(*)::int from chat_messages where chat_id = $1", [.int(fromChats)])
         XCTAssertEqual(gone, 0)
-        XCTAssertEqual(AssistantInstructions.chatsNote(person: "Mother"), "Asked in Your Chats, with no page open; the side menu shows Mother's figures.")
+        XCTAssertEqual(AssistantInstructions.chatsNote(person: "Mother"), "Asked in Your Chats, with no page open; the person chosen at the top is Mother.")
         await engine.stop()
     }
 }

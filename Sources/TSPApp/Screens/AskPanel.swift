@@ -493,6 +493,10 @@ struct YourChatsList: View {
     var loaded: (Int) -> Void = { _ in }
     /// Asked to bring the search box and its results into view.
     var reveal: () -> Void = {}
+    /// Told when the full list appears, as the menu widens.
+    var shown: () -> Void = {}
+    /// Watched so the open chat's highlight follows New chat and a switch of chats.
+    @ObservedObject private var chatsModel = AppState.chatsModel
     @AppStorage("tsp.chatsOpen") private var open = true
     @State private var chats: [Assistant.ChatSummary] = []
     @State private var search = ""
@@ -513,8 +517,9 @@ struct YourChatsList: View {
                         .accessibilityLabel(open ? "Fold the chats away" : "Show the chats")
                 }
                 .padding(.horizontal, 12).padding(.top, 14)
+                .onAppear { shown() }
                 if open && app.assistantOn {
-                    row(icon: "plus", title: "New chat", on: app.chatScreen && AppState.chatsModel.chat == nil) { app.openChat(nil) }
+                    row(icon: "plus", title: "New chat", on: app.chatScreen && chatsModel.chat == nil) { app.openChat(nil) }
                     TextField("Search chats", text: $search)
                         .textFieldStyle(.plain).font(.tsp(13, 600))
                         .padding(.horizontal, 10).padding(.vertical, 7)
@@ -536,7 +541,8 @@ struct YourChatsList: View {
             // A folded menu shows no list: its "Your Chats" item under Home opens the chats.
         }
         .task(id: "\(app.chatList)-\(app.refresh)-\(app.sampleMode)") { await load() }
-        .task(id: search) { await find() }
+        // Found again when a chat is renamed or deleted, so a result never points at a chat that is gone.
+        .task(id: "\(search)-\(app.chatList)") { await find() }
         .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Title", text: $newTitle)
             Button("Save") {
@@ -559,7 +565,7 @@ struct YourChatsList: View {
     func chatRow(_ c: Assistant.ChatSummary) -> some View {
         let page = c.startedOnPage.flatMap { Screen(rawValue: $0)?.title }
         return row(icon: "doc", title: c.title, detail: page.map { "From \($0)" },
-                   on: app.chatScreen && AppState.chatsModel.chat == c.id) { app.openChat(c.id) }
+                   on: app.chatScreen && chatsModel.chat == c.id) { app.openChat(c.id) }
             .contextMenu {
                 Button("Rename") { newTitle = c.title; renaming = c }
                 Button("Delete…", role: .destructive) { deleting = c }
@@ -601,8 +607,14 @@ struct YourChatsList: View {
     }
 
     func delete(_ c: Assistant.ChatSummary) {
+        let models = [AppState.askModel, AppState.chatsModel]
+        // A chat still answering is left as it is: its answer is still being saved into it.
+        if models.contains(where: { $0.chat == c.id && $0.busy }) {
+            app.show("This chat is still answering. Delete it when it has finished.")
+            return
+        }
         // A chat open in either place is closed first, so nothing writes to it.
-        for model in [AppState.askModel, AppState.chatsModel] where model.chat == c.id { model.reset() }
+        for model in models where model.chat == c.id { model.reset() }
         app.perform("Chat deleted") {
             try await app.assistant.deleteChat(c.id)
             app.chatList += 1
