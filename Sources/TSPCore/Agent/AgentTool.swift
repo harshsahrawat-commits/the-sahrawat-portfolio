@@ -42,12 +42,19 @@ public struct AgentContext: Sendable {
     public let transcript: [ChatMessage]
     /// The changes this round made, so they can be linked to the chat once it is saved.
     public let changes: ChangeRecorder
+    /// Set only when Harsh pressed Yes on a held change: the held change being carried out. Claude can't set it.
+    let releasing: Int?
 
     public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder()) {
+        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil)
+    }
+
+    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?) {
         self.engine = engine
         self.today = today
         self.transcript = transcript
         self.changes = changes
+        self.releasing = releasing
     }
 
     var store: Store { engine.store }
@@ -57,9 +64,13 @@ public struct AgentContext: Sendable {
 public final class ChangeRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var ids: [Int] = []
+    private var heldIds: [Int] = []
     public init() {}
     func add(_ batch: Int) { lock.withLock { ids.append(batch) } }
+    func addHeld(_ id: Int) { lock.withLock { heldIds.append(id) } }
     public var batches: [Int] { lock.withLock { ids } }
+    /// Changes held for Harsh's Yes or No in this round.
+    public var held: [Int] { lock.withLock { heldIds } }
 }
 
 /// A tool's input, with checked readers: a wrong type or an unknown name becomes a plain error Claude can read and

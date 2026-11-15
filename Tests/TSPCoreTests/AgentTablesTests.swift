@@ -85,9 +85,12 @@ final class AgentTablesTests: XCTestCase {
         try await db.execute("insert into assistant_changes(batch_id, chat_id, message_id, reason) values ($1, $2, $3, 'you asked')",
                              [.int(batchId), .int(chat), .int(msg)])
 
+        try await db.execute("insert into held_changes(chat_id, tool, input, ask) values ($1, 'delete_record', '{}'::jsonb, 'Delete it?')", [.int(chat)])
         try await db.execute("delete from chats where id = $1", [.int(chat)])
         let v2 = try await db.scalarInt("select count(*)::int from chat_messages where chat_id = $1", [.int(chat)])
         XCTAssertEqual(v2, 0)
+        let heldLeft = try await db.scalarInt("select count(*)::int from held_changes")
+        XCTAssertEqual(heldLeft, 0, "a held question goes with its chat")
         let v3 = try await db.scalarInt("select count(*)::int from assistant_changes where batch_id = $1 and chat_id is null and message_id is null",
                                         [.int(batchId)])
         XCTAssertEqual(v3, 1, "the change stays, with its reason, and its chat link is cleared")
@@ -122,10 +125,10 @@ final class AgentTablesTests: XCTestCase {
 
         try await Schema.migrate(db)
         let v5 = try await db.scalarText("select value from meta where key = 'schema_version'")
-        XCTAssertEqual(v5, "5")
+        XCTAssertEqual(v5, String(Schema.migrations.count), "upgraded to the newest version")
         let v6 = try await db.scalarInt("select count(*)::int from fixed_deposits")
         XCTAssertEqual(v6, 1)
-        for table in ["watchlist", "chats", "chat_messages", "assistant_changes", "news_items", "daily_briefs", "ai_costs"] {
+        for table in ["watchlist", "chats", "chat_messages", "assistant_changes", "news_items", "daily_briefs", "ai_costs", "held_changes"] {
             let v7 = try await db.scalarInt("select count(*)::int from \(table)")
             XCTAssertNotNil(v7, table)
         }
@@ -138,7 +141,7 @@ final class AgentTablesTests: XCTestCase {
         XCTAssertEqual(logged, 1)
         try await Schema.migrate(db)   // running again changes nothing
         let v9 = try await db.scalarText("select value from meta where key = 'schema_version'")
-        XCTAssertEqual(v9, "5")
+        XCTAssertEqual(v9, String(Schema.migrations.count))
     }
 
     /// A "Bought on" date means bought, whatever the switch says; an item for nobody in particular shows for each person;
