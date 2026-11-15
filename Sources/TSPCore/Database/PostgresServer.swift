@@ -88,6 +88,8 @@ public final class PostgresServer: @unchecked Sendable {
         log_min_messages = warning
         log_statement = 'none'
         log_min_error_statement = panic
+        log_error_verbosity = terse
+        wal_recycle = off
         timezone = 'Asia/Kolkata'
         """
         let confURL = paths.database.appendingPathComponent("postgresql.conf")
