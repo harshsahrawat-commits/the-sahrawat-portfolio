@@ -280,10 +280,17 @@ public struct Assistant: Sendable {
                 : await tools.run(use["name"]?.string ?? "", input: use["input"] ?? [:], context: context)
             return Self.result(id: id, result)
         }
-        // A round that changes anything runs its requests one at a time, in the order asked.
+        // A round that changes anything runs its requests one at a time, in the order asked. Once the question is
+        // stopped (the app locked), the requests not yet run are answered as not run, so nothing more changes.
         if uses.contains(where: { tools.tool($0["name"]?.string ?? "")?.changes == true }) {
             var out: [JSONValue] = []
-            for use in uses { out.append(await one(use)) }
+            for use in uses {
+                if Task.isCancelled {
+                    out.append(Self.result(id: use["id"]?.string ?? "", ToolResult(content: "Not run: the question was stopped.", isError: true)))
+                } else {
+                    out.append(await one(use))
+                }
+            }
             return out
         }
         return await withTaskGroup(of: (Int, JSONValue).self) { group in
