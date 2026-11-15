@@ -8,7 +8,9 @@ final class SecretGuardTests: XCTestCase {
     func testTheReviewersExamples() {
         for text in ["The made-up CAS PDF password is tigerpass", "Mother's UPI MPIN is tiger", "Riya's CDSL TPIN is tiger",
                      "Netbanking IPIN is tiger@12", "Net banking pwd is tiger@12", "Netbanking pw: Lotus@1987", "The pass code is tiger",
-                     "Locker pass word is tiger", "The security code on the letter"] {
+                     "Locker pass word is tiger", "The security code on the letter",
+                     // Round 3.
+                     "Harsh's email pass for the statements inbox is tiger", "Riya's Gmail credentials are riya and tiger", "Net banking pswd is tiger"] {
             XCTAssertTrue(SecretGuard.holdsSecret(text), text)
         }
     }
@@ -28,7 +30,9 @@ final class SecretGuardTests: XCTestCase {
         for text in ["Her m-pin", "Her M PIN", "the T-PIN for CDSL", "UPI-PIN", "upi_pin", "an ATM-PIN", "the one-time code", "One Time Password",
                      "2FA code", "her mpin1234", "Pass-word", "net-banking password", "Mother’s maiden name", "API_KEY", "client-secret",
                      "a seed-phrase", "the e-mail OTP", "her TOTP app", "the CVV2", "card-verification number", "pincode 122001",
-                     "पासवर्ड है", "उसका पिन", "ओटीपी आया", "कूटशब्द", "कूट शब्द", "गुप्त कोड", "Kut shabd", "gupt-code"] {
+                     "पासवर्ड है", "उसका पिन", "ओटीपी आया", "कूटशब्द", "कूट शब्द", "गुप्त कोड", "Kut shabd", "gupt-code",
+                     "her e-mail pass", "the email_pass", "Mailpass", "his creds", "a pass-key", "the secret-code", "Access_code",
+                     "the unlock code", "Sign-in code", "signin code", "Sign In Code", "the log-in code", "loginCode"] {
             XCTAssertTrue(SecretGuard.holdsSecret(text), text)
         }
     }

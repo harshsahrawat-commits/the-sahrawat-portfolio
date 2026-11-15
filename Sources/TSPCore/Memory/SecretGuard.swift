@@ -1,14 +1,16 @@
 import Foundation
 
 /// Memory never holds a password, PIN, one-time code or key (CLAUDE.md: passwords are never in the database or in
-/// anything sent to Claude). This fixed check runs on the Mac before a note is saved and before the Haiku check, so an
-/// obvious secret is never stored or sent. It errs towards refusing:
-/// - any note that names one of these words, even only to say where it is kept ("keeps his passwords in the keychain").
-///   Words are bordered by anything but a letter, so "MPIN1234" counts but "opinion", "spinning" and "hotpot" don't;
-/// - the shape of a key, whatever the words: a known prefix (sk-, ghp_, AKIA, eyJ and the like, or a PEM block), or one
-///   unbroken run of 20 or more letters and digits that has both;
-/// - a word that mixes letters, digits and a symbol such as @ # $ ! % & *, the way passwords are made ("tiger@12").
-///   Email addresses are left out of this one: they are hidden wherever a note goes to Claude.
+/// anything sent to Claude). This fixed check runs on the Mac before a note is saved and before the Haiku check. It
+/// promises only what it names, and errs towards refusing within that:
+/// - any note that names a secret in the word table below, even only to say where it is kept ("keeps his passwords in
+///   the keychain"). Words are bordered by anything but a letter, so "MPIN1234" counts but "opinion", "spinning" and
+///   "hotpot" don't;
+/// - the shapes listed: a known key prefix (sk-, ghp_, AKIA, eyJ and the like, or a PEM block), one unbroken run of 20 or
+///   more letters and digits that has both, and a word that mixes letters, digits and a symbol such as @ # $ ! % & *, the
+///   way passwords are made ("tiger@12"). Email addresses are left out of the last one: they are hidden wherever a note
+///   goes to Claude.
+/// A secret written any other way ("logs in with tiger and his birth year") is left to the Haiku check, by design.
 public enum SecretGuard {
     /// The words and phrases refused. A space or hyphen in one may be written as a space, a hyphen, an underscore or
     /// nothing; each may end in "s"; and each is a whole word, bordered by anything but a letter.
@@ -33,6 +35,9 @@ public enum SecretGuard {
         "refresh token", "session token", "secret token", "client secret", "seed phrase", "recovery phrase",
         // Hindi in Devanagari, and Hinglish.
         "पासवर्ड", "पिन", "ओटीपी", "कूटशब्द", "कूट शब्द", "गुप्त कोड", "kut shabd", "gupt code",
+        // Round 3: email passes (CLAUDE.md's own term), credentials, and other codes.
+        "email pass", "e mail pass", "email password", "mail pass", "credential", "creds", "pswd", "pass key",
+        "secret code", "access code", "unlock code", "sign in code", "login code", "log in code",
     ]
 
     /// The words as one pattern: each phrase's parts may be joined by spaces, hyphens, underscores or nothing.
