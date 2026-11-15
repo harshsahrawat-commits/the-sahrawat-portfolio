@@ -132,8 +132,9 @@ public enum MemoryTools {
         guard words.count <= ChatSearch.maxWords else { throw ToolError.badInput("words can be at most \(ChatSearch.maxWords) characters") }
         let limit = try input.int("limit", default: 10, range: 1...ChatSearch.maxResults)
         let hits = try await ChatSearch.find(words, limit: limit, in: ctx.store.db)
+        // Addresses are hidden before a snippet is shortened, so a cut can't leave part of one behind.
         return ["words": .string(words), "count": .int(hits.count), "chats": .array(hits.map {
-            ["chat_id": .int($0.chatId), "title": .text($0.title.map(clean)), "day": .string($0.date), "snippet": .string(clean($0.snippet))]
+            ["chat_id": .int($0.chatId), "title": .text($0.title.map(clean)), "day": .string($0.date), "snippet": .string(String(clean($0.snippet).prefix(240)))]
         })]
     }
 }

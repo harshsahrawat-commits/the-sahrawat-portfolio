@@ -185,6 +185,12 @@ final class MemoryToolsTests: XCTestCase {
         let mailAnswer = await runner.run("search_past_chats", input: ["words": "being read"], context: ctx)
         XCTAssertFalse(mailAnswer.content.contains("@"), mailAnswer.content)
         XCTAssertTrue(mailAnswer.content.contains("[email address]"), mailAnswer.content)
+        // Hidden before the snippet is cut, so a cut can't leave part of an address behind.
+        let longWords = Array(repeating: "abcdefghijklmn", count: 14).joined(separator: " ")
+        _ = try await chat("Long answer", [("assistant", "[{\"type\":\"text\",\"text\":\"findme \(longWords) prefix.statements@icicibank.example.com and more words after it\"}]",
+                                            "2026-11-02 10:00:00+00")])
+        let cut = await runner.run("search_past_chats", input: ["words": "findme"], context: ctx)
+        XCTAssertFalse(cut.content.contains("@"), cut.content)
         let mailLocal = try await engine.store.searchChats("being read")
         XCTAssertEqual(mailLocal.map(\.chatId), [mailChat])
         XCTAssertEqual(mailLocal.first?.title, "Mail from mum.box@example.com")

@@ -1,7 +1,7 @@
 import Foundation
 
 /// One past chat that matches a search: its title, the day of the best-matching message (India time) and a short piece
-/// of that message.
+/// of that message (at most 20 words).
 public struct ChatSearchHit: Codable, Equatable, Sendable {
     public var chatId: Int, title: String?, date: String, snippet: String
 }
@@ -20,7 +20,6 @@ public enum ChatSearch {
         let words = String(words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxWords))
         guard !words.isEmpty else { return [] }
         return try await db.rows(ChatSearchHit.self, sql, [.text(words), .int(min(max(limit, 1), maxResults))])
-            .map { hit in var h = hit; h.snippet = String(h.snippet.prefix(240)); return h }
     }
 
     static let sql = """
