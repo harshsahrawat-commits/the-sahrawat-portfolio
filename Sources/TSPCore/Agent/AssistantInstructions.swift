@@ -82,6 +82,14 @@ public enum AssistantInstructions {
     /// Added right after a question when records changed since the chat last answered.
     public static let figuresChanged = "Figures in the app have changed since this chat last answered (records added, edited or undone). Look figures up again rather than reusing ones from earlier in this chat."
 
+    /// The note sent with a question from the Ask tab: which page Harsh is on, whose figures it shows, and which item is
+    /// open. Only the page's name and what is selected go; the assistant fetches figures with its tools.
+    public static func pageNote(page: String, person: String?, item: String? = nil) -> String {
+        var note = "Asked on the \(page) page, showing \(person.map { "\($0)'s" } ?? "everyone's") figures."
+        if let item, !item.isEmpty { note += " Open: \(item)." }
+        return note
+    }
+
     /// Added after the last round of tools a question may use.
     public static func lastRound(_ rounds: Int) -> String {
         "This question has used its \(rounds) rounds of look-ups, so no more tools will run for it. Answer now with what you have, and say what you couldn't check."

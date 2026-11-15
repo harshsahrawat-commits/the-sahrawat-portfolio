@@ -525,6 +525,36 @@ final class AssistantTests: XCTestCase {
         await engine.stop()
     }
 
+    /// A question stopped while a change runs: the change finishes and is saved with its chat and message, so its card
+    /// and Undo are there; no further step runs.
+    func testAChangeUnderWayWhenStoppedIsSavedWithItsChat() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        // A made-up change tool that stops the question while it runs, as locking the Mac would.
+        let stopper = AgentTool(name: "change_and_stop", description: "x", inputSchema: ToolSchema.object([:]), changes: true) { _, ctx in
+            _ = try await ChangeTools.change(ctx, "Add to watchlist: Made up", reason: "made up", table: "watchlist") { tx in
+                try await tx.insert("watchlist", ["kind": "gold", "name": "Made up coin"])
+            }
+            withUnsafeCurrentTask { $0?.cancel() }
+            return ["changed": true]
+        }
+        let model = StandInAssistant([StandInAssistant.use([("change_and_stop", [:])])], repeating: StandInAssistant.say("Never"))
+        let assistant = Assistant(engine: engine, model: model, tools: [stopper], today: { "2026-11-15" })
+        let question = Task { try await assistant.ask(.init("Made up question")) }
+        do {
+            _ = try await question.value
+            XCTFail("the stopped question doesn't answer")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(model.requests.count, 1, "nothing more is asked once stopped")
+        let chat = try await engine.db.scalarInt("select max(id)::int from chats")
+        let linked = try await engine.db.scalarInt("select count(*)::int from assistant_changes where chat_id is not null and message_id is not null")
+        XCTAssertNotNil(chat, "the round with the change was saved")
+        XCTAssertEqual(linked, 1, "the change keeps its link to the chat and message, for its card")
+        await engine.stop()
+    }
+
     /// A change made while a question is being answered is noted before the next question.
     func testAChangeDuringAQuestionIsNotedNext() async throws {
         let (engine, root) = try await freshEngine()
