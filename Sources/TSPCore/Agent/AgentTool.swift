@@ -44,20 +44,33 @@ public struct AgentContext: Sendable {
     public let changes: ChangeRecorder
     /// Set only when Harsh pressed Yes on a held change: the held change being carried out. Claude can't set it.
     let releasing: Int?
+    /// Records changed so far in this question, so changes split into small steps still count together.
+    public let tally: ChangeTally
 
-    public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder()) {
-        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil)
+    public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder(),
+                tally: ChangeTally = ChangeTally()) {
+        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil, tally: tally)
     }
 
-    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?) {
+    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?, tally: ChangeTally = ChangeTally()) {
         self.engine = engine
         self.today = today
         self.transcript = transcript
         self.changes = changes
         self.releasing = releasing
+        self.tally = tally
     }
 
     var store: Store { engine.store }
+}
+
+/// How many records one question has changed.
+public final class ChangeTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    public init() {}
+    func add(_ count: Int) { lock.withLock { n += count } }
+    public var records: Int { lock.withLock { n } }
 }
 
 /// The change batches made in one round of tools.

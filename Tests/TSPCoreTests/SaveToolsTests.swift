@@ -187,6 +187,66 @@ final class SaveToolsTests: XCTestCase {
         await engine.stop()
     }
 
+    /// From the second self-check: a US share is in dollars unless said otherwise, a misnamed field is refused rather
+    /// than dropped, a statement account can't be changed by hand, a value that must stay can't be emptied, a place seen
+    /// both ways is remembered both ways, and a big category change split into small steps is still asked about.
+    func testDetailsFromTheSecondSelfCheck() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        var r = await run("save_holding", ["action": "add", "name": "Example US Corp", "kind": "stock_us", "symbol": "EXUS", "units": 10,
+                                           "avg_price": 150, "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let us = try await store.holdings(kinds: ["stock_us"], person: nil)
+        XCTAssertEqual(us.first?.currency, "USD")
+
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "maturity_amount": 1100, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a misnamed field is refused, not dropped")
+        XCTAssertTrue(r.content.contains("maturity_amount isn't a field"), r.content)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "reason": "x"], engine)
+        let fd = try XCTUnwrap(id(r))
+        r = await run("save_deposit", ["action": "edit", "id": .number(Double(fd)), "closed": .null, "reason": "x"], engine)
+        XCTAssertTrue(r.isError)
+        XCTAssertTrue(r.content.contains("can't be emptied"), r.content)
+
+        let card = try await store.add("accounts", ["kind": "card", "institution": "Test Card", "currency": "INR"], label: "made up")
+        r = await run("save_account_or_balance", ["action": "edit", "id": .number(Double(card)), "kind": "bank", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a card account isn't turned into a bank account")
+        r = await run("save_account_or_balance", ["action": "record_balance", "account_id": .number(Double(card)), "balance": 100, "on": "2026-11-10",
+                                                  "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "nor given a balance by hand")
+
+        // Both ways: one place paid and paid back.
+        let bank = try await store.add("accounts", ["kind": "bank", "institution": "Test Bank", "currency": "INR"], label: "made up")
+        var both: [Int] = []
+        for (i, way) in ["in", "out"].enumerated() {
+            both.append(try await store.add("transactions", ["account_id": .number(Double(bank)), "date": "2026-11-05", "description": "UPI/MADE UP FRIEND",
+                                                             "amount": 100, "direction": .string(way), "dedup_key": .string("made-up-both-\(i)")], label: "made up"))
+        }
+        r = await run("set_category", ["transaction_ids": .array(both.map { .number(Double($0)) }), "category": "Gifts and family",
+                                       "remember_similar": true, "reason": "x"], engine)
+        XCTAssertFalse(r.isError, r.content)
+        let direction = try await engine.db.scalarText("select coalesce(direction, 'both') from category_rules")
+        XCTAssertEqual(direction, "both")
+
+        // Twelve spends sent as two steps of six in one question: the second step is asked about.
+        var spends: [Int] = []
+        for i in 1...12 {
+            spends.append(try await store.add("transactions", ["account_id": .number(Double(bank)), "date": "2026-11-06",
+                                                               "description": .string("UPI/MADE UP SHOP \(i)/\(i)"), "amount": 10, "direction": "out",
+                                                               "dedup_key": .string("made-up-split-\(i)")], label: "made up"))
+        }
+        let tally = ChangeTally()
+        let ctx = AgentContext(engine: engine, today: "2026-11-15", tally: tally)
+        let first = await runner.run("set_category", input: ["transaction_ids": .array(spends.prefix(6).map { .number(Double($0)) }), "category": "Shopping",
+                                                      "reason": "x"], context: ctx)
+        XCTAssertFalse(first.content.contains("\"held\":true"), first.content)
+        let second = await runner.run("set_category", input: ["transaction_ids": .array(spends.suffix(6).map { .number(Double($0)) }), "category": "Shopping",
+                                                       "reason": "x"], context: ctx)
+        XCTAssertTrue(second.content.contains("\"held\":true"), "the second step of a split change is asked about: \(second.content)")
+        await engine.stop()
+    }
+
     /// The list Claude is given: marked as changing, a reason always asked for, and inside Anthropic's limits on strict
     /// tools, which count every optional field of every strict tool in a request against 24. Only the tools with almost
     /// no optional fields are strict; the app checks every field of every tool itself.

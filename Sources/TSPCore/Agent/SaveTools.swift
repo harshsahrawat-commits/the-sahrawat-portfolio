@@ -56,7 +56,9 @@ public enum SaveTools {
             let blank = input.raw[f.key] == .null || input.raw[f.key]?.string?.trimmingCharacters(in: .whitespaces).isEmpty == true
             if blank {
                 guard !adding else { continue }
-                guard !form.needed.contains(f.key) else { throw ToolError.badInput("\(f.key) can't be emptied: a \(form.words) needs it.") }
+                guard !form.needed.contains(f.key), !Self.alwaysKept.contains(f.key) else {
+                    throw ToolError.badInput("\(f.key) can't be emptied: a \(form.words) needs it.")
+                }
                 out[f.column] = .null
                 continue
             }
@@ -90,6 +92,9 @@ public enum SaveTools {
         }
         return out
     }
+
+    /// Fields that always have a value: a kind, the closed switch, the currency and the units.
+    static let alwaysKept: Set<String> = ["kind", "closed", "currency", "units"]
 
     static let person = Field("person", "person_id", .person, "Whose it is: a person's label or name. Leave out for the family.")
     static let note = Field("note", "note", .text, "A short note.")
@@ -189,17 +194,25 @@ public enum SaveTools {
     }
 
     /// Adds or edits one record of a form. Fields that belong to another form are refused rather than dropped.
-    static func addOrEdit(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = [],
+    static func addOrEdit(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = [], alsoAllowed: Set<String> = [],
                           afterAdding: ((Tx, Int) async throws -> Void)? = nil) async throws -> JSONValue {
         let mine = Set(form.fields.map(\.key))
         if let stray = others.subtracting(mine).sorted().first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
             throw ToolError.badInput("\(stray) isn't a field of a \(form.words).")
         }
+        // Nothing Claude sends is dropped without a word: a key the form doesn't know is refused, so a misnamed field
+        // never reads as changed.
+        let known = mine.union(["action", "id", "reason", "not_sure"]).union(others).union(alsoAllowed)
+        if let unknown = input.raw.keys.sorted().first(where: { !known.contains($0) }) {
+            throw ToolError.badInput("\(unknown) isn't a field of a \(form.words). The fields are: \(form.fields.map(\.key).joined(separator: ", ")).")
+        }
         guard let action = try input.choice("action", ["add", "edit"]) else { throw ToolError.badInput("action is needed: add or edit.") }
         let why = try ChangeTools.reason(input)
         let notSure = try input.string("not_sure")
         if action == "add" {
-            let values = try await values(form, input, ctx, adding: true)
+            var values = try await values(form, input, ctx, adding: true)
+            // A US share is in dollars unless said otherwise, as statement reading saves it.
+            if form.table == "holdings", values["kind"] == "stock_us", values["currency"] == nil { values["currency"] = "USD" }
             let name = values[form.nameColumn]?.string ?? form.words
             let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
                 let id = try await tx.insert(form.table, values)
@@ -243,7 +256,7 @@ public enum SaveTools {
     ) { input, ctx in
         guard let what = try input.choice("what", ["loan", "policy"]) else { throw ToolError.badInput("what is needed: loan or policy.") }
         let all = Set((loan.fields + policy.fields).map(\.key))
-        return try await addOrEdit(what == "loan" ? loan : policy, input, ctx, others: all)
+        return try await addOrEdit(what == "loan" ? loan : policy, input, ctx, others: all, alsoAllowed: ["what"])
     }
 
     static let saveProperty = AgentTool(
@@ -260,7 +273,7 @@ public enum SaveTools {
             throw ToolError.badInput("owner must be one person in the family.")
         }
         // The property and its owner go in as one change.
-        return try await addOrEdit(property, input, ctx) { tx, id in
+        return try await addOrEdit(property, input, ctx, alsoAllowed: ["owner"]) { tx, id in
             _ = try await tx.insert("property_owners", ["property_id": .number(Double(id)), "person_id": .number(Double(owner)), "share": 100])
         }
     }
@@ -276,9 +289,21 @@ public enum SaveTools {
         ]),
         changes: true
     ) { input, ctx in
-        guard try input.choice("action", ["add", "edit", "record_balance"]) == "record_balance" else {
+        let action = try input.choice("action", ["add", "edit", "record_balance"])
+        // Only bank accounts, cash and wallets are kept by hand. A card, demat, folio or US share account comes from its
+        // statements, where its balance means something else (a card's is what is owed), so it isn't changed here.
+        func handKept(_ key: String) async throws {
+            guard let id = try input.number(key).map(Int.init) else { return }
+            let kind = try await ctx.store.db.scalarText("select kind from accounts where id = $1", [.int(id)])
+            if let kind, !["bank", "cash", "wallet"].contains(kind) {
+                throw ToolError.badInput("That is a \(ChangeTools.accountWords[kind] ?? kind), kept from its statements; it can't be changed here.")
+            }
+        }
+        guard action == "record_balance" else {
+            if action == "edit" { try await handKept("id") }
             return try await addOrEdit(account, input, ctx, others: ["account_id", "balance", "on"])
         }
+        try await handKept("account_id")
         if let stray = (account.fields.map(\.key) + ["id"]).first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
             throw ToolError.badInput("\(stray) isn't part of recording a balance. Change the account with action edit.")
         }
@@ -322,19 +347,22 @@ public enum SaveTools {
         guard let category = try input.choice("category", categories.sorted()) else { throw ToolError.badInput("category is needed.") }
         let remember = try input.bool("remember_similar") ?? false
         let why = try ChangeTools.reason(input)
-        var rows: [BankTransaction] = []
-        for id in Set(ids).sorted() {
-            guard let t = try await ctx.store.db.row(BankTransaction.self, "select t.*, null as institution, null as person_id from transactions t where t.id = $1",
-                                                    [.int(id)]) else { throw ToolError.badInput("There is no transaction with id \(id).") }
+        // All the transactions in one read (the ids are whole numbers, checked above).
+        let unique = Set(ids).sorted()
+        let rows = try await ctx.store.db.rows(BankTransaction.self, """
+        select t.*, null as institution, null as person_id from transactions t where t.id in (\(unique.map(String.init).joined(separator: ","))) order by t.id
+        """)
+        if let missing = unique.first(where: { id in !rows.contains { $0.id == id } }) { throw ToolError.badInput("There is no transaction with id \(missing).") }
+        for t in rows {
             let fits = category == "Transfer" || category == "Gifts and family"
                 || (t.direction == "in" ? Categorizer.incomeCategories : Categorizer.spendingCategories).contains(category)
-            guard fits else { throw ToolError.badInput("\(category) is for money \(t.direction == "in" ? "out" : "in"); transaction \(id) is money \(t.direction).") }
-            rows.append(t)
+            guard fits else { throw ToolError.badInput("\(category) is for money \(t.direction == "in" ? "out" : "in"); transaction \(t.id) is money \(t.direction).") }
         }
-        // Count every transaction the change would touch, similar ones included, before changing anything.
+        // Count every transaction the change would touch, similar ones included, before changing anything. Changes made
+        // earlier in the same question count too, so a big change split into small steps is still asked about.
         let counted = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: ctx.store.db).count
-        var allowed = manyAtOnce
-        if counted > manyAtOnce {
+        var allowed = manyAtOnce - ctx.tally.records
+        if counted > allowed {
             // Held, with the count the question names kept by the app, so Yes changes no more than that.
             let question = "Set \(counted) transactions to \(category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?"
             if let ask = try await ChangeTools.hold("set_category", input, ctx, question: question, detail: ["counted": .number(Double(counted))]) {
@@ -346,13 +374,14 @@ public enum SaveTools {
         var changed = 0
         let made = try await ChangeTools.change(ctx, "Category: \(category)", reason: why, table: "transactions") { tx in
             // Counted again inside the change: more matching transactions may have come in since Harsh was asked.
-            let now = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: tx).count
-            guard now <= allowed else {
-                throw ToolError.badInput("\(now) transactions match now, more than Harsh was asked about. Ask him again.")
+            let now = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: tx)
+            guard now.count <= allowed else {
+                throw ToolError.badInput("\(now.count) transactions match now, more than Harsh was asked about. Ask him again.")
             }
-            changed = try await Engine.applyCategory(rows, category: category, rememberSimilar: remember, in: tx)
+            changed = try await Engine.applyCategory(rows, category: category, rememberSimilar: remember, targets: now, in: tx)
             return rows.count == 1 ? rows[0].id : nil
         }
+        ctx.tally.add(changed)
         return ChangeTools.done(made, "Set \(changed) transaction\(changed == 1 ? "" : "s") to \(category).")
     }
 }

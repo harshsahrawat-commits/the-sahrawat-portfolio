@@ -153,6 +153,7 @@ public struct Assistant: Sendable {
         let system = [instructions, await memory()]
         let definitions = tools.tools.map(\.definition)
         var costs: [Cost] = []
+        let tally = ChangeTally()
         var rounds = 0
         var dollars = 0.0
 
@@ -203,7 +204,7 @@ public struct Assistant: Sendable {
             rounds += 1
             let over = rounds > limits.rounds
             let changes = ChangeRecorder()
-            let context = AgentContext(engine: engine, today: day, transcript: history + pending, changes: changes)
+            let context = AgentContext(engine: engine, today: day, transcript: history + pending, changes: changes, tally: tally)
             let results = over
                 ? uses.map { Self.result(id: $0["id"]?.string ?? "", ToolResult(content: "No more tools run for this question.", isError: true)) }
                 : await run(uses, broken: reply.brokenInputs, context: context)

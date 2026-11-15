@@ -203,18 +203,24 @@ public final class Engine: @unchecked Sendable {
     }
 
     /// Sets the category inside the caller's batch: on the transactions, and with `rememberSimilar` as a rule for each
-    /// place and on the similar ones. Returns how many transactions changed.
+    /// place and on the similar ones. `targets`, when already worked out in the same transaction, saves reading the
+    /// candidates again. A place seen going both ways is remembered for both. Returns how many transactions changed.
     @discardableResult
-    static func applyCategory(_ rows: [BankTransaction], category: String, rememberSimilar: Bool, in tx: Tx) async throws -> Int {
-        let targets = try await categoryTargets(rows, rememberSimilar: rememberSimilar, in: tx)
+    static func applyCategory(_ rows: [BankTransaction], category: String, rememberSimilar: Bool, targets known: Set<Int>? = nil,
+                              in tx: Tx) async throws -> Int {
+        var targets = known ?? []
+        if known == nil { targets = try await categoryTargets(rows, rememberSimilar: rememberSimilar, in: tx) }
         if rememberSimilar {
+            var directions: [String: Set<String>] = [:]
             for t in rows {
                 let key = Categorizer.merchantKey(t.description)
-                guard !key.isEmpty else { continue }
+                if !key.isEmpty { directions[key, default: []].insert(t.direction) }
+            }
+            for (key, ways) in directions.sorted(by: { $0.key < $1.key }) {
                 try await tx.execute("""
                 insert into category_rules(pattern, category, direction, from_you) values ($1, $2, $3, true)
                 on conflict (pattern) do update set category = excluded.category, direction = excluded.direction
-                """, [.text(key), .text(category), .text(t.direction)])
+                """, [.text(key), .text(category), .opt(ways.count == 1 ? ways.first : nil)])
             }
         }
         for id in targets.sorted() {
