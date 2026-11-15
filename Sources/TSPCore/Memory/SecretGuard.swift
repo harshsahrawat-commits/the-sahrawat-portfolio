@@ -12,8 +12,10 @@ import Foundation
 ///   goes to Claude.
 /// A secret written any other way ("logs in with tiger and his birth year") is left to the Haiku check, by design.
 public enum SecretGuard {
-    /// The words and phrases refused. A space or hyphen in one may be written as a space, a hyphen, an underscore or
-    /// nothing; each may end in "s"; and each is a whole word, bordered by anything but a letter.
+    /// The words and phrases refused. A space between parts may be written as a space, a hyphen, an underscore or
+    /// nothing; a hyphen only as a hyphen, an underscore or nothing ("pass-key": passkey and pass_key, but not "pass
+    /// keys to the tenant"). Each may take its English plural: "es" after s, x, z, ch or sh (passes), "s" otherwise.
+    /// Each is a whole word, bordered by anything but a letter.
     static let words: [String] = [
         // Passwords, with common misspellings.
         "password", "passwd", "pwd", "pw", "pass word", "pass code", "passcode", "passphrase", "pass phrase",
@@ -36,18 +38,23 @@ public enum SecretGuard {
         // Hindi in Devanagari, and Hinglish.
         "पासवर्ड", "पिन", "ओटीपी", "कूटशब्द", "कूट शब्द", "गुप्त कोड", "kut shabd", "gupt code",
         // Round 3: email passes (CLAUDE.md's own term), credentials, and other codes.
-        "email pass", "e mail pass", "email password", "mail pass", "credential", "creds", "pswd", "pass key",
+        "email pass", "e mail pass", "email password", "mail pass", "credential", "creds", "pswd", "pass-key",
         "secret code", "access code", "unlock code", "sign in code", "login code", "log in code",
     ]
 
-    /// The words as one pattern: each phrase's parts may be joined by spaces, hyphens, underscores or nothing.
+    /// The words as one pattern, each phrase with its parts' joins and its own plural.
     private static let wordPattern: NSRegularExpression = {
         let phrases = words.map { phrase -> String in
-            phrase.lowercased().split(separator: " ")
-                .map { NSRegularExpression.escapedPattern(for: String($0)).replacingOccurrences(of: "'", with: "['’]?") }
-                .joined(separator: #"[\s_-]*"#)
+            let lower = phrase.lowercased()
+            let body = lower.split(separator: " ").map { part in
+                part.split(separator: "-")
+                    .map { NSRegularExpression.escapedPattern(for: String($0)).replacingOccurrences(of: "'", with: "['’]?") }
+                    .joined(separator: "[_-]?")
+            }.joined(separator: #"[\s_-]*"#)
+            let plural = ["s", "x", "z", "ch", "sh"].contains(where: lower.hasSuffix) ? "(?:es)?" : "s?"
+            return body + plural
         }
-        let pattern = #"(?<![\p{L}\p{M}])(?:"# + phrases.joined(separator: "|") + #")s?(?![\p{L}\p{M}])"#
+        let pattern = #"(?<![\p{L}\p{M}])(?:"# + phrases.joined(separator: "|") + #")(?![\p{L}\p{M}])"#
         return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }()
 
