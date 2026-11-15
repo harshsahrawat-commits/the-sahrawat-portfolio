@@ -46,6 +46,8 @@ final class AskModel: ObservableObject {
     @Published var chat: Int?
     @Published var messages: [Assistant.SavedMessage] = []
     @Published var changes: [Assistant.ChatChange] = []
+    /// The app's own Yes or No questions in this chat (a delete, a removal or an undo waiting for Harsh).
+    @Published var held: [Assistant.HeldChange] = []
     @Published var draft = ""
     @Published var thinkHarder = false
     /// The question being answered, and the answer's words so far.
@@ -103,7 +105,7 @@ final class AskModel: ObservableObject {
             self.chat = chatAfter
             self.problem = problem
             if problem != nil && self.draft.isEmpty { self.draft = text }
-            (self.messages, self.changes) = loaded
+            (self.messages, self.changes, self.held) = loaded
             self.asking = nil
             self.streamed = ""
             if self.changes.count != changesBefore { await after() }
@@ -121,6 +123,7 @@ final class AskModel: ObservableObject {
         chat = nil
         messages = []
         changes = []
+        held = []
         problem = nil
         thinkHarder = false
     }
@@ -133,6 +136,7 @@ final class AskModel: ObservableObject {
         chat = nil
         messages = []
         changes = []
+        held = []
         draft = ""
         asking = nil
         streamed = ""
@@ -143,12 +147,33 @@ final class AskModel: ObservableObject {
         let mine = generation
         let loaded = await AskModel.load(chat, with: assistant)
         guard generation == mine else { return }
-        (messages, changes) = loaded
+        (messages, changes, held) = loaded
     }
 
-    nonisolated static func load(_ chat: Int?, with assistant: Assistant) async -> ([Assistant.SavedMessage], [Assistant.ChatChange]) {
-        guard let chat else { return ([], []) }
-        return ((try? await assistant.savedMessages(in: chat)) ?? [], (try? await assistant.changes(in: chat)) ?? [])
+    nonisolated static func load(_ chat: Int?, with assistant: Assistant) async
+        -> ([Assistant.SavedMessage], [Assistant.ChatChange], [Assistant.HeldChange]) {
+        guard let chat else { return ([], [], []) }
+        return ((try? await assistant.savedMessages(in: chat)) ?? [], (try? await assistant.changes(in: chat)) ?? [],
+                (try? await assistant.heldChanges(in: chat)) ?? [])
+    }
+
+    /// Harsh's answer to one of the app's questions: Yes carries the held change out, No leaves everything as it is.
+    func answer(_ held: Assistant.HeldChange, yes: Bool, with assistant: Assistant, after: @escaping () async -> Void) {
+        let mine = generation
+        Task { [weak self] in
+            var problem: String?
+            do {
+                if yes { try await assistant.release(held.id) } else { try await assistant.decline(held.id) }
+            } catch {
+                problem = error.localizedDescription
+            }
+            let chat = self?.chat
+            let loaded = await AskModel.load(chat, with: assistant)
+            guard let self, self.generation == mine else { return }
+            (self.messages, self.changes, self.held) = loaded
+            if let problem { self.problem = problem }
+            await after()
+        }
     }
 }
 
@@ -191,7 +216,7 @@ struct AskPanel: View {
     }
 
     /// What Harsh sees: his questions and the assistant's words. Notes from the app and tool results stay out of view.
-    func shown(_ cards: [Int: [Assistant.ChatChange]]) -> [Assistant.SavedMessage] {
+    func shown(_ cards: [Int: [Card]]) -> [Assistant.SavedMessage] {
         let anchors = Set(cards.keys)
         return ask.messages.filter { m in
             (m.role == "user" && !m.message.text.isEmpty) || (m.role == "assistant" && !m.message.text.isEmpty) || anchors.contains(m.id)
@@ -200,19 +225,30 @@ struct AskPanel: View {
 
     /// Each change card goes after the last words of the answer it belongs to, so "the button below" is below; a turn
     /// with no words after its change keeps the card after the message that made it.
-    var cardsAfter: [Int: [Assistant.ChatChange]] {
-        var out: [Int: [Assistant.ChatChange]] = [:]
+    var cardsAfter: [Int: [Card]] {
+        var out: [Int: [Card]] = [:]
         let msgs = ask.messages
-        for change in ask.changes {
-            guard let start = msgs.firstIndex(where: { $0.id == change.messageId }) else { continue }
+        func anchor(_ messageId: Int?) -> Int? {
+            guard let start = msgs.firstIndex(where: { $0.id == messageId }) else { return nil }
             var anchor = msgs[start].id
             for m in msgs[start...].dropFirst() {
                 if m.role == "user" && !m.message.text.isEmpty { break }
                 if m.role == "assistant" && !m.message.text.isEmpty { anchor = m.id }
             }
-            out[anchor, default: []].append(change)
+            return anchor
         }
+        // The app's question first, then the change its Yes made.
+        for h in ask.held { if let a = anchor(h.messageId) { out[a, default: []].append(.held(h)) } }
+        for c in ask.changes { if let a = anchor(c.messageId) { out[a, default: []].append(.change(c)) } }
         return out
+    }
+
+    enum Card: Identifiable {
+        case change(Assistant.ChatChange)
+        case held(Assistant.HeldChange)
+        var id: String {
+            switch self { case .change(let c): "c\(c.id)"; case .held(let h): "h\(h.id)" }
+        }
     }
 
     var offNote: some View {
@@ -241,7 +277,7 @@ struct AskPanel: View {
         }
     }
 
-    @ViewBuilder func turn(_ m: Assistant.SavedMessage, cards: [Int: [Assistant.ChatChange]]) -> some View {
+    @ViewBuilder func turn(_ m: Assistant.SavedMessage, cards: [Int: [Card]]) -> some View {
         let text = m.message.text
         if m.role == "user" {
             Text(text).font(.tsp(14, 650)).textSelection(.enabled)
@@ -254,7 +290,14 @@ struct AskPanel: View {
                 Text(text).font(.tsp(14, 550)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            ForEach(cards[m.id] ?? []) { c in ChangeCard(change: c) }
+            ForEach(cards[m.id] ?? []) { card in
+                switch card {
+                case .change(let c): ChangeCard(change: c)
+                case .held(let h): HeldCard(held: h) { yes in
+                    ask.answer(h, yes: yes, with: app.assistant) { await app.afterChange() }
+                }
+                }
+            }
         }
     }
 
@@ -340,5 +383,44 @@ struct ChangeCard: View {
         }
         .padding(10)
         .outlined(12)
+    }
+}
+
+/// The app's own question about a change the assistant may not make by itself, with Yes and No (Harsh, 2026-11-15:
+/// "the app itself asks me, "Do you want to delete this?" and this gives me two options: yes or no"). Only a press of
+/// Yes here carries it out; nothing typed in the chat does.
+struct HeldCard: View {
+    let held: Assistant.HeldChange
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Icon(name: "question", size: 16, weight: 2.6)
+                    .frame(width: 30, height: 30).background(RoundedRectangle(cornerRadius: 8).fill(held.status == "waiting" ? Color.coral : Color.track))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Do you want to do this?").font(.tsp(11.5, 800)).foregroundStyle(Color.muted)
+                    Text(held.ask).font(.tsp(13.5, 750)).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            switch held.status {
+            case "waiting":
+                HStack(spacing: 8) {
+                    Button("Yes") { answer(true) }.buttonStyle(.smallInk)
+                    Button("No") { answer(false) }.buttonStyle(.smallPlain)
+                }
+            case "releasing":
+                Chip(text: "Working", icon: "clock", size: 11)
+            case "done":
+                Chip(text: "You said yes. Done.", fill: .lime, size: 11)
+            case "declined":
+                Chip(text: "You said no. Nothing changed.", size: 11)
+            default:
+                Text(held.result ?? "It couldn't be done.").font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .outlined(12, dashed: held.status == "waiting")
     }
 }

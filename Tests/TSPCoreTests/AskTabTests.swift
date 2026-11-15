@@ -45,11 +45,30 @@ final class AskTabTests: XCTestCase {
         let asked = try XCTUnwrap(saved.first { $0.id == change.messageId })
         XCTAssertEqual(asked.message.toolUses.first?["name"], "change_watchlist", "the card goes after the message that asked for it")
 
-        _ = try await engine.store.undo(batch: change.id)
+        // Removing it is the app's own question: typing doesn't remove it, the Yes on its card does.
+        let remove = try await assistant.ask(.init("Remove Example Share from the watchlist"), in: chat)
+        XCTAssertTrue(remove.answer.contains("The app is asking you below"), remove.answer)
+        var held = try await assistant.heldChanges(in: chat)
+        XCTAssertEqual(held.map(\.status), ["waiting"])
+        XCTAssertEqual(held.first?.ask, "Remove Example Share from the watchlist?")
+        _ = try await assistant.ask(.init("yes"), in: chat)
+        var watched = try await engine.store.watchlist(person: nil).filter { $0.name == "Example Share" }
+        XCTAssertEqual(watched.count, 1, "a typed yes removes nothing")
+        try await assistant.release(try XCTUnwrap(held.first).id)
+        held = try await assistant.heldChanges(in: chat)
+        XCTAssertEqual(held.first?.status, "done")
+        watched = try await engine.store.watchlist(person: nil).filter { $0.name == "Example Share" }
+        XCTAssertTrue(watched.isEmpty, "the Yes removed it")
+        let cards = try await assistant.changes(in: chat)
+        XCTAssertEqual(cards.map(\.label), ["Add to watchlist: Example Share", "Remove from watchlist: Example Share"])
+
+        // The removal's Undo card puts it back.
+        let removal = try XCTUnwrap(cards.last)
+        _ = try await engine.store.undo(batch: removal.id)
+        let back = try await engine.store.watchlist(person: nil).filter { $0.name == "Example Share" }
+        XCTAssertEqual(back.count, 1)
         let after = try await assistant.changes(in: chat)
-        XCTAssertEqual(after.first?.undone, true)
-        let watched = try await engine.store.watchlist(person: nil).filter { $0.name == "Example Share" }
-        XCTAssertTrue(watched.isEmpty)
+        XCTAssertEqual(after.last?.undone, true)
         await engine.stop()
     }
 }

@@ -8,11 +8,19 @@ public struct DemoAssistant: AssistantModel {
 
     public func reply(_ request: AssistantRequest, onText: @escaping @Sendable (String) -> Void) async throws -> AssistantReply {
         let last = request.messages.last { $0.role != "system" }
-        if let results = last, results.role == "user", let answer = results.content.first(where: { $0["type"]?.string == "tool_result" }) {
-            return try await say(Self.summary(of: answer["content"]?.string ?? ""), onText)
-        }
         let question = (request.messages.last { $0.role == "user" && !$0.text.isEmpty }?.text ?? "").lowercased()
         let round = request.messages.count
+        if let results = last, results.role == "user", let answer = results.content.first(where: { $0["type"]?.string == "tool_result" }) {
+            let text = answer["content"]?.string ?? ""
+            // "Remove ... from the watchlist": after looking the watchlist up, ask to remove its first item.
+            if question.contains("remove"), let first = JSONValue.parse(text)?["items"]?.array?.first, let id = first["id"]?.double {
+                return Self.use("change_watchlist", ["action": "remove", "id": .number(id), "reason": "You asked me to remove it"], round: round)
+            }
+            return try await say(Self.summary(of: text), onText)
+        }
+        if question.contains("remove") {
+            return Self.use("find_records", ["kind": "watchlist"], round: round)
+        }
         if question.contains("deposit") || question.contains("fd") {
             return Self.use("find_records", ["kind": "deposits"], round: round)
         }
@@ -41,6 +49,9 @@ public struct DemoAssistant: AssistantModel {
     /// One plain line from a tool's answer.
     static func summary(of result: String) -> String {
         let value = JSONValue.parse(result)
+        if value?["held"] == true, let question = value?["question"]?.string {
+            return "The app is asking you below: \(question) Press Yes or No. (This is the sample family's stand-in assistant, not Claude.)"
+        }
         if value?["changed"] == true, let what = value?["what"]?.string {
             return "Done. \(what) You can undo it with the button below. (This is the sample family's stand-in assistant, not Claude.)"
         }
