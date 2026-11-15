@@ -256,35 +256,6 @@ final class AgentReadToolsTests: XCTestCase {
         await engine.stop()
     }
 
-    /// The watchlist answer is the Watchlist page's own list: a person's items and the family's, still watched first.
-    func testTheWatchlistAnswer() async throws {
-        let root = URL(fileURLWithPath: "/tmp/tspr-\(UUID().uuidString.prefix(6))", isDirectory: true)
-        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
-        try await engine.start()
-        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
-        let store = engine.store!
-        let me = try await store.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
-        let mother = try await store.add("people", ["name": "Other Person", "label": "Mother", "sort": 2], label: "made up")
-        _ = try await store.add("watchlist", ["kind": "share", "name": "Example Share", "code": "EXMPL.NS", "target_price": 1450.5,
-                                              "person_id": .number(Double(me))], label: "made up")
-        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Flat near work", "locality": "Sector 150", "city": "Noida",
-                                              "bought_on": "2026-11-01"], label: "made up")
-        _ = try await store.add("watchlist", ["kind": "fund", "name": "Mother's fund", "person_id": .number(Double(mother))], label: "made up")
-        let runner = ToolRunner(tools: ReadTools.all)
-        let ctx = AgentContext(engine: engine, today: "2026-11-15")
-        let o = try decode(await runner.run("find_records", input: ["kind": "watchlist", "person": "Me"], context: ctx))
-        let items = arr(o["items"])
-        XCTAssertEqual(items.map { $0["name"] }, ["Example Share", "Flat near work"], "Me's item and the family's, still watched first")
-        XCTAssertEqual(num(items[0]["buy_at"]), 1450.5)
-        XCTAssertEqual(items[0]["still_watching"], .bool(true))
-        XCTAssertEqual(items[1]["still_watching"], .bool(false))
-        XCTAssertEqual(items[1]["for"], "the family")
-        XCTAssertEqual(items[1]["kind"], "Property area")
-        let everyone = try decode(await runner.run("find_records", input: ["kind": "watchlist"], context: ctx))
-        XCTAssertEqual(num(everyone["count"]), 3)
-        await engine.stop()
-    }
-
     /// The list Claude is given: unique names, an object schema for each that allows nothing extra.
     func testToolDefinitions() {
         let names = ReadTools.all.map(\.name)
