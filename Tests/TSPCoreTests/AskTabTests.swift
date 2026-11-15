@@ -51,7 +51,8 @@ final class AskTabTests: XCTestCase {
         var held = try await assistant.heldChanges(in: chat)
         XCTAssertEqual(held.map(\.status), ["waiting"])
         XCTAssertEqual(held.first?.ask, "Remove Example Share (EXMPL.NS) from the watchlist?")
-        _ = try await assistant.ask(.init("yes"), in: chat)
+        let typed = try await assistant.ask(.init("yes"), in: chat)
+        XCTAssertTrue(typed.answer.contains("press Yes or No on its card"), typed.answer)
         var watched = try await engine.store.watchlist(person: nil).filter { $0.name == "Example Share" }
         XCTAssertEqual(watched.count, 1, "a typed yes removes nothing")
         try await assistant.release(try XCTUnwrap(held.first).id)
@@ -81,6 +82,52 @@ final class AskTabTests: XCTestCase {
         XCTAssertEqual(back.count, 1)
         let after = try await assistant.changes(in: chat)
         XCTAssertEqual(after.last?.undone, true)
+        await engine.stop()
+    }
+}
+
+/// Your Chats (build step 5b): titles, the list newest first with the page a chat began on, rename, search, and delete
+/// for good. Made-up chats on the stand-in only.
+final class YourChatsTests: XCTestCase {
+    func testTheChatList() async throws {
+        let root = URL(fileURLWithPath: "/tmp/tspy-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let model = StandInAssistant([], repeating: StandInAssistant.say("Made up answer."))
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        XCTAssertEqual(Assistant.title(for: "Which deposits mature in the next ninety days for my mother please"),
+                       "Which deposits mature in the next ninety days")
+        let first = try await assistant.ask(.init("What is the family worth today?", page: "home"))
+        let fromPage = try XCTUnwrap(first.chat)
+        let second = try await assistant.ask(.init("Made up question about gold coins"))
+        let fromChats = try XCTUnwrap(second.chat)
+        var list = try await assistant.chats()
+        XCTAssertEqual(list.map(\.id), [fromChats, fromPage], "newest first")
+        XCTAssertEqual(list.map(\.title), ["Made up question about gold coins", "What is the family worth today?"])
+        XCTAssertEqual(list.map(\.startedOnPage), [nil, "home"], "a chat begun in the Ask tab names its page")
+
+        try await assistant.rename(chat: fromPage, to: "  Net worth  ")
+        _ = try await assistant.ask(.init("And last month?"), in: fromPage)
+        list = try await assistant.chats()
+        XCTAssertEqual(list.first?.title, "Net worth", "renamed, and moved to the top when used again")
+
+        let hits = try await ChatSearch.find("gold coins", in: engine.db)
+        XCTAssertEqual(hits.map(\.chatId), [fromChats])
+
+        // Deleting is for good, and waits while the chat is answering.
+        XCTAssertTrue(ChatsInUse.shared.claim(fromChats))
+        do {
+            try await assistant.deleteChat(fromChats)
+            XCTFail("not while it answers")
+        } catch { XCTAssertEqual(error as? AssistantError, .chatBusy) }
+        ChatsInUse.shared.release(fromChats)
+        try await assistant.deleteChat(fromChats)
+        list = try await assistant.chats()
+        XCTAssertEqual(list.map(\.id), [fromPage])
+        let gone = try await engine.db.scalarInt("select count(*)::int from chat_messages where chat_id = $1", [.int(fromChats)])
+        XCTAssertEqual(gone, 0)
+        XCTAssertEqual(AssistantInstructions.chatsNote(person: "Mother"), "Asked in Your Chats, with no page open; the person chosen at the top is Mother.")
         await engine.stop()
     }
 }

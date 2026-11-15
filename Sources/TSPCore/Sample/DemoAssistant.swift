@@ -29,6 +29,11 @@ public struct DemoAssistant: AssistantModel {
             }
             return try await say(Self.summary(of: text), onText)
         }
+        // A typed "yes" or "no" on its own: the app's question is answered with its buttons, not in words.
+        let words = question.split { !$0.isLetter }.joined(separator: " ")
+        if ["yes", "no", "ok", "okay", "haan", "sure", "yes please", "yes do it", "go ahead", "no thanks"].contains(words) {
+            return try await say("To answer the app's question, press Yes or No on its card. Typing here doesn't change anything. (This is the sample family's stand-in assistant, not Claude.)", onText)
+        }
         // A question that starts "Remember (that) ..." saves what follows as a note; "remember" elsewhere is an ordinary
         // question. The match is made in the question as typed, so the cut is always in the right place.
         let typed = asked.trimmingCharacters(in: .whitespacesAndNewlines)
