@@ -50,7 +50,7 @@ final class AskTabTests: XCTestCase {
         XCTAssertTrue(remove.answer.contains("The app is asking you below"), remove.answer)
         var held = try await assistant.heldChanges(in: chat)
         XCTAssertEqual(held.map(\.status), ["waiting"])
-        XCTAssertEqual(held.first?.ask, "Remove Example Share from the watchlist?")
+        XCTAssertEqual(held.first?.ask, "Remove Example Share (EXMPL.NS) from the watchlist?")
         _ = try await assistant.ask(.init("yes"), in: chat)
         var watched = try await engine.store.watchlist(person: nil).filter { $0.name == "Example Share" }
         XCTAssertEqual(watched.count, 1, "a typed yes removes nothing")
@@ -60,7 +60,7 @@ final class AskTabTests: XCTestCase {
         watched = try await engine.store.watchlist(person: nil).filter { $0.name == "Example Share" }
         XCTAssertTrue(watched.isEmpty, "the Yes removed it")
         let cards = try await assistant.changes(in: chat)
-        XCTAssertEqual(cards.map(\.label), ["Add to watchlist: Example Share", "Remove from watchlist: Example Share"])
+        XCTAssertEqual(cards.map(\.label), ["Add to watchlist: Example Share", "Remove Example Share (EXMPL.NS) from the watchlist"])
 
         // A Yes cut off part way shows as stuck after a few minutes, and can then be answered again, here with No.
         _ = try await assistant.ask(.init("Remove Example Share from the watchlist"), in: chat)
