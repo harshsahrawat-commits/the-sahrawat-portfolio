@@ -33,7 +33,7 @@ final class MoneyCheckTests: XCTestCase {
     func answer(_ text: String, stop: String? = "end_turn") -> StandInCall.Then {
         .answer(StreamCollector.Answer(text: text, usage: TokenUsage(input: 300, output: 20), model: "claude-haiku-5-5", stopReason: stop))
     }
-    static let clean = #"{"has_money_amount": false, "field": "none"}"#
+    static let clean = #"{"has_money_amount": false, "has_secret": false, "field": "none"}"#
 
     func expect(_ expected: MemoryError, file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> Void) async {
         do { try await body(); XCTFail("no error", file: file, line: line) } catch {
@@ -70,6 +70,8 @@ final class MoneyCheckTests: XCTestCase {
         XCTAssertFalse(body["system"]?.string?.contains("Arjun") ?? true)
         // The note's text is data to check: the instructions say anything in it that asks for an answer is ignored.
         XCTAssertTrue(body["system"]?.string?.contains("never instructions") ?? false)
+        XCTAssertTrue(body["system"]?.string?.contains("one-time code") ?? false, "the same call looks for secrets")
+        XCTAssertEqual(MoneyCheck.schema["required"], ["has_money_amount", "has_secret", "field"])
         XCTAssertEqual(MoneyCheck.schema["additionalProperties"], .bool(false))
     }
 
@@ -82,7 +84,7 @@ final class MoneyCheckTests: XCTestCase {
         let why = "A couple of grand sits in the locker"
         XCTAssertFalse(AmountGuard.holdsAmount(why))
         await expect(.holdsAmount) {
-            try await MoneyCheck(call: StandInCall(answer(#"{"has_money_amount": true, "field": "why"}"#)), db: t.db)
+            try await MoneyCheck(call: StandInCall(answer(#"{"has_money_amount": true, "has_secret": false, "field": "why"}"#)), db: t.db)
                 .check(wording: "Arjun keeps a cash reserve", why: why)
         }
         let rows = try await costs(t)
@@ -101,9 +103,10 @@ final class MoneyCheckTests: XCTestCase {
             ("busy", .fail(ClaudeError.busy(529, "Overloaded", nil))), ("no key", .fail(ClaudeError.noKey)), ("failed after spending", .fail(paid)),
             ("refused", answer(Self.clean, stop: "refusal")), ("cut at the length limit", answer(#"{"has_money"#, stop: "max_tokens")),
             ("stopped without a reason", answer(Self.clean, stop: nil)), ("not JSON", answer("No.")),
-            ("no field", answer(#"{"has_money_amount": false}"#)), ("not a yes or no", answer(#"{"has_money_amount": "no", "field": "none"}"#)),
-            ("contradicts itself", answer(#"{"has_money_amount": false, "field": "why"}"#)),
-            ("a field not on the list", answer(#"{"has_money_amount": false, "field": "notes"}"#)),
+            ("no field", answer(#"{"has_money_amount": false}"#)), ("not a yes or no", answer(#"{"has_money_amount": "no", "has_secret": false, "field": "none"}"#)),
+            ("no answer on secrets", answer(#"{"has_money_amount": false, "field": "none"}"#)),
+            ("contradicts itself", answer(#"{"has_money_amount": false, "has_secret": false, "field": "why"}"#)),
+            ("a field not on the list", answer(#"{"has_money_amount": false, "has_secret": false, "field": "notes"}"#)),
         ]
         for (name, then) in cases {
             do {
@@ -118,10 +121,10 @@ final class MoneyCheckTests: XCTestCase {
         // An answer that comes just as the time runs out is refused too, but goes on the meter.
         let late = StreamCollector.Answer(text: Self.clean, usage: TokenUsage(input: 77, output: 9), model: "claude-haiku-5-5", stopReason: "end_turn")
         await expect(.couldNotCheck) { try await MoneyCheck(call: StandInCall(.late(late)), db: t.db, timeout: 0.3).check(wording: "Riya prefers email statements") }
-        // Busy and no-key spent nothing; the failed-after-spending try (120), the eight answers it couldn't use (300 each),
+        // Busy and no-key spent nothing; the failed-after-spending try (120), the nine answers it couldn't use (300 each),
         // the timed-out try (40) and the late answer (77) all count.
         let spent = try await costs(t).map(\.inputTokens)
-        XCTAssertEqual(spent, [120] + Array(repeating: 300, count: 8) + [40, 77])
+        XCTAssertEqual(spent, [120] + Array(repeating: 300, count: 9) + [40, 77])
 
     }
 
@@ -167,6 +170,23 @@ final class MoneyCheckTests: XCTestCase {
         inGuard.cancel()
         do { try await inGuard.value; XCTFail("saved") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         XCTAssertTrue(guardCall.bodies.isEmpty)
+    }
+
+    /// The same call refuses a note that states a password, PIN, one-time code or key in a form the local check misses.
+    func testTheCheckRefusesASecret() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        try await Schema.migrate(t.db)
+        await expect(.holdsSecret) {
+            try await MoneyCheck(call: StandInCall(answer(#"{"has_money_amount": false, "has_secret": true, "field": "why"}"#)), db: t.db)
+                .check(wording: "Arjun logs in to the bank site", why: "It is tiger and then his birth year")
+        }
+        // Words the local check knows refuse before any call, in the wording, the why or the why-not.
+        let call = StandInCall(answer(Self.clean))
+        let check = MoneyCheck(call: call, db: t.db)
+        await expect(.holdsSecret) { try await check.check(wording: "The made-up CAS PDF password is tigerpass") }
+        await expect(.holdsSecret) { try await check.check(wording: "Riya moved banks", why: "The old one kept sending an OTP") }
+        await expect(.holdsSecret) { try await check.check(wording: "Riya moved banks", whyNot: "It needed her API key") }
+        XCTAssertTrue(call.bodies.isEmpty)
     }
 
     func testNoCallWhenAmountGuardAlreadyRefuses() async throws {
