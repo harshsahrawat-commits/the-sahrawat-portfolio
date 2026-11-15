@@ -127,7 +127,9 @@ public struct ClaudeAssistantClient: AssistantModel {
                     if let e = error as? URLError, ClaudeClient.retryable.contains(e.code) { wait = pause(attempt, nil, false) }
                 }
                 guard let wait else {
-                    if let claude = error as? ClaudeError, !spent.isEmpty { throw PaidFailure(error: claude, attempts: spent) }
+                    // Tokens were spent: they come with the error, whatever stopped the answer (a busy server, a dropped
+                    // connection, or the question being stopped), so the cost still counts.
+                    if !spent.isEmpty { throw PaidFailure(error: (error as? ClaudeError) ?? .http(0, error.localizedDescription), attempts: spent) }
                     throw error
                 }
                 try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))

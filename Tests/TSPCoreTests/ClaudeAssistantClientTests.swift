@@ -130,6 +130,19 @@ final class ClaudeAssistantClientTests: XCTestCase {
             XCTAssertEqual(failure.attempts.map(\.usage), [TokenUsage(input: 900, output: 1)])
         }
         XCTAssertEqual(StubClaude.seen.count, 1, "not tried again once words were shown")
+
+        // A dropped connection after words were shown: its tokens come with the error too.
+        StubClaude.reset([(0, StubClaude.events([
+            #"{"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":700,"output_tokens":1}}}"#,
+            #"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            #"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Half"}}"#,
+        ]))])
+        do {
+            _ = try await client.reply(request, onText: { _ in })
+            XCTFail("the failure is reported")
+        } catch let failure as PaidFailure {
+            XCTAssertEqual(failure.attempts.map(\.usage), [TokenUsage(input: 700, output: 1)])
+        }
     }
 
     func testAStreamErrorIsReported() {
@@ -196,14 +209,25 @@ final class StubClaude: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let (status, body) = Self.lock.withLock {
+        let (code, body) = Self.lock.withLock {
             Self.requests.append(request)
             return Self.answers.isEmpty ? (500, "{}") : Self.answers.removeFirst()
         }
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["content-type": "text/event-stream"])!
+        let status = code
+        let response = HTTPURLResponse(url: request.url!, statusCode: status == 0 ? 200 : status, httpVersion: "HTTP/1.1",
+                                       headerFields: ["content-type": "text/event-stream"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
+        // Status 0 stands for a connection that drops after the body so far.
+        if status == 0 {
+            // A moment later, once the body so far has been read.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self else { return }
+                self.client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            }
+        } else {
+            client?.urlProtocolDidFinishLoading(self)
+        }
     }
     override func stopLoading() {}
 }

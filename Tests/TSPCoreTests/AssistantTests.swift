@@ -4,7 +4,7 @@ import XCTest
 /// A stand-in for Claude in the assistant's conversations: it answers from a script, records every request, and never
 /// leaves the Mac.
 final class StandInAssistant: AssistantModel, @unchecked Sendable {
-    typealias Step = @Sendable (AssistantRequest) throws -> AssistantReply
+    typealias Step = @Sendable (AssistantRequest) async throws -> AssistantReply
     private let lock = NSLock()
     private var steps: [Step]
     private var _requests: [AssistantRequest] = []
@@ -24,7 +24,7 @@ final class StandInAssistant: AssistantModel, @unchecked Sendable {
             return steps.isEmpty ? repeating : steps.removeFirst()
         }
         guard let step else { throw ClaudeError.http(500, "the stand-in's script ran out") }
-        let reply = try step(request)
+        let reply = try await step(request)
         let words = ChatMessage(role: "assistant", content: reply.content).text
         if !words.isEmpty { onText(words) }
         return reply
@@ -114,9 +114,9 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(saved[0].text, "Which deposits mature soon?")
         XCTAssertTrue(saved[1].text.contains("Today's date: 2026-11-15 (Sunday 15 November 2026)."))
         XCTAssertTrue(saved[1].text.contains("Asked on the Deposits page"))
-        XCTAssertEqual(saved[2].content, try StandInAssistant.use([("find_records", ["kind": "deposits"]),
-                                                                    ("calculator", ["expression": "100000 * 7 / 100"])])(model.requests[0]).content,
-                       "the answer is saved exactly as received")
+        let received = try await StandInAssistant.use([("find_records", ["kind": "deposits"]),
+                                                       ("calculator", ["expression": "100000 * 7 / 100"])])(model.requests[0]).content
+        XCTAssertEqual(saved[2].content, received, "the answer is saved exactly as received")
         XCTAssertEqual(saved[2].model, "claude-opus-5-5")
         let results = saved[3].content
         XCTAssertEqual(results.compactMap { $0["tool_use_id"]?.string }, ["toolu_1_0", "toolu_1_1"])
@@ -342,6 +342,146 @@ final class AssistantTests: XCTestCase {
         let saved = try await assistant.messages(in: try XCTUnwrap(outcome.chat))
         XCTAssertEqual(saved[3].content[0]["is_error"], .bool(true))
         XCTAssertEqual(saved[3].content[0]["content"]?.string, "The request's input didn't arrive whole. Send it again.")
+        await engine.stop()
+    }
+
+    // MARK: - Fixes from the self-check
+
+    /// A chat deleted while its answer is written: the answer isn't saved, the error says the chat is gone, and what the
+    /// request cost still counts.
+    func testAChatDeletedWhileAnsweringKeepsTheCost() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let db = engine.db!
+        let first = try await Assistant(engine: engine, model: StandInAssistant([StandInAssistant.say("Made up answer.")]), today: { "2026-11-15" })
+            .ask(.init("Made up question"))
+        let chat = try XCTUnwrap(first.chat)
+        try await db.execute("delete from ai_costs")
+        let model = StandInAssistant([{ r in
+            try await db.execute("delete from chats where id = $1", [.int(chat)])
+            return try await StandInAssistant.say("Made up answer.")(r)
+        }])
+        do {
+            _ = try await Assistant(engine: engine, model: model, today: { "2026-11-15" }).ask(.init("Another question"), in: chat)
+            XCTFail("the deleted chat is reported")
+        } catch { XCTAssertEqual(error as? AssistantError, .chatGone) }
+        let rows = try await costs(db)
+        XCTAssertEqual(rows.count, 1, "the request's cost still counts")
+        XCTAssertNil(rows.first?.chatId)
+        await engine.stop()
+    }
+
+    /// A new chat that fails after its first round is named in the error, so it can be carried on rather than started again.
+    func testANewChatThatFailsLaterIsNamed() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let model = StandInAssistant([StandInAssistant.use([("overview", [:])]), { _ in throw URLError(.networkConnectionLost) }])
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        do {
+            _ = try await assistant.ask(.init("Made up question"))
+            XCTFail("the failure is reported")
+        } catch let failure as AskFailure {
+            let saved = try await assistant.messages(in: failure.chat)
+            XCTAssertEqual(saved.map(\.role), ["user", "system", "assistant", "user"])
+            XCTAssertTrue(failure.underlying is URLError)
+        }
+        await engine.stop()
+    }
+
+    /// An answer that stopped without saying why was cut off on the way: it isn't saved, and its cost counts.
+    func testACutOffAnswerIsNotSaved() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let cut = StandInAssistant([{ _ in
+            StandInAssistant.reply([["type": "thinking", "thinking": "", "signature": ""], ["type": "text", "text": "Half an ans"]], stop: "")
+        }])
+        // The stand-in's empty stop reason stands for none at all.
+        let model = StandInAssistant([{ r in
+            var reply = try await cut.reply(r, onText: { _ in })
+            reply.stopReason = nil
+            return reply
+        }])
+        do {
+            _ = try await Assistant(engine: engine, model: model, today: { "2026-11-15" }).ask(.init("Made up question"))
+            XCTFail("the cut-off answer is reported")
+        } catch { XCTAssertEqual(error as? AssistantError, .cutOff) }
+        let chats = try await engine.db.scalarInt("select count(*)::int from chats")
+        XCTAssertEqual(chats, 0, "nothing saved")
+        let rows = try await costs(engine.db)
+        XCTAssertEqual(rows.count, 1, "the cost counts")
+        await engine.stop()
+    }
+
+    /// One question at a time in a chat, a new chat included once it has been made.
+    func testOneQuestionAtATimeInAChat() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let db = engine.db!
+        let heldWhileAnswering = Flag()
+        let model = StandInAssistant([
+            StandInAssistant.use([("overview", [:])]),
+            { r in
+                // The new chat was saved after the first round; while its question runs, it can't take another.
+                let made = try await db.scalarInt("select max(id)::int from chats") ?? 0
+                heldWhileAnswering.set(!ChatsInUse.shared.claim(made))
+                return try await StandInAssistant.say("Made up answer.")(r)
+            },
+        ], repeating: StandInAssistant.say("Made up answer."))
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        let first = try await assistant.ask(.init("Made up question"))
+        XCTAssertTrue(heldWhileAnswering.value)
+        let chat = try XCTUnwrap(first.chat)
+        XCTAssertTrue(ChatsInUse.shared.claim(chat), "let go once answered")
+        do {
+            _ = try await assistant.ask(.init("Second question"), in: chat)
+            XCTFail("a second question at once is refused")
+        } catch { XCTAssertEqual(error as? AssistantError, .chatBusy) }
+        ChatsInUse.shared.release(chat)
+        let second = try await assistant.ask(.init("Second question"), in: chat)
+        XCTAssertEqual(second.ending, .answered)
+        await engine.stop()
+    }
+
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var v = false
+        func set(_ x: Bool) { lock.withLock { v = x } }
+        var value: Bool { lock.withLock { v } }
+    }
+
+    /// A final reply with only reasoning in it is not an answer: nothing of it is saved, and no earlier words stand in.
+    func testAReplyWithOnlyReasoningIsNotSaved() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let model = StandInAssistant([
+            { _ in StandInAssistant.reply([["type": "text", "text": "Let me check."],
+                                           ["type": "tool_use", "id": "toolu_1", "name": "overview", "input": [:]]], stop: "tool_use") },
+            { _ in StandInAssistant.reply([["type": "thinking", "thinking": "", "signature": "made-up"]], stop: "end_turn") },
+        ])
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        let outcome = try await assistant.ask(.init("Made up question"))
+        XCTAssertEqual(outcome.ending, .noAnswer)
+        XCTAssertEqual(outcome.answer, "", "not \"Let me check.\"")
+        let saved = try await assistant.messages(in: try XCTUnwrap(outcome.chat))
+        XCTAssertEqual(saved.map(\.role), ["user", "system", "assistant", "user"])
+        await engine.stop()
+    }
+
+    /// A change made while a question is being answered is noted before the next question.
+    func testAChangeDuringAQuestionIsNotedNext() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let model = StandInAssistant([{ r in
+            _ = try await store.add("fixed_deposits", ["bank": "Test Bank", "principal": 1000, "maturity_date": "2027-01-01"], label: "made up")
+            return try await StandInAssistant.say("Made up answer.")(r)
+        }], repeating: StandInAssistant.say("Made up answer."))
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        let first = try await assistant.ask(.init("Made up question"))
+        let chat = try XCTUnwrap(first.chat)
+        _ = try await assistant.ask(.init("Next question"), in: chat)
+        let saved = try await assistant.messages(in: chat)
+        XCTAssertEqual(saved[saved.count - 2].text, AssistantInstructions.figuresChanged)
         await engine.stop()
     }
 

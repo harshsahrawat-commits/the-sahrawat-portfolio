@@ -311,7 +311,7 @@ public enum ReadTools {
                     "added_on": .string(w.addedOn), "still_watching": .bool(w.isWatching), "bought_on": .text(w.boughtOn),
                 ])
             }
-            note = "Things the family is thinking of buying. Items for the family show for each person."
+            note = "Things the family is thinking of buying. Items for the family show for each person. buy_at and last_price are as typed on the Watchlist page, which shows them in rupees."
         case "needs_you":
             for n in await ctx.engine.needsYou() {
                 // A mailbox or sender card names an email address: it stays on the Mac.
