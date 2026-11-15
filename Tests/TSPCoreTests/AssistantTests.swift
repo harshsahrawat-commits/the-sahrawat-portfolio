@@ -177,10 +177,14 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(all.suffix(3).map(\.role), ["user", "system", "assistant"])
         XCTAssertEqual(all[all.count - 2].text, AssistantInstructions.figuresChanged)
 
-        // Same day, nothing changed: no note at all.
+        // Same day, nothing changed: no note at all. The day's date note is still in the chat sent, and the instructions
+        // say it holds until a newer one, so the date stays known.
         _ = try await assistant.ask(.init("Third question"), in: chat)
         all = try await assistant.messages(in: chat)
         XCTAssertEqual(all.suffix(2).map(\.role), ["user", "assistant"])
+        let sent = try XCTUnwrap(model.requests.last).messages
+        XCTAssertEqual(Assistant.lastDate(in: sent), "2026-11-15")
+        XCTAssertTrue(AssistantInstructions.text.contains("Today's date holds until a newer date note"))
 
         // The next day, nothing changed: the new date only. "Think harder" goes to Fable 5.2 at high effort.
         day.value = "2026-11-16"
