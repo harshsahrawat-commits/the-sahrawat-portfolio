@@ -224,6 +224,19 @@ final class AssistantTests: XCTestCase {
         let none = try await db.scalarInt("select count(*)::int from chats")
         XCTAssertEqual(none, 0)
 
+        // A try that failed after spending tokens: they still count, with no chat yet to link them to.
+        let paid = StandInAssistant([{ _ in
+            throw PaidFailure(error: .busy(529, "made up", nil), attempts: [.init(model: "claude-opus-5-5", usage: StandInAssistant.usage)])
+        }])
+        do {
+            _ = try await Assistant(engine: engine, model: paid, today: { "2026-11-15" }).ask(.init("Made up question"))
+            XCTFail("the failure is reported")
+        } catch {}
+        let spent = try await costs(db)
+        XCTAssertEqual(spent.count, 1, "a failed try's tokens are counted")
+        XCTAssertNil(spent.first?.chatId)
+        try await db.execute("delete from ai_costs")
+
         // A tool round is saved with its results; then the next request fails.
         let model = StandInAssistant([
             StandInAssistant.use([("find_records", ["kind": "deposits"])]),

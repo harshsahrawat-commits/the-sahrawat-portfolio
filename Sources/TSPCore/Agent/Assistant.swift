@@ -129,12 +129,13 @@ public struct Assistant: Sendable {
                 let request = AssistantRequest(model: choice, system: system, tools: definitions, messages: history + pending, maxTokens: maxTokens)
                 reply = try await model.reply(request, onText: onText)
             } catch {
+                // A try that failed after spending tokens brings them with the error; they are billed, so they count.
+                if let paid = error as? PaidFailure { costs += paid.attempts.map { Cost($0, purpose: purpose, chosen: choice) } }
                 try? await record(costs, chat: chatId)
                 throw error
             }
             for attempt in reply.attempts {
-                let cost = Cost(purpose: purpose, model: attempt.model ?? choice.id, usage: attempt.usage,
-                                dollars: ModelMix.answering(attempt.model, chosen: choice).cost(attempt.usage))
+                let cost = Cost(attempt, purpose: purpose, chosen: choice)
                 costs.append(cost)
                 dollars += cost.dollars
             }
@@ -264,6 +265,19 @@ public struct Assistant: Sendable {
         var model: String
         var usage: TokenUsage
         var dollars: Double
+
+        init(purpose: String, model: String, usage: TokenUsage, dollars: Double) {
+            self.purpose = purpose
+            self.model = model
+            self.usage = usage
+            self.dollars = dollars
+        }
+
+        /// One model's turn at a request, priced at that model's own rates.
+        init(_ attempt: ReadResult.Attempt, purpose: String, chosen: ModelChoice) {
+            self.init(purpose: purpose, model: attempt.model ?? chosen.id, usage: attempt.usage,
+                      dollars: ModelMix.answering(attempt.model, chosen: chosen).cost(attempt.usage))
+        }
     }
 }
 
