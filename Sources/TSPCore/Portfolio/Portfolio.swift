@@ -94,29 +94,26 @@ public enum Portfolio {
     /// Gold and silver's "Through funds" once added a US gold fund's dollars as if they were rupees.
     public static func rupeeWorth(_ holdings: [Holding], fx: Double?) -> Double { sums(holdings, fx: fx).worth }
 
-    /// The kinds of holding the Stocks page lists; every other kind is on Mutual funds (`fundKinds`).
-    public static let stockKinds = ["stock_in", "stock_us", "gold_bond", "bond"]
+    /// The kinds of holding Stocks lists, each with its tab ("in" India, "us" US). The one table behind
+    /// `stockKinds`, `stocksTab(for:)` and `page(forHolding:)`.
+    static let stockTabs: [String: String] = ["stock_in": "in", "gold_bond": "in", "bond": "in", "stock_us": "us"]
+    /// The kinds of holding the Stocks page lists.
+    public static let stockKinds = stockTabs.keys.sorted()
     /// The kinds of holding the Mutual funds page lists.
     public static let fundKinds = ["mutual_fund", "etf", "other"]
 
-    /// The page a holding is listed on, and for Stocks its tab. One rule for the pages' own lists and for every row
-    /// elsewhere that opens one (a gold fund filed as "other" once opened Stocks, which doesn't list it).
+    /// The page a holding is listed on, and for Stocks its tab: one rule for the pages' own lists, the Holdings totals
+    /// and every row elsewhere that opens a page (a gold fund filed as "other" once opened Stocks, which doesn't list
+    /// it). Nil for a kind neither page lists, so no row opens a page that doesn't show it.
     public enum HoldingPage: Equatable, Sendable { case stocks(tab: String), funds }
 
-    public static func page(forHolding kind: String) -> HoldingPage {
+    public static func page(forHolding kind: String) -> HoldingPage? {
         if let tab = stocksTab(for: kind) { return .stocks(tab: tab) }
-        return .funds
+        return fundKinds.contains(kind) ? .funds : nil
     }
 
-    /// The Stocks tab a kind of holding is on: "us" for US stocks, "in" for Indian stocks and bonds; nil for kinds
-    /// Stocks doesn't list. A row elsewhere that opens Stocks picks this tab.
-    public static func stocksTab(for kind: String) -> String? {
-        switch kind {
-        case "stock_us": "us"
-        case "stock_in", "gold_bond", "bond": "in"
-        default: nil
-        }
-    }
+    /// The Stocks tab a kind of holding is on, or nil for kinds Stocks doesn't list.
+    public static func stocksTab(for kind: String) -> String? { stockTabs[kind] }
 
     /// An amount of a holding (its value or buying price) in dollars: as it is for a US holding, at the latest rate for
     /// a rupee one; nil when that rate isn't known.
@@ -176,9 +173,10 @@ public enum Portfolio {
             }
             lines.append(line)
         }
-        holdingLine("stock_in") { $0.kind == "stock_in" || (["gold_bond", "bond"].contains($0.kind)) }
-        holdingLine("stock_us") { $0.kind == "stock_us" }
-        holdingLine("mutual_fund") { ["mutual_fund", "etf", "other"].contains($0.kind) }
+        // The same split as the pages (Portfolio.page): Indian stocks and bonds, US stocks, then funds.
+        holdingLine("stock_in") { page(forHolding: $0.kind) == .stocks(tab: "in") }
+        holdingLine("stock_us") { page(forHolding: $0.kind) == .stocks(tab: "us") }
+        holdingLine("mutual_fund") { page(forHolding: $0.kind) == .funds }
 
         let banks = try await store.bankAccounts(person: person)
         if !banks.isEmpty {

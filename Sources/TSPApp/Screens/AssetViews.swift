@@ -574,6 +574,7 @@ struct MetalsView: View {
                         switch Portfolio.page(forHolding: h.kind) {
                         case .funds: app.screen = .funds
                         case .stocks(let tab): app.stocksMarket = tab; app.screen = .stocks
+                        case nil: break   // a kind no page lists: stay here rather than open a page without it
                         }
                     } label: { ListRow {
                         Chip(text: h.metal == "gold" ? "Gold" : "Silver", fill: .ink, textColor: .paper, size: 11)

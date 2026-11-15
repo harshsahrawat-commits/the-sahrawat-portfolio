@@ -87,10 +87,11 @@ final class USDollarTests: XCTestCase {
         XCTAssertEqual(Portfolio.page(forHolding: "gold_bond"), .stocks(tab: "in"))
         XCTAssertEqual(Portfolio.page(forHolding: "stock_us"), .stocks(tab: "us"))
         for kind in Portfolio.stockKinds {
-            guard case .stocks = Portfolio.page(forHolding: kind) else { return XCTFail("\(kind) is listed on Stocks") }
+            if case .stocks = Portfolio.page(forHolding: kind) {} else { XCTFail("\(kind) is listed on Stocks") }
         }
         for kind in Portfolio.fundKinds { XCTAssertEqual(Portfolio.page(forHolding: kind), .funds, kind) }
         XCTAssertTrue(Set(Portfolio.stockKinds).isDisjoint(with: Portfolio.fundKinds))
+        XCTAssertNil(Portfolio.page(forHolding: "something new"), "a kind no page lists opens nothing")
     }
 
     func testDollarsWithoutCents() {
