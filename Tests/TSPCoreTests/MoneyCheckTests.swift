@@ -181,29 +181,4 @@ final class MoneyCheckTests: XCTestCase {
         let rows = try await costs(t)
         XCTAssertTrue(rows.isEmpty)
     }
-
-    /// The assistant reads engine.memory while a restore replaces it: every read sees a working store, and none crashes.
-    func testMemoryCanBeReadWhileARestoreReplacesIt() async throws {
-        let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tspk-\(UUID().uuidString.prefix(6))", isDirectory: true))
-        addTeardownBlock { try? FileManager.default.removeItem(at: paths.root) }
-        let engine = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
-        try await engine.start()
-        addTeardownBlock { await engine.stop() }
-        let backup = paths.root.appendingPathComponent("backup.dump")
-        try engine.server.dump(to: backup)
-        let before = try XCTUnwrap(engine.memory)
-
-        let reads = Task.detached { () -> (seen: Int, missing: Int) in
-            var seen = 0, missing = 0
-            while !Task.isCancelled { if engine.memory == nil { missing += 1 } else { seen += 1 } }
-            return (seen, missing)
-        }
-        try await engine.restoring { try engine.server.restore(from: backup) }
-        reads.cancel()
-        let (seen, missing) = await reads.value
-        XCTAssertGreaterThan(seen, 0)
-        XCTAssertEqual(missing, 0, "memory was never missing during the restore")
-        let after = try XCTUnwrap(engine.memory)
-        XCTAssertFalse(after === before, "the restore set memory up again")
-    }
 }

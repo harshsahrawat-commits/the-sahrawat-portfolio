@@ -23,8 +23,8 @@ public final class Engine: @unchecked Sendable {
     public private(set) var backup: BackupManager!
     /// The weekly half-price reading of uploaded files; nil where files are read at once (tests, the sample family).
     public private(set) var weekly: WeeklyReader?
-    /// The agent's long-term memory; nil while it is unavailable (it couldn't be set up). A restore replaces it while the
-    /// assistant may be reading it, so it is read and replaced under a lock.
+    /// The agent's long-term memory; nil while it is unavailable (it couldn't be set up, or a restore is running). A
+    /// restore replaces it while the assistant may be reading it, so it is read and replaced under a lock.
     public var memory: MemoryStore? { memoryLock.withLock { memoryStore } }
     public var memoryAvailable: Bool { memory != nil }
     private let memoryLock = NSLock()
@@ -71,7 +71,14 @@ public final class Engine: @unchecked Sendable {
     }
 
     /// A restore that fails part-way may already have swapped the database in, so memory is set up again either way.
+    /// Memory is away for the whole restore: the restored database can hold notes forgotten since the backup until
+    /// MemorySchema.start deletes them again, so the old store is closed first and the new one is put in place only
+    /// after that.
     func restoring(_ restore: () throws -> Void) async throws {
+        memoryLock.withLock {
+            memoryStore?.close()
+            memoryStore = nil
+        }
         let result = Result { try restore() }
         let started = await MemorySchema.start(db, paths: paths)
         memoryLock.withLock { memoryStore = started }
