@@ -58,7 +58,7 @@ final class MemoryToolsTests: XCTestCase {
         let versions = list(o["versions"])
         XCTAssertEqual(strings(versions, "wording"), ["Riya likes her SIP on the 5th", "Riya likes her SIP on the 10th"])
         XCTAssertEqual(strings(versions, "written_by"), ["assistant", "user"])
-        XCTAssertEqual(strings(versions, "true_until"), ["2026-02-01", nil])
+        XCTAssertEqual(strings(versions, "no_longer_true_from"), ["2026-02-01", nil])
         XCTAssertEqual(strings(versions, "why"), ["Her salary comes on the 1st", "Her salary comes on the 1st"])
         XCTAssertEqual(strings(versions, "about"), ["Sister", "Sister"])
         let edits = list(o["edits"])
@@ -88,10 +88,19 @@ final class MemoryToolsTests: XCTestCase {
         // What started and stopped being true between two days.
         o = try object(await run(["what": "changes", "from": "2026-01-01", "to": "2026-02-28"]))
         let changes = list(o["changes"])
-        XCTAssertEqual(changes.map { "\($0["day"]?.string ?? "") \($0["what"]?.string ?? "") \($0["wording"]?.string ?? "")" }, [
-            "2026-01-01 started Riya likes her SIP on the 5th", "2026-01-01 started Arjun plans to retire at 58",
-            "2026-02-01 ended Riya likes her SIP on the 5th", "2026-02-01 started Riya likes her SIP on the 10th",
-        ])
+        func lines(_ items: [[String: JSONValue]]) -> [String] {
+            items.map { "\($0["day"]?.string ?? "") \($0["what"]?.string ?? "") \($0["wording"]?.string ?? "")" }
+        }
+        // A new wording on the same day is one "reworded" entry with the old wording, not "ended" and "started".
+        XCTAssertEqual(lines(changes), ["2026-01-01 started Riya likes her SIP on the 5th", "2026-01-01 started Arjun plans to retire at 58",
+                                        "2026-02-01 reworded Riya likes her SIP on the 10th"])
+        XCTAssertEqual(changes.last?["old_wording"]?.string, "Riya likes her SIP on the 5th")
+        o = try object(await run(["what": "changes", "from": "2026-01-01", "to": "2026-02-28", "person": "Riya"]))
+        XCTAssertEqual(o["for"]?.string, "Sister")
+        XCTAssertEqual(lines(list(o["changes"])), ["2026-01-01 started Riya likes her SIP on the 5th", "2026-02-01 reworded Riya likes her SIP on the 10th"])
+        // A limit that only some kinds of look-back use doesn't stop the others.
+        let history = await run(["what": "note_history", "note_id": .int(goal), "limit": 500])
+        XCTAssertFalse(history.isError, history.content)
 
         // Plain errors Claude can correct.
         for (input, says) in [(["what": "note_history"], "needs note_id"), (["what": "note_history", "note_id": 999], "no note 999"),
@@ -102,6 +111,25 @@ final class MemoryToolsTests: XCTestCase {
             XCTAssertTrue(r.isError, "\(input)")
             XCTAssertTrue(r.content.contains(says), "\(input): \(r.content)")
         }
+
+        // Ending a note on a day before a later version: the edit keeps every wording it ended.
+        guard case .saved(let car) = try await memory.remember(person: arjun, kind: .plan, body: "Arjun wants a red car", source: "chat", by: .agent, on: "2026-01-01")
+        else { return XCTFail("not saved") }
+        try await memory.change(car, to: "Arjun wants a blue car", source: "chat", by: .agent, on: "2026-03-01")
+        try await memory.end(car, on: "2026-02-01", by: .you)
+        o = try object(await run(["what": "note_history", "note_id": .int(car)]))
+        let ended = try XCTUnwrap(list(o["edits"]).last)
+        XCTAssertEqual(ended["action"]?.string, "end")
+        XCTAssertEqual(ended["old_wording"], .array(["Arjun wants a red car", "Arjun wants a blue car"]))
+        XCTAssertEqual(ended["new_wording"], .array(["Arjun wants a red car"]))
+
+        // Tool answers never carry an email address (CLAUDE.md: never the email addresses the app keeps).
+        guard case .saved(let mail) = try await memory.remember(person: arjun, kind: .fact, body: "Statements come from alerts.box@example.com",
+                                                                details: NoteDetails(why: "Set up by bank.desk@example.co.in"), source: "chat", by: .you, on: "2026-01-01")
+        else { return XCTFail("not saved") }
+        let answer = await run(["what": "note_history", "note_id": .int(mail)])
+        XCTAssertFalse(answer.content.contains("@"), answer.content)
+        XCTAssertTrue(answer.content.contains("Statements come from [email address]"), answer.content)
     }
 
     func testSearchPastChats() async throws {
@@ -124,6 +152,7 @@ final class MemoryToolsTests: XCTestCase {
             ("user", #""How is Riya's PPF doing?""#, "2026-10-01 05:00:00+00"),
             ("assistant", #"[{"type":"text","text":"Riya's PPF matures in 2031 and keeps earning interest."}]"#, "2026-10-01 05:01:00+00"),
         ])
+        let mailChat = try await chat("Mail from mum.box@example.com", [("user", #""Why isn't mum.box@example.com being read?""#, "2026-11-01 10:00:00+00")])
         let gold = try await chat(nil, [("user", #""Should we buy more gold this Diwali?""#, "2026-10-20 10:00:00+00"),
                                         ("system", #""Today is 20 October 2026. gold note""#, "2026-10-20 10:00:00+00")])
 
@@ -152,6 +181,13 @@ final class MemoryToolsTests: XCTestCase {
             let found = try await search(["words": .string(words)])
             XCTAssertEqual(found.count, 0, words)
         }
+        // An email address never goes back to Claude in a tool answer; the sidebar, on the Mac, shows the chat as it is.
+        let mailAnswer = await runner.run("search_past_chats", input: ["words": "being read"], context: ctx)
+        XCTAssertFalse(mailAnswer.content.contains("@"), mailAnswer.content)
+        XCTAssertTrue(mailAnswer.content.contains("[email address]"), mailAnswer.content)
+        let mailLocal = try await engine.store.searchChats("being read")
+        XCTAssertEqual(mailLocal.map(\.chatId), [mailChat])
+        XCTAssertEqual(mailLocal.first?.title, "Mail from mum.box@example.com")
         // The sidebar's search is the same query.
         let viaStore = try await engine.store.searchChats("loan or gold")
         let viaFind = try await ChatSearch.find("loan or gold", in: db)
