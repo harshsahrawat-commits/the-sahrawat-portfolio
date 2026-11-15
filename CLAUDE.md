@@ -46,6 +46,7 @@ Merging (rule one): once a separate review says the pull request is clean and th
 
 - What is sent to Claude: `Sources/TSPCore/Privacy/`, `Sources/TSPCore/Reading/DocumentReader.swift`, `Sources/TSPCore/Reading/ClaudeClient.swift`, `Sources/TSPCore/Reading/ReadingSchema.swift`, and any new code that calls Claude
 - Passwords and the keychain: `Sources/TSPCore/Secrets/`, `Sources/TSPCore/Documents/TextExtractor.swift` (opens locked PDFs), and any new code that reads the keychain
+- The app's lock (Touch ID, unlocking, locking on sleep or after time away, and what can be seen or done while locked): all the lock code in `Sources/TSPApp/AppState.swift` (`locked`, `unlock()`, `lock()`, `observeLocking()`, the guard that stops a window opening while locked, and the lock checks in `start()` and `runDaily`), the lock screen and the locked check in `Sources/TSPApp/Screens/RootView.swift`, the menu commands in `Sources/TSPApp/TSPApp.swift`, and any code that decides what shows or runs while the app is locked. Added 2026-11-15 (Harsh went with the recommendation: "As for all the remaining questions, I would just like to go with the recommendation.")
 - Email reading: `Sources/TSPCore/Mail/`
 - How data is stored, the change history and undo: `Sources/TSPCore/Database/`, `Sources/TSPCore/Model/Store.swift`
 - Backups and restore: `Sources/TSPCore/Backup/`
