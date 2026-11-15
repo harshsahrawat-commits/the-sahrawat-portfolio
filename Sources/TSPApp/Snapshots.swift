@@ -17,6 +17,61 @@ enum Snapshots {
                 w.setContentSize(NSSize(width: 1440, height: 900))
                 w.center()
             }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_ASK"] == "1" {
+                // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
+                // the chat at a full and a narrow width, for everyone and for one person.
+                app.locked = false
+                if !app.sampleMode { await app.showSample() }
+                UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
+                UserDefaults.standard.set(true, forKey: "tsp.needsOpen")
+                app.screen = .home
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                AppState.askModel.newChat()
+                AppState.askModel.draft = "Remember that Riya prefers paper statements"
+                AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {}
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                capture(to: out.appendingPathComponent("ask-noted-full.png"))
+                // One person's figures, at full width.
+                app.person = app.people.dropFirst().first?.id
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("ask-noted-person.png"))
+                app.person = nil
+                // Deleting the note: the app's Yes or No card, then Yes, as its button does.
+                AppState.askModel.draft = "Forget that Riya prefers paper statements"
+                AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {}
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                capture(to: out.appendingPathComponent("ask-delete-held.png"))
+                if let held = AppState.askModel.held.first(where: { $0.status == "waiting" }) {
+                    AppState.askModel.answer(held, yes: true, with: app.assistant) {}
+                }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                capture(to: out.appendingPathComponent("ask-delete-done.png"))
+                guard let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) else { NSApp.terminate(nil); return }
+                // The narrowest width where the panel stays beside the page.
+                w.setContentSize(NSSize(width: 1260, height: 820))
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("ask-noted-1260.png"))
+                // Narrower, the panel opens from the bell (a click in the app's own window), then on the Ask tab.
+                w.setContentSize(NSSize(width: 1100, height: 820))
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                w.makeKeyAndOrderFront(nil)
+                let bell = NSPoint(x: 1100 - 60, y: 820 - 135)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: bell, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                        NSApp.sendEvent(e)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                capture(to: out.appendingPathComponent("ask-noted-narrow.png"))
+                if let pop = NSApp.windows.first(where: { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }), let v = pop.contentView {
+                    save(v, out.appendingPathComponent("ask-noted-narrow-popover.png"))
+                }
+                NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_SWITCH"] == "1" {
                 // Settings → "Show the sample family", then "Remove sample data", as Harsh would.
                 app.locked = false

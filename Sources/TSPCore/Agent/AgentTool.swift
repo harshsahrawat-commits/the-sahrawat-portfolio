@@ -44,20 +44,24 @@ public struct AgentContext: Sendable {
     public let changes: ChangeRecorder
     /// Set only when Harsh pressed Yes on a held change: the held change being carried out. Claude can't set it.
     let releasing: Int?
+    /// The chat being answered; nil in a new chat's first round, before it is saved.
+    public let chat: Int?
     /// Records changed so far in this question, so changes split into small steps still count together.
     public let tally: ChangeTally
 
     public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder(),
-                tally: ChangeTally = ChangeTally()) {
-        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil, tally: tally)
+                chat: Int? = nil, tally: ChangeTally = ChangeTally()) {
+        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil, chat: chat, tally: tally)
     }
 
-    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?, tally: ChangeTally = ChangeTally()) {
+    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?, chat: Int? = nil,
+         tally: ChangeTally = ChangeTally()) {
         self.engine = engine
         self.today = today
         self.transcript = transcript
         self.changes = changes
         self.releasing = releasing
+        self.chat = chat
         self.tally = tally
     }
 

@@ -191,6 +191,16 @@ public final class MemoryStore: @unchecked Sendable {
                 let earlier = try await tx.scalarInt("select count(*) from memory_notes where note_id = $1 and lower(valid_during) < $2::date",
                                                      [.int(noteId), .text(day)])
                 guard (earlier ?? 0) > 0 else { throw MemoryError.useForget }
+                if by == .agent {
+                    // Ending from a day removes every version that starts on or after it. The agent can't remove a wording
+                    // Harsh wrote or corrected, just as it can't replace one the same day in change().
+                    let his = try await tx.scalarInt("""
+                        select count(*) from memory_notes v where v.note_id = $1 and lower(v.valid_during) >= $2::date
+                          and (v.changed_by = 'you' or exists (select 1 from memory_edits e where e.note_id = v.note_id and e.who = 'you'
+                                 and e.action = 'correct' and e.after->>'valid_from' = lower(v.valid_during)::text))
+                        """, [.int(noteId), .text(day)]) ?? 0
+                    if his > 0 { throw MemoryError.youChangedThis }
+                }
                 try await tx.execute("delete from memory_notes where note_id = $1 and lower(valid_during) >= $2::date", [.int(noteId), .text(day)])
                 try await tx.execute("update memory_notes set valid_during = daterange(lower(valid_during), $2::date) where note_id = $1 and valid_during @> $2::date",
                                      [.int(noteId), .text(day)])

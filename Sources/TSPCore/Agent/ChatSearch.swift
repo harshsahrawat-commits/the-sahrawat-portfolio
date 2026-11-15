@@ -16,10 +16,11 @@ public enum ChatSearch {
     /// Chats whose questions or answers hold the words, best match first, at most `limit` (1 to 20). Words in quotes
     /// match as a phrase, "or" offers a choice and a word after a minus sign is left out; any other text is taken as
     /// plain words, so a search never fails on its wording.
-    public static func find(_ words: String, limit: Int = 10, in db: SQLRunner) async throws -> [ChatSearchHit] {
+    /// `excluding` leaves one chat out: the assistant's own search skips the chat it is answering.
+    public static func find(_ words: String, limit: Int = 10, excluding chat: Int? = nil, in db: SQLRunner) async throws -> [ChatSearchHit] {
         let words = String(words.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxWords))
         guard !words.isEmpty else { return [] }
-        return try await db.rows(ChatSearchHit.self, sql, [.text(words), .int(min(max(limit, 1), maxResults))])
+        return try await db.rows(ChatSearchHit.self, sql, [.text(words), .int(min(max(limit, 1), maxResults)), .opt(chat)])
     }
 
     static let sql = """
@@ -30,7 +31,7 @@ public enum ChatSearch {
           when 'string' then cm.content #>> '{}'
           when 'array' then (select string_agg(b->>'text', ' ') from jsonb_array_elements(cm.content) b where b->>'type' = 'text')
         end as body
-      from chat_messages cm where cm.role in ('user', 'assistant')
+      from chat_messages cm where cm.role in ('user', 'assistant') and ($3::int is null or cm.chat_id <> $3::int)
     ),
     best as (
       select distinct on (m.chat_id) m.chat_id, m.created_at, m.body, ts_rank(to_tsvector('simple', m.body), query.tq) as rank

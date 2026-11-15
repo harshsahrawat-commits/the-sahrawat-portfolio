@@ -59,8 +59,11 @@ public struct Assistant: Sendable {
         public var answer: String
         public var ending: Ending
         public var rounds: Int
-        /// What the question cost, in US dollars.
+        /// What answering the question cost, in US dollars. The memory checks a question makes are on the cost meter
+        /// under their own purpose, not in this figure.
         public var dollars: Double
+        /// The "Noted: …" lines of notes saved, changed or ended while answering, in order, for the chat to show.
+        public var noted: [String] = []
     }
 
     public let engine: Engine
@@ -74,21 +77,34 @@ public struct Assistant: Sendable {
     /// Runs before every request. The spending guards (step 6) stop a request by throwing here.
     let beforeEachRequest: @Sendable () async throws -> Void
 
-    public init(engine: Engine, model: AssistantModel? = nil, tools: [AgentTool] = ReadTools.all + ChangeTools.all + SaveTools.all,
-                instructions: String = AssistantInstructions.text, memory: @escaping @Sendable () async -> String = { "" },
+    /// `tools` defaults to the standard set, whose memory checks get `beforeEachRequest` as their spending guard;
+    /// `memory` defaults to every current note (MemoryTools.slot).
+    public init(engine: Engine, model: AssistantModel? = nil, tools: [AgentTool]? = nil,
+                instructions: String = AssistantInstructions.text, memory: (@Sendable () async -> String)? = nil,
                 today: @escaping @Sendable () -> String = { Dates.today() }, limits: Limits = Limits(),
                 beforeEachRequest: @escaping @Sendable () async throws -> Void = {}) {
         self.engine = engine
         self.model = model ?? ClaudeAssistantClient(secrets: engine.secrets)
-        self.tools = ToolRunner(tools: tools)
+        self.tools = ToolRunner(tools: tools ?? Self.standardTools(beforeEachRequest: beforeEachRequest))
         self.instructions = instructions
-        self.memory = memory
+        self.memory = memory ?? { await MemoryTools.slot(engine, today: today()) }
         self.today = today
         self.limits = limits
         self.beforeEachRequest = beforeEachRequest
     }
 
     var db: DB { engine.db }
+
+    /// The tools the assistant is given: reading records, changing and adding them, and its memory. The memory checks that write a
+    /// note go through the spending guard (`beforeEachRequest`); Harsh's own edits on the memory page don't.
+    public static func standardTools(beforeEachRequest: @escaping @Sendable () async throws -> Void) -> [AgentTool] {
+        tools { ctx in MoneyCheck(secrets: ctx.engine.secrets, db: ctx.engine.db, guardCheck: beforeEachRequest) }
+    }
+
+    /// The same tools, with `check` making the money check (the sample family's stand-in passes its own).
+    static func tools(check: @escaping @Sendable (AgentContext) -> MoneyCheck) -> [AgentTool] {
+        ReadTools.all + ChangeTools.all + SaveTools.all + MemoryTools.read + MemoryTools.write(check: check) + [MemoryTools.deleteNote]
+    }
 
     /// Asks a question, in a chat or in a new one when `chat` is nil. `onText` gets the answer's words as they arrive.
     ///
@@ -156,6 +172,7 @@ public struct Assistant: Sendable {
         let tally = ChangeTally()
         var rounds = 0
         var dollars = 0.0
+        var noted: [String] = []
 
         func keep(_ saved: Int) {
             if chatId == nil, ChatsInUse.shared.claim(saved) { progress.claimed.append(saved) }
@@ -195,13 +212,13 @@ public struct Assistant: Sendable {
             if stop == "refusal" || (message.text.isEmpty && uses.isEmpty) {
                 try await record(costs, chat: chatId)
                 let ending: Ending = stop == "refusal" ? .declined : Self.cutShort.contains(stop) ? .cutShort : .noAnswer
-                return Outcome(chat: chatId, answer: "", ending: ending, rounds: rounds, dollars: dollars)
+                return Outcome(chat: chatId, answer: "", ending: ending, rounds: rounds, dollars: dollars, noted: noted)
             }
             pending.append(message)
             if uses.isEmpty {
                 keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs, told: &told))
                 return Outcome(chat: chatId, answer: message.text, ending: Self.cutShort.contains(stop) ? .cutShort : .answered,
-                               rounds: rounds, dollars: dollars)
+                               rounds: rounds, dollars: dollars, noted: noted)
             }
             // A question stopped before its tools run changes nothing: this round isn't saved, and its cost still counts.
             if Task.isCancelled {
@@ -211,15 +228,19 @@ public struct Assistant: Sendable {
             rounds += 1
             let over = rounds > limits.rounds
             let changes = ChangeRecorder()
-            let context = AgentContext(engine: engine, today: day, transcript: history + pending, changes: changes, tally: tally)
+            let context = AgentContext(engine: engine, today: day, transcript: history + pending, changes: changes, chat: chatId, tally: tally)
             let results = over
                 ? uses.map { Self.result(id: $0["id"]?.string ?? "", ToolResult(content: "No more tools run for this question.", isError: true)) }
                 : await run(uses, broken: reply.brokenInputs, context: context)
-            pending.append(ChatMessage(role: "user", content: results))
+            let round = ChatMessage(role: "user", content: results)
+            // The "Noted: …" lines come from the memory tools' own results, so the chat shows them whether or not Claude
+            // repeats them.
+            noted += Self.noted(in: [message, round])
+            pending.append(round)
             if rounds == limits.rounds { pending.append(.system(AssistantInstructions.lastRound(limits.rounds))) }
             keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs,
                                 changes: changes.batches, held: changes.held, told: &told))
-            if over { return Outcome(chat: chatId, answer: message.text, ending: .roundLimit, rounds: limits.rounds, dollars: dollars) }
+            if over { return Outcome(chat: chatId, answer: message.text, ending: .roundLimit, rounds: limits.rounds, dollars: dollars, noted: noted) }
         }
     }
 
@@ -343,6 +364,26 @@ public struct Assistant: Sendable {
             for await (index, result) in group { out[index] = result }
             return out
         }
+    }
+
+    /// The "Noted: …" lines in a run of messages, in order: each successful result of a memory write tool, matched to
+    /// its request by id, so no other tool's answer can give one. The Ask tab uses this for a saved chat too.
+    public static func noted(in messages: [ChatMessage]) -> [String] {
+        let writers: Set<String> = ["save_note", "change_note", "end_note"]
+        var asked: Set<String> = []
+        var lines: [String] = []
+        for m in messages {
+            if m.role == "assistant" {
+                asked = Set(m.toolUses.filter { writers.contains($0["name"]?.string ?? "") }.compactMap { $0["id"]?.string })
+            } else if m.role == "user" {
+                for block in m.content where block["type"]?.string == "tool_result" && block["is_error"] != .bool(true) {
+                    guard let id = block["tool_use_id"]?.string, asked.contains(id), let text = block["content"]?.string,
+                          let line = JSONValue.parse(text)?["noted"]?.string else { continue }
+                    lines.append(line)
+                }
+            }
+        }
+        return lines
     }
 
     static func result(id: String, _ r: ToolResult) -> JSONValue {
