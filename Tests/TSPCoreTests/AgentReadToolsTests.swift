@@ -211,7 +211,7 @@ final class AgentReadToolsTests: XCTestCase {
         _ = try await store.add("metals", ["metal": "gold", "form": "coin", "description": "Made up coin", "cost": 60000], label: "made up")
         o = try decode(await runner.run("find_records", input: ["kind": "gold"], context: ctx))
         guard case .object(let coin) = arr(o["items"]).first else { return XCTFail("no coin") }
-        XCTAssertEqual(coin["worth"], .null)
+        XCTAssertEqual(num(coin["worth"]), 60000, "a piece with no worth entered counts at what was paid, as on the page")
         XCTAssertEqual(num(coin["paid"]), 60000)
         XCTAssertEqual(coin["worth_known"], .bool(false))
 
@@ -229,6 +229,26 @@ final class AgentReadToolsTests: XCTestCase {
         let needs = await runner.run("find_records", input: ["kind": "needs_you"], context: ctx)
         XCTAssertFalse(needs.content.contains("made.up@example.com"), "an email address stays on the Mac")
         XCTAssertTrue(needs.content.contains("Pick money senders"))
+
+        // A property with no worth entered counts at what was paid, as on the Properties page and in the overview, so
+        // the items add up to the screen's figure (review of #43).
+        let me = try await store.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
+        let other = try await store.add("people", ["name": "Other Person", "label": "Mother", "sort": 2], label: "made up")
+        let flat = try await store.add("properties", ["name": "Made up flat", "kind": "flat", "cost": 4000000], label: "made up")
+        for (person, share) in [(me, 50.0), (other, 50.0)] {
+            try await store.db.execute("insert into property_owners(property_id, person_id, share) values ($1, $2, $3)",
+                                       [.int(flat), .int(person), .double(share)])
+        }
+        o = try decode(await runner.run("find_records", input: ["kind": "properties", "person": "Me"], context: ctx))
+        guard case .object(let home) = arr(o["items"]).first else { return XCTFail("no property") }
+        XCTAssertEqual(num(home["worth"]), 2000000, "Me's half of what was paid")
+        XCTAssertEqual(home["worth_known"], .bool(false))
+        let pageWorth = try await store.properties().map { ($0.value ?? $0.cost ?? 0) * $0.share(for: me) }.reduce(0, +)
+        XCTAssertEqual(num(home["worth"]), pageWorth)
+
+        // Needs you is the family's list, not split by person: asked for one person, it says it is everyone's.
+        o = try decode(await runner.run("find_records", input: ["kind": "needs_you", "person": "Mother"], context: ctx))
+        XCTAssertEqual(o["for"], .string("Everyone"), "never say these are one person's items")
 
         let broken = AgentTool(name: "broken", description: "x", inputSchema: ToolSchema.object([:])) { _, _ in ["value": .number(.nan)] }
         let r = await ToolRunner(tools: [broken]).run("broken", input: [:], context: ctx)

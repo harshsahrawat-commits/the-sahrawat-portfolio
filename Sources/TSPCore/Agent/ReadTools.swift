@@ -267,19 +267,21 @@ public enum ReadTools {
                 let share = pr.share(for: pid)
                 items.append([
                     "name": .string(pr.name), "kind": .string(pr.kind), "city": .text(pr.city),
-                    "worth": .money(pr.value.map { $0 * share }), "worth_known": .bool(pr.value != nil),
+                    // Counted as the Properties page and the overview count it: at what was paid when no worth is entered.
+                    "worth": .money((pr.value ?? pr.cost).map { $0 * share }), "worth_known": .bool(pr.value != nil),
                     "paid": .money(pr.cost.map { $0 * share }), "worth_date": .text(pr.valueDate),
                     "rent_a_month": .money(pr.rentMonthly.map { $0 * share }), "property_tax_a_year": .money(pr.propertyTaxYearly.map { $0 * share }),
                     "tax_due": .text(pr.taxDue), "share_shown": .figure(share),
                     "owners": .array((pr.owners ?? []).map { ["person": owner($0.personId, names), "share": .figure($0.share)] }),
                 ])
             }
-            note = pid == nil ? nil : "Worth, paid, rent and tax are this person's share."
+            note = "Where worth_known is false, worth is what was paid, as the Properties page counts it."
+                + (pid == nil ? "" : " Worth, paid, rent and tax are this person's share.")
         case "gold":
             for m in try await ctx.store.metals(person: pid) {
                 items.append([
                     "metal": .string(m.metal), "form": .string(m.form), "what": .text(m.description), "owner": owner(m.personId, names),
-                    "grams": .figure(m.grams), "purity": .text(m.purity), "worth": .money(m.value), "paid": .money(m.cost),
+                    "grams": .figure(m.grams), "purity": .text(m.purity), "worth": .money(m.value ?? m.cost), "paid": .money(m.cost),
                     "worth_known": .bool(m.value != nil), "worth_date": .text(m.valueDate),
                 ])
             }
@@ -291,7 +293,7 @@ public enum ReadTools {
                     "worth_in_rupees": .money(Portfolio.rupees(h, fx: fx)), "worth_date": .text(h.valueDate),
                 ])
             }
-            note = "Funds and bonds also appear among holdings; they are counted once in every total. A piece with no worth known counts at what was paid, as on the Gold and silver page."
+            note = "Funds and bonds also appear among holdings; they are counted once in every total. Where worth_known is false, worth is what was paid, as the Gold and silver page counts it."
         case "accounts":
             for a in try await ctx.store.bankAccounts(person: pid) {
                 items.append([
@@ -307,6 +309,7 @@ public enum ReadTools {
                 let mail = n.kind == .mailbox || n.kind == .sender
                 items.append(["kind": .string(n.kind.rawValue), "title": .string(n.title), "detail": mail ? .null : .text(n.detail)])
             }
+            note = "Needs you is one list for the whole family, not split by person."
         default:   // coming_up
             let unread = Set(try await ctx.store.openReviews().filter { $0.entityTable == "loans" }.compactMap(\.entityId))
             let list = ComingUp.items(today: ctx.today, deposits: try await ctx.store.fixedDeposits(person: pid),
@@ -315,7 +318,9 @@ public enum ReadTools {
             items = list.map { ["what": .string($0.title), "date": .string($0.date), "amount": .money($0.amount)] }
             note = "The next \(ComingUp.days) days."
         }
-        var out: [String: JSONValue] = ["kind": .string(kind), "for": .string(who?.label ?? "Everyone"), "count": .int(items.count),
+        // Needs you isn't split by person, so it never claims to be one person's list (review of #43).
+        let shownFor = kind == "needs_you" ? "Everyone" : who?.label ?? "Everyone"
+        var out: [String: JSONValue] = ["kind": .string(kind), "for": .string(shownFor), "count": .int(items.count),
                                         "items": .array(items), "today": .string(ctx.today)]
         if let note { out["note"] = .string(note) }
         return .object(out)
