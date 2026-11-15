@@ -305,6 +305,8 @@ public struct Assistant: Sendable {
         } catch {
             // Nothing was saved, but the tokens were spent: they still count (with no chat link if the chat is gone).
             await recordAnyway(toRecord, chat: chat)
+            // A question held in this round has no chat to show it in, so it is dropped rather than left waiting unseen.
+            for h in held { try? await db.execute("delete from held_changes where id = $1 and chat_id is null", [.int(h)]) }
             throw error
         }
         history += ready
@@ -334,32 +336,30 @@ public struct Assistant: Sendable {
     }
 
     /// Harsh pressed Yes: the held change is carried out, exactly as it was held, as the assistant's change with its
-    /// Undo card. It can be answered once.
+    /// Undo card. The change and its "done" go in together, in the change's own transaction. It can be answered once; a
+    /// Yes that was cut off (the app quit part way) can be pressed again after a few minutes.
     @discardableResult
     public func release(_ id: Int) async throws -> HeldChange {
-        struct Claimed: Decodable { let tool: String; let input: JSONValue; let chatId: Int?; let messageId: Int? }
+        struct Claimed: Decodable { let tool: String; let input: JSONValue }
         let text = try await db.jsonText("""
-        with u as (update held_changes set status = 'releasing' where id = $1 and status = 'waiting' returning tool, input, chat_id, message_id)
+        with u as (update held_changes set status = 'releasing', decided_at = now()
+                   where id = $1 and (status = 'waiting' or (status = 'releasing' and decided_at < now() - interval '5 minutes'))
+                   returning tool, input)
         select coalesce(json_agg(u), '[]'::json)::text from u
         """, [.int(id)])
         guard let claimed = try DB.decoder.decode([Claimed].self, from: Data(text.utf8)).first else { throw AssistantError.alreadyAnswered }
-        let recorder = ChangeRecorder()
-        let context = AgentContext(engine: engine, today: today(), transcript: [], changes: recorder, releasing: id)
+        let context = AgentContext(engine: engine, today: today(), transcript: [], changes: ChangeRecorder(), releasing: id)
         let result = await tools.run(claimed.tool, input: claimed.input, context: context)
-        let what = result.isError ? result.content : (JSONValue.parse(result.content)?["what"]?.string ?? "Done.")
-        try await db.transaction { tx in
-            try await tx.execute("update held_changes set status = $2, batch_id = $3, result = $4, decided_at = now() where id = $1",
-                                 [.int(id), .text(result.isError ? "failed" : "done"), .opt(recorder.batches.last), .text(what)])
-            // The change's card goes under the message that held it.
-            for batch in recorder.batches {
-                try await tx.execute("update assistant_changes set chat_id = $1, message_id = $2 where batch_id = $3",
-                                     [.opt(claimed.chatId), .opt(claimed.messageId), .int(batch)])
-            }
+        if result.isError {
+            // In plain words for Harsh's card; what went wrong in detail was for Claude.
+            try await db.execute("""
+            update held_changes set status = 'failed', result = $2, decided_at = now() where id = $1 and status = 'releasing'
+            """, [.int(id), .text("It couldn't be done. What it was about may have changed or gone since the question was asked.")])
         }
-        guard let chat = claimed.chatId, let done = try await heldChanges(in: chat).first(where: { $0.id == id }) else {
-            return HeldChange(id: id, messageId: claimed.messageId, ask: "", status: result.isError ? "failed" : "done", result: what, told: false)
-        }
-        return done
+        guard let row = try await db.row(HeldChange.self, """
+        select id, message_id::int as message_id, ask, status, result, told from held_changes where id = $1
+        """, [.int(id)]) else { throw AssistantError.chatGone }
+        return row
     }
 
     /// Harsh pressed No: nothing changes. It can be answered once.

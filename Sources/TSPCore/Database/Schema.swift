@@ -11,8 +11,8 @@ public enum Schema {
 
     public static let migrations: [String] = [migration1, migration2, migration3, migration4, migration5, migration6]
 
-    /// Changes the assistant may not make on its own: a delete, a removal from the watchlist, an undo, or a change to more
-    /// than 10 records at once. Each waits here until Harsh presses Yes or No on the app's own question in the Ask tab
+    /// Changes the assistant may not make on its own, such as a delete, a removal from the watchlist or an undo. Each
+    /// waits here until Harsh presses Yes or No on the app's own question in the Ask tab
     /// (Harsh, 2026-11-15: "the app itself asks me, "Do you want to delete this?" and this gives me two options: yes or
     /// no"). Nothing typed releases one. A held change goes with its chat when the chat is deleted.
     static let migration6 = """

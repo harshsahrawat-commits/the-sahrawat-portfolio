@@ -257,7 +257,44 @@ final class ChangeToolsTests: XCTestCase {
         XCTAssertTrue(r.isError)
         XCTAssertTrue(r.content.contains("still has holdings"), r.content)
 
+        XCTAssertEqual(late.result, "It couldn't be done. What it was about may have changed or gone since the question was asked.",
+                       "plain words on the card, not the message meant for Claude")
+
+        // A Yes cut off part way (the app quit) can be pressed again after a few minutes, and the change and its "done"
+        // go in together.
+        let fd2 = try await store.add("fixed_deposits", ["bank": "Second Bank", "principal": 1000, "maturity_date": "2027-01-01"], label: "made up")
+        let second = await runner.run("delete_record", input: ["kind": "deposit", "id": .number(Double(fd2)), "reason": "x"], context: AgentContext(engine: engine))
+        let secondId = try XCTUnwrap(JSONValue.parse(second.content)?["held_id"]?.double.map(Int.init))
+        try await engine.db.execute("update held_changes set status = 'releasing', decided_at = now() - interval '6 minutes' where id = $1", [.int(secondId)])
+        let retried = try await Assistant(engine: engine, model: StandInAssistant([]), tools: ChangeTools.all).release(secondId)
+        XCTAssertEqual(retried.status, "done")
+        let doneBatch = try await engine.db.scalarInt("select batch_id::int from held_changes where id = $1", [.int(secondId)])
+        let deleted = try await engine.db.scalarText("select label from batches where id = $1", [.int(doneBatch ?? 0)])
+        XCTAssertEqual(deleted, "Delete fixed deposit: Second Bank", "marked done in the change's own batch")
+
         for t in ChangeTools.all { XCTAssertNil(t.inputSchema["properties"]?["confirmed"], "\(t.name) has no way to confirm") }
+        await engine.stop()
+    }
+
+    /// A question held in a round whose chat was deleted meanwhile is dropped, not left waiting where no card can show it.
+    func testAHeldQuestionWithNoChatIsDropped() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let db = engine.db!
+        let fd = try await engine.store.add("fixed_deposits", ["bank": "Test Bank", "principal": 1000, "maturity_date": "2027-01-01"], label: "made up")
+        let first = try await Assistant(engine: engine, model: StandInAssistant([StandInAssistant.say("Made up answer.")]), today: { "2026-11-15" })
+            .ask(.init("Made up question"))
+        let chat = try XCTUnwrap(first.chat)
+        let model = StandInAssistant([{ r in
+            try await db.execute("delete from chats where id = $1", [.int(chat)])
+            return try await self.call("delete_record", ["kind": "deposit", "id": .number(Double(fd)), "reason": "x"], round: 2)(r)
+        }])
+        do {
+            _ = try await Assistant(engine: engine, model: model, today: { "2026-11-15" }).ask(.init("Delete it"), in: chat)
+            XCTFail("the deleted chat is reported")
+        } catch { XCTAssertEqual(error as? AssistantError, .chatGone) }
+        let held = try await db.scalarInt("select count(*)::int from held_changes")
+        XCTAssertEqual(held, 0)
         await engine.stop()
     }
 

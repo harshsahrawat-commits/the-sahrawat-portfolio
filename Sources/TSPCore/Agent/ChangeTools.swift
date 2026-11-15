@@ -27,7 +27,7 @@ public enum ChangeTools {
                        _ body: (Tx) async throws -> Int?) async throws -> (batch: Int, record: Int?) {
         let (record, batch) = try await ctx.store.db.batch(label, source: "assistant") { tx -> Int? in
             let record = try await body(tx)
-            try await tx.execute("insert into assistant_changes(batch_id, reason) values (current_setting('tsp.batch')::bigint, $1)", [.text(reason)])
+            try await Store.noteAssistantChange(reason: reason, label: label, held: ctx.releasing, in: tx)
             if let notSure {
                 _ = try await tx.insert("review_items", ["entity_table": .string(table), "entity_id": .from(record),
                                                           "message": .string("Check this: \(label). The assistant wasn't sure: \(notSure)")])
@@ -64,9 +64,7 @@ public enum ChangeTools {
             }
             return nil
         }
-        let held = try await ctx.store.db.transaction { tx in
-            try await tx.insert("held_changes", ["tool": .string(name), "input": .object(input.raw), "ask": .string(question)])
-        }
+        let held = try await ctx.store.db.insert("held_changes", ["tool": .string(name), "input": .object(input.raw), "ask": .string(question)])
         ctx.changes.addHeld(held)
         return ["held": true, "changed": false, "held_id": .int(held), "question": .string(question),
                 "note": "Nothing has changed. The app asks Harsh this with Yes and No buttons under your answer, and only his press of Yes carries it out. Tell him in a short sentence what is waiting for him. If he answers in words, point him to the buttons."]
@@ -125,7 +123,7 @@ public enum ChangeTools {
         default:
             let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
             if let ask = try await hold("change_watchlist", input, ctx, question: "Remove \(name) from the watchlist?") { return ask }
-            let made = try await change(ctx, "Remove from watchlist: \(name)", reason: why, table: "watchlist") { tx in
+            let made = try await change(ctx, "Remove from watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await Store.removeRows("watchlist", id: id, in: tx)
                 return nil
             }
@@ -234,7 +232,7 @@ public enum ChangeTools {
         if let ask = try await hold("undo_change", input, ctx, question: "Undo \"\(label)\"?") { return ask }
         do {
             // The undo is its own batch, saved with the reason in one go, and linked to the chat like any change.
-            let (_, undo) = try await ctx.store.undo(batch: id, assistantReason: why)
+            let (_, undo) = try await ctx.store.undo(batch: id, assistantReason: why, held: ctx.releasing)
             ctx.changes.add(undo)
             return ["changed": true, "undone": .int(id), "change_id": .int(undo)]
         } catch let e as Store.UndoError {
