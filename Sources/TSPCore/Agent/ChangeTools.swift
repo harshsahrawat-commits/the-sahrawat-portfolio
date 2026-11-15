@@ -70,6 +70,46 @@ public enum ChangeTools {
                 "note": "Nothing has changed. The app asks Harsh this with Yes and No buttons under your answer, and only his press of Yes carries it out. Tell him in a short sentence what is waiting for him. If he answers in words, point him to the buttons."]
     }
 
+    /// The record a held question is about, in words built by the app from the record itself, so two alike records never
+    /// read the same: whose it is, and its amount, date or masked number. Claude's wording plays no part.
+    static func describe(_ kind: String, id: Int, ctx: AgentContext) async throws -> String? {
+        struct Row: Decodable { let name: String?; let amount: Double?; let day: String?; let person: Int?; let extra: String?; let more: String? }
+        let sql: String
+        switch kind {
+        case "deposit": sql = "select bank as name, principal::float8 as amount, maturity_date::text as day, person_id as person, right(number, 4) as extra, null as more from fixed_deposits where id = $1"
+        case "ppf": sql = "select institution as name, balance::float8 as amount, as_of::text as day, person_id as person, right(number, 4) as extra, null as more from ppf_accounts where id = $1"
+        case "loan": sql = "select lender as name, outstanding::float8 as amount, end_date::text as day, person_id as person, right(number, 4) as extra, kind as more from loans where id = $1"
+        case "insurance": sql = "select insurer as name, sum_assured::float8 as amount, end_date::text as day, person_id as person, right(number, 4) as extra, coalesce(name, kind) as more from insurance_policies where id = $1"
+        case "property": sql = "select name, coalesce(value, cost)::float8 as amount, null as day, null::int as person, city as extra, kind as more from properties where id = $1"
+        case "gold": sql = "select coalesce(description, form) as name, coalesce(value, cost)::float8 as amount, bought_on::text as day, person_id as person, grams::text as extra, metal as more from metals where id = $1"
+        case "holding": sql = "select name, null::float8 as amount, as_of::text as day, person_id as person, units::text as extra, coalesce(symbol, isin) as more from holdings where id = $1"
+        case "account": sql = "select institution as name, null::float8 as amount, null as day, person_id as person, right(number, 4) as extra, kind as more from accounts where id = $1"
+        case "transaction": sql = "select t.description as name, t.amount::float8 as amount, t.date::text as day, a.person_id as person, a.institution || coalesce(' ••' || right(a.number, 4), '') as extra, t.direction as more from transactions t join accounts a on a.id = t.account_id where t.id = $1"
+        case "watchlist": sql = "select name, target_price::float8 as amount, null as day, person_id as person, code as extra, null as more from watchlist where id = $1"
+        default: return nil
+        }
+        guard let r = try await ctx.store.db.row(Row.self, sql, [.int(id)]) else { return nil }
+        let names = try await ReadTools.names(ctx)
+        let whose = r.person.flatMap { names[$0] }.map { "\($0)'s" }
+        let name = "\"\((r.name ?? "").prefix(60))\""
+        let money = r.amount.map { Money.full($0) }
+        let day = r.day.map { Dates.long($0) }
+        var parts: [String]
+        switch kind {
+        case "deposit": parts = ["the fixed deposit at \(name)", whose, money, day.map { "maturing \($0)" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
+        case "ppf": parts = ["the PPF account at \(name)", whose, money.map { "balance \($0)" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
+        case "loan": parts = ["the \(r.more ?? "") loan from \(name)", whose, money.map { "\($0) still owed" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
+        case "insurance": parts = ["the policy \(r.more.map { "\"\($0)\" " } ?? "")from \(name)", r.person.flatMap { names[$0] }.map { "covering \($0)" }, money.map { "cover \($0)" }, r.extra.map { "no. ••\($0)" }].compactMap { $0 }
+        case "property": parts = ["the property \(name)", r.extra.map { "in \($0)" }, money.map { "worth \($0)" }].compactMap { $0 }
+        case "gold": parts = ["the \(r.more ?? "gold") piece \(name)", whose, r.extra.map { "\($0) g" }, money].compactMap { $0 }
+        case "holding": parts = ["the holding \(name)\(r.more.map { " (\($0))" } ?? "")", whose, r.extra.map { "\($0) units" }].compactMap { $0 }
+        case "account": parts = ["the \(r.more ?? "") account at \(name)\(r.extra.map { " ••\($0)" } ?? "")", whose].compactMap { $0 }
+        case "transaction": parts = ["the transaction \(name)", day.map { "on \($0)" }, money.map { "\($0) \(r.more == "in" ? "in" : "out")" }, r.extra.map { "in \($0)" }].compactMap { $0 }
+        default: parts = ["\((r.name ?? "").prefix(60))\(r.extra.map { " (\($0))" } ?? "")", whose.map { "for \($0.dropLast(2))" }].compactMap { $0 }
+        }
+        return parts.joined(separator: ", ")
+    }
+
     static func done(_ change: (batch: Int, record: Int?), _ what: String) -> JSONValue {
         ["changed": true, "change_id": .int(change.batch), "id": .int(change.record), "what": .string(what),
          "note": "Harsh sees this change with an Undo button."]
@@ -122,7 +162,8 @@ public enum ChangeTools {
             return done(made, "Changed \(name) on the watchlist.")
         default:
             let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
-            if let ask = try await hold("change_watchlist", input, ctx, question: "Remove \(name) from the watchlist?") { return ask }
+            let item = try await describe("watchlist", id: id, ctx: ctx) ?? name
+            if let ask = try await hold("change_watchlist", input, ctx, question: "Remove \(item) from the watchlist?") { return ask }
             let made = try await change(ctx, "Remove from watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await Store.removeRows("watchlist", id: id, in: tx)
                 return nil
@@ -205,7 +246,7 @@ public enum ChangeTools {
            try await ctx.store.db.scalarInt("select count(*)::int from holdings where account_id = $1", [.int(id)]) ?? 0 > 0 {
             throw ToolError.badInput("This account still has holdings in it. They need deleting or moving to another account first.")
         }
-        let what = named.isEmpty ? "this \(place.words)" : "the \(place.words) \"\(named.prefix(80))\""
+        let what = try await describe(kind, id: id, ctx: ctx) ?? (named.isEmpty ? "this \(place.words)" : "the \(place.words) \"\(named.prefix(80))\"")
         if let ask = try await hold("delete_record", input, ctx, question: "Delete \(what)?") { return ask }
         let made = try await change(ctx, "Delete \(place.words): \(named.prefix(60))", reason: why, table: place.table) { tx in
             try await Store.removeRows(place.table, id: id, in: tx)
@@ -229,7 +270,10 @@ public enum ChangeTools {
             throw ToolError.badInput("Only your own changes can be undone here. Harsh can undo any change in History.")
         }
         let label = try await ctx.store.db.scalarText("select label from batches where id = $1", [.int(id)]) ?? "the change"
-        if let ask = try await hold("undo_change", input, ctx, question: "Undo \"\(label)\"?") { return ask }
+        let when = try await ctx.store.db.scalarText("""
+        select to_char(at at time zone 'Asia/Kolkata', 'DD Mon YYYY "at" HH12:MI AM') from batches where id = $1
+        """, [.int(id)])
+        if let ask = try await hold("undo_change", input, ctx, question: "Undo \"\(label)\"\(when.map { ", the change made on \($0)" } ?? "")?") { return ask }
         do {
             // The undo is its own batch, saved with the reason in one go, and linked to the chat like any change.
             let (_, undo) = try await ctx.store.undo(batch: id, assistantReason: why, held: ctx.releasing)

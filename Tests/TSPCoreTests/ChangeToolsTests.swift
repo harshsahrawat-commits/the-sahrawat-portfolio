@@ -107,11 +107,11 @@ final class ChangeToolsTests: XCTestCase {
         let chat = try XCTUnwrap(first.chat)
         var saved = try await assistant.messages(in: chat)
         XCTAssertTrue(result(saved[3]).text.contains("\"held\":true"))
-        XCTAssertTrue(result(saved[3]).text.contains("Delete the fixed deposit \\\"Test Bank\\\"?"), result(saved[3]).text)
+        XCTAssertTrue(result(saved[3]).text.contains("Delete the fixed deposit at \\\"Test Bank\\\""), result(saved[3]).text)
         var held = try await assistant.heldChanges(in: chat)
         XCTAssertEqual(held.count, 1)
         XCTAssertEqual(held.first?.status, "waiting")
-        XCTAssertEqual(held.first?.ask, "Delete the fixed deposit \"Test Bank\"?")
+        XCTAssertEqual(held.first?.ask, "Delete the fixed deposit at \"Test Bank\", ₹1,000, maturing Friday 1 January 2027?")
         let askedBy = try await db.scalarInt("select id::int from chat_messages where chat_id = $1 and seq = 3", [.int(chat)])
         XCTAssertEqual(held.first?.messageId, askedBy, "the card goes under the message that asked")
 
@@ -143,7 +143,7 @@ final class ChangeToolsTests: XCTestCase {
         _ = try await assistant.ask(.init("Thanks"), in: chat)
         saved = try await assistant.messages(in: chat)
         let note = saved[saved.count - 2].text
-        XCTAssertTrue(note.contains("Harsh pressed Yes on the app's question \"Delete the fixed deposit \"Test Bank\"?\", and it was done."), note)
+        XCTAssertTrue(note.contains("Harsh pressed Yes on the app's question \"Delete the fixed deposit at \"Test Bank\", ₹1,000, maturing Friday 1 January 2027?\", and it was done."), note)
         XCTAssertTrue(note.contains("Harsh pressed No"), note)
         _ = try await assistant.ask(.init("And now?"), in: chat)
         saved = try await assistant.messages(in: chat)
@@ -273,6 +273,39 @@ final class ChangeToolsTests: XCTestCase {
         XCTAssertEqual(deleted, "Delete fixed deposit: Second Bank", "marked done in the change's own batch")
 
         for t in ChangeTools.all { XCTAssertNil(t.inputSchema["properties"]?["confirmed"], "\(t.name) has no way to confirm") }
+        await engine.stop()
+    }
+
+    /// Each held question names its one record in the app's own words: two alike deposits at the same bank, one Mother's
+    /// and one Sister's, never read the same, and an undo says when its change was made (review of #53).
+    func testHeldQuestionsNameTheirRecord() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let mother = try await store.add("people", ["name": "Test Mother", "label": "Mother", "sort": 2], label: "made up")
+        let sister = try await store.add("people", ["name": "Test Sister", "label": "Sister", "sort": 3], label: "made up")
+        var questions: [String] = []
+        for person in [mother, sister] {
+            let fd = try await store.add("fixed_deposits", ["bank": "Test Bank", "principal": 300000, "maturity_date": "2026-12-10",
+                                                            "person_id": .number(Double(person))], label: "made up")
+            let r = await ToolRunner(tools: ChangeTools.all).run("delete_record", input: ["kind": "deposit", "id": .number(Double(fd)), "reason": "x"],
+                                                                 context: AgentContext(engine: engine))
+            questions.append(try XCTUnwrap(JSONValue.parse(r.content)?["question"]?.string))
+        }
+        XCTAssertEqual(questions, ["Delete the fixed deposit at \"Test Bank\", Mother's, ₹3,00,000, maturing Thursday 10 December 2026?",
+                                   "Delete the fixed deposit at \"Test Bank\", Sister's, ₹3,00,000, maturing Thursday 10 December 2026?"])
+        // Every kind that can be deleted has its own words.
+        let ctx = AgentContext(engine: engine)
+        for kind in ChangeTools.deletable.keys {
+            let none = try await ChangeTools.describe(kind, id: 999_999, ctx: ctx)
+            XCTAssertNil(none, "no such record: \(kind)")
+        }
+        let r = await ToolRunner(tools: ChangeTools.all).run("change_watchlist", input: ["action": "add", "kind": "share", "name": "Example Share",
+                                                                                      "code": "EXMPL.NS", "reason": "x"], context: ctx)
+        let batch = try XCTUnwrap(JSONValue.parse(r.content)?["change_id"]?.double.map(Int.init))
+        let undo = await ToolRunner(tools: ChangeTools.all).run("undo_change", input: ["change_id": .number(Double(batch)), "reason": "x"], context: ctx)
+        let undoQuestion = try XCTUnwrap(JSONValue.parse(undo.content)?["question"]?.string)
+        XCTAssertTrue(undoQuestion.hasPrefix("Undo \"Add to watchlist: Example Share\", the change made on "), undoQuestion)
         await engine.stop()
     }
 
