@@ -46,12 +46,14 @@ public struct Assistant: Sendable {
         case cutShort
         /// Claude declined to answer. Nothing of that step is saved, so the question can be asked again.
         case declined
+        /// Claude ended without a word. Treated like a decline: nothing of that step is saved.
+        case noAnswer
         /// The question used all its rounds of tools.
         case roundLimit
     }
 
     public struct Outcome: Sendable {
-        /// The chat; nil only when Claude declined the first question of a new chat, which saves nothing.
+        /// The chat; nil only when Claude declined or didn't answer the first question of a new chat, which saves nothing.
         public var chat: Int?
         /// The words of the last answer.
         public var answer: String
@@ -136,16 +138,18 @@ public struct Assistant: Sendable {
                 costs.append(cost)
                 dollars += cost.dollars
             }
+            // A declined step, or one with nothing in it, can't be saved as an answer: an empty message is refused.
             if reply.stopReason == "refusal" || reply.content.isEmpty {
                 try await record(costs, chat: chatId)
-                return Outcome(chat: chatId, answer: answer, ending: .declined, rounds: rounds, dollars: dollars)
+                return Outcome(chat: chatId, answer: answer, ending: reply.stopReason == "refusal" ? .declined : .noAnswer,
+                               rounds: rounds, dollars: dollars)
             }
             let message = ChatMessage(role: "assistant", content: reply.content, model: reply.model)
             pending.append(message)
             if !message.text.isEmpty { answer = message.text }
             let uses = message.toolUses
             if uses.isEmpty {
-                chatId = try await save(&pending, chat: chatId, question: question, costs: &costs)
+                chatId = try await save(&pending, into: &history, chat: chatId, question: question, costs: &costs)
                 let cut = ["max_tokens", "model_context_window_exceeded", "pause_turn"].contains(reply.stopReason ?? "")
                 return Outcome(chat: chatId, answer: answer, ending: cut ? .cutShort : .answered, rounds: rounds, dollars: dollars)
             }
@@ -156,7 +160,7 @@ public struct Assistant: Sendable {
                 : await run(uses, broken: reply.brokenInputs, context: context)
             pending.append(ChatMessage(role: "user", content: results))
             if rounds == limits.rounds { pending.append(.system(AssistantInstructions.lastRound(limits.rounds))) }
-            chatId = try await save(&pending, chat: chatId, question: question, costs: &costs)
+            chatId = try await save(&pending, into: &history, chat: chatId, question: question, costs: &costs)
             if over { return Outcome(chat: chatId, answer: answer, ending: .roundLimit, rounds: limits.rounds, dollars: dollars) }
         }
     }
@@ -193,8 +197,10 @@ public struct Assistant: Sendable {
     }
 
     /// Saves what can be saved: every waiting message up to the last one that isn't a note, with the costs so far, in one
-    /// transaction. A new chat is made here, with its first saved messages. Returns the chat.
-    func save(_ pending: inout [ChatMessage], chat: Int?, question: Question, costs: inout [Cost]) async throws -> Int {
+    /// transaction, and moves them to the chat's history for the next request. A new chat is made here, with its first
+    /// saved messages. Returns the chat.
+    func save(_ pending: inout [ChatMessage], into history: inout [ChatMessage], chat: Int?, question: Question,
+              costs: inout [Cost]) async throws -> Int {
         let count = (pending.lastIndex { $0.role != "system" } ?? -1) + 1
         let ready = Array(pending.prefix(count))
         let toRecord = costs
@@ -215,6 +221,7 @@ public struct Assistant: Sendable {
                                  [.int(id)])
             return id
         }
+        history += ready
         pending.removeFirst(count)
         costs.removeAll()
         return id
