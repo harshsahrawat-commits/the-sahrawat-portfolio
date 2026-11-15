@@ -70,6 +70,8 @@ public enum ModelMix {
                                            inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.10, serverFallback: true)
     public static let fable = ModelChoice(id: "claude-fable-5-2", name: "Fable 5.2", effort: "high",
                                           inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.20, serverFallback: true)
+    public static let opus = ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5", effort: "medium",
+                                         inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.20, serverFallback: true)
     /// Models a server-side fallback can answer with, so a read they answer is named and priced right.
     static let fallbacks = [
         ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5", effort: "medium", inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.20, serverFallback: false),
@@ -90,10 +92,15 @@ public enum ModelMix {
     /// The model that actually answered: the chosen one, or a known fallback (by its API id).
     public static func answering(_ answeredBy: String?, chosen: ModelChoice) -> ModelChoice {
         guard let id = answeredBy else { return chosen }
-        return ([haiku, sonnet, fable] + fallbacks).first { sameModel(id, $0.id) }
+        return ([haiku, sonnet, fable, opus] + fallbacks).first { sameModel(id, $0.id) }
             ?? ModelChoice(id: id, name: id, effort: chosen.effort, inputPerMillion: chosen.inputPerMillion, outputPerMillion: chosen.outputPerMillion,
                            cacheReadPerMillion: chosen.cacheReadPerMillion, serverFallback: false)
     }
+
+    /// The assistant (the AI agent build plan, section 6, as already decided): Opus 5.5 at medium effort answers every
+    /// question, and Fable 5.2 at high effort answers one question when "Think harder" is pressed.
+    public static let assistant = opus
+    public static let thinkHarder = fable
 
     public static let statementFirst = sonnet
     public static let statementRecheck = fable

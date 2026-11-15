@@ -1,0 +1,273 @@
+import Foundation
+
+/// The assistant's conversation engine (the AI agent build plan, step 4): it sends a question to Claude with the
+/// assistant's tools, runs the tools Claude asks for on the Mac, and saves the chat.
+///
+/// A chat only grows. Every message is saved exactly as sent or received and never changed, because Claude checks that
+/// its earlier reasoning comes back unchanged. Notes from the app (today's date, the page a question was asked on, that
+/// figures changed) are added as short system messages in the chat, never by editing the fixed start or an old message.
+///
+/// Messages are saved only in states Claude accepts as the end of a chat, so a failure part way never leaves a chat
+/// that can't be continued: a question with its notes is saved together with the first answer to it, a tool request
+/// together with its results, and a note waits for the answer that follows it. If a request fails or Claude declines,
+/// that step's messages are not saved; what it cost is.
+public struct Assistant: Sendable {
+    public struct Limits: Sendable {
+        /// Rounds of tools one question may use (the plan, section 7).
+        public var rounds = 10
+        /// The longest one answer may be, reasoning included.
+        public var maxTokens = 16_000
+        public var thinkHarderMaxTokens = 32_000
+        public init() {}
+    }
+
+    public struct Question: Sendable {
+        public var text: String
+        /// Which page the question was asked on, whose figures were showing and which item was open (step 5a).
+        public var pageNote: String?
+        /// "Think harder": this one question goes to the stronger model.
+        public var thinkHarder: Bool
+        /// For a new chat: the page it began on (nil in Your Chats) and whose figures were showing.
+        public var page: String?
+        public var person: Int?
+
+        public init(_ text: String, pageNote: String? = nil, thinkHarder: Bool = false, page: String? = nil, person: Int? = nil) {
+            self.text = text
+            self.pageNote = pageNote
+            self.thinkHarder = thinkHarder
+            self.page = page
+            self.person = person
+        }
+    }
+
+    public enum Ending: String, Sendable {
+        case answered
+        /// The answer reached its length limit.
+        case cutShort
+        /// Claude declined to answer. Nothing of that step is saved, so the question can be asked again.
+        case declined
+        /// The question used all its rounds of tools.
+        case roundLimit
+    }
+
+    public struct Outcome: Sendable {
+        /// The chat; nil only when Claude declined the first question of a new chat, which saves nothing.
+        public var chat: Int?
+        /// The words of the last answer.
+        public var answer: String
+        public var ending: Ending
+        public var rounds: Int
+        /// What the question cost, in US dollars.
+        public var dollars: Double
+    }
+
+    public let engine: Engine
+    let model: AssistantModel
+    let tools: ToolRunner
+    let instructions: String
+    /// The notes the assistant remembers, for the fixed start (the memory plan fills this; empty until then).
+    let memory: @Sendable () async -> String
+    let today: @Sendable () -> String
+    public let limits: Limits
+    /// Runs before every request. The spending guards (step 6) stop a request by throwing here.
+    let beforeEachRequest: @Sendable () async throws -> Void
+
+    public init(engine: Engine, model: AssistantModel? = nil, tools: [AgentTool] = ReadTools.all,
+                instructions: String = AssistantInstructions.text, memory: @escaping @Sendable () async -> String = { "" },
+                today: @escaping @Sendable () -> String = { Dates.today() }, limits: Limits = Limits(),
+                beforeEachRequest: @escaping @Sendable () async throws -> Void = {}) {
+        self.engine = engine
+        self.model = model ?? ClaudeAssistantClient(secrets: engine.secrets)
+        self.tools = ToolRunner(tools: tools)
+        self.instructions = instructions
+        self.memory = memory
+        self.today = today
+        self.limits = limits
+        self.beforeEachRequest = beforeEachRequest
+    }
+
+    var db: DB { engine.db }
+
+    /// Asks a question, in a chat or in a new one when `chat` is nil. `onText` gets the answer's words as they arrive.
+    public func ask(_ question: Question, in chat: Int? = nil, onText: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Outcome {
+        let text = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw AssistantError.emptyQuestion }
+        let day = today()
+        var chatId = chat
+        var history: [ChatMessage] = []
+        var notes: [String] = []
+        if let chat {
+            struct Row: Decodable { let dataVersion: Int? }
+            guard let row = try await db.row(Row.self, "select data_version from chats where id = $1", [.int(chat)]) else {
+                throw AssistantError.chatGone
+            }
+            history = try await messages(in: chat)
+            if let seen = row.dataVersion, try await dataVersion() > seen { notes.append(AssistantInstructions.figuresChanged) }
+        }
+        if Self.lastDate(in: history) != day { notes.insert(AssistantInstructions.dateNote(day), at: 0) }
+        if let page = question.pageNote?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty { notes.append(page) }
+        var pending: [ChatMessage] = [.user(text)]
+        if !notes.isEmpty { pending.append(.system(notes.joined(separator: "\n"))) }
+
+        let choice = question.thinkHarder ? ModelMix.thinkHarder : ModelMix.assistant
+        let purpose = question.thinkHarder ? "think_harder" : "question"
+        let maxTokens = question.thinkHarder ? limits.thinkHarderMaxTokens : limits.maxTokens
+        let system = [instructions, await memory()]
+        let definitions = tools.tools.map(\.definition)
+        let context = AgentContext(engine: engine, today: day)
+        var costs: [Cost] = []
+        var rounds = 0
+        var answer = ""
+        var dollars = 0.0
+
+        while true {
+            let reply: AssistantReply
+            do {
+                try await beforeEachRequest()
+                let request = AssistantRequest(model: choice, system: system, tools: definitions, messages: history + pending, maxTokens: maxTokens)
+                reply = try await model.reply(request, onText: onText)
+            } catch {
+                try? await record(costs, chat: chatId)
+                throw error
+            }
+            for attempt in reply.attempts {
+                let cost = Cost(purpose: purpose, model: attempt.model ?? choice.id, usage: attempt.usage,
+                                dollars: ModelMix.answering(attempt.model, chosen: choice).cost(attempt.usage))
+                costs.append(cost)
+                dollars += cost.dollars
+            }
+            if reply.stopReason == "refusal" || reply.content.isEmpty {
+                try await record(costs, chat: chatId)
+                return Outcome(chat: chatId, answer: answer, ending: .declined, rounds: rounds, dollars: dollars)
+            }
+            let message = ChatMessage(role: "assistant", content: reply.content, model: reply.model)
+            pending.append(message)
+            if !message.text.isEmpty { answer = message.text }
+            let uses = message.toolUses
+            if uses.isEmpty {
+                chatId = try await save(&pending, chat: chatId, question: question, costs: &costs)
+                let cut = ["max_tokens", "model_context_window_exceeded", "pause_turn"].contains(reply.stopReason ?? "")
+                return Outcome(chat: chatId, answer: answer, ending: cut ? .cutShort : .answered, rounds: rounds, dollars: dollars)
+            }
+            rounds += 1
+            let over = rounds > limits.rounds
+            let results = over
+                ? uses.map { Self.result(id: $0["id"]?.string ?? "", ToolResult(content: "No more tools run for this question.", isError: true)) }
+                : await run(uses, broken: reply.brokenInputs, context: context)
+            pending.append(ChatMessage(role: "user", content: results))
+            if rounds == limits.rounds { pending.append(.system(AssistantInstructions.lastRound(limits.rounds))) }
+            chatId = try await save(&pending, chat: chatId, question: question, costs: &costs)
+            if over { return Outcome(chat: chatId, answer: answer, ending: .roundLimit, rounds: limits.rounds, dollars: dollars) }
+        }
+    }
+
+    /// A chat's messages, in order, exactly as saved.
+    public func messages(in chat: Int) async throws -> [ChatMessage] {
+        try await db.rows(ChatMessage.self, "select role, content, model from chat_messages where chat_id = $1 order by seq", [.int(chat)])
+    }
+
+    /// Runs the tools Claude asked for, all at once, and returns their results in the order they were asked for, for one
+    /// message back. A request whose input didn't arrive whole is answered with an error and not run.
+    func run(_ uses: [JSONValue], broken: Set<String>, context: AgentContext) async -> [JSONValue] {
+        let tools = self.tools
+        return await withTaskGroup(of: (Int, JSONValue).self) { group in
+            for (index, use) in uses.enumerated() {
+                group.addTask {
+                    let id = use["id"]?.string ?? ""
+                    let result = broken.contains(id)
+                        ? ToolResult(content: "The request's input didn't arrive whole. Send it again.", isError: true)
+                        : await tools.run(use["name"]?.string ?? "", input: use["input"] ?? [:], context: context)
+                    return (index, Self.result(id: id, result))
+                }
+            }
+            var out = [JSONValue](repeating: .null, count: uses.count)
+            for await (index, result) in group { out[index] = result }
+            return out
+        }
+    }
+
+    static func result(id: String, _ r: ToolResult) -> JSONValue {
+        var block: [String: JSONValue] = ["type": "tool_result", "tool_use_id": .string(id), "content": .string(r.content)]
+        if r.isError { block["is_error"] = true }
+        return .object(block)
+    }
+
+    /// Saves what can be saved: every waiting message up to the last one that isn't a note, with the costs so far, in one
+    /// transaction. A new chat is made here, with its first saved messages. Returns the chat.
+    func save(_ pending: inout [ChatMessage], chat: Int?, question: Question, costs: inout [Cost]) async throws -> Int {
+        let count = (pending.lastIndex { $0.role != "system" } ?? -1) + 1
+        let ready = Array(pending.prefix(count))
+        let toRecord = costs
+        let id = try await db.transaction { tx -> Int in
+            let id: Int
+            if let chat { id = chat } else {
+                id = try await tx.insert("chats", ["started_on_page": .from(question.page), "person_id": .from(question.person)])
+            }
+            var seq = try await tx.scalarInt("select coalesce(max(seq), 0)::int from chat_messages where chat_id = $1", [.int(id)]) ?? 0
+            for m in ready {
+                seq += 1
+                try await tx.insert("chat_messages", ["chat_id": .number(Double(id)), "seq": .number(Double(seq)), "role": .string(m.role),
+                                                      "content": .array(m.content), "model": .from(m.model)])
+            }
+            for cost in toRecord { try await insert(cost, chat: id, into: tx) }
+            // The change history's position now, so the next question can tell whether figures changed since.
+            try await tx.execute("update chats set updated_at = now(), data_version = (select coalesce(max(id), 0) from change_log) where id = $1",
+                                 [.int(id)])
+            return id
+        }
+        pending.removeFirst(count)
+        costs.removeAll()
+        return id
+    }
+
+    /// Records what a step cost when its messages aren't saved (a failed request, a declined answer).
+    func record(_ costs: [Cost], chat: Int?) async throws {
+        guard !costs.isEmpty else { return }
+        try await db.transaction { tx in
+            for cost in costs { try await insert(cost, chat: chat, into: tx) }
+        }
+    }
+
+    /// One cost row. The chat link is left empty if the chat was deleted meanwhile, so the cost still counts.
+    func insert(_ cost: Cost, chat: Int?, into tx: Tx) async throws {
+        try await tx.execute("""
+        insert into ai_costs(purpose, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, dollars, chat_id)
+        values ($1, $2, $3, $4, $5, $6, $7, (select id from chats where id = $8))
+        """, [.text(cost.purpose), .text(cost.model), .int(cost.usage.input), .int(cost.usage.output), .int(cost.usage.cacheRead),
+              .int(cost.usage.cacheWrite), .double(cost.dollars), .opt(chat)])
+    }
+
+    /// The change history's latest position.
+    func dataVersion() async throws -> Int {
+        try await db.scalarInt("select coalesce(max(id), 0)::bigint from change_log") ?? 0
+    }
+
+    /// The date in the chat's latest date note.
+    static func lastDate(in history: [ChatMessage]) -> String? {
+        for m in history.reversed() where m.role == "system" {
+            for line in m.text.split(separator: "\n") where line.hasPrefix(AssistantInstructions.datePrefix) {
+                return String(line.dropFirst(AssistantInstructions.datePrefix.count).prefix(10))
+            }
+        }
+        return nil
+    }
+
+    struct Cost: Sendable {
+        var purpose: String
+        var model: String
+        var usage: TokenUsage
+        var dollars: Double
+    }
+}
+
+public enum AssistantError: Error, LocalizedError, Equatable {
+    case emptyQuestion
+    case chatGone
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyQuestion: "Type a question first."
+        case .chatGone: "This chat has been deleted."
+        }
+    }
+}
