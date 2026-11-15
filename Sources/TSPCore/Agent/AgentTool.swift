@@ -102,6 +102,9 @@ public struct ToolInput: Sendable {
         return t.isEmpty ? nil : t
     }
 
+    /// The years a date given to a tool may fall in.
+    static let years = 1900...2100
+
     public func number(_ key: String) throws -> Double? {
         guard let v = raw[key], v != .null else { return nil }
         guard case .number(let n) = v, n.isFinite else { throw ToolError.badInput("\(key) must be a number") }
@@ -134,6 +137,10 @@ public struct ToolInput: Sendable {
     public func date(_ key: String) throws -> String? {
         guard let s = try string(key) else { return nil }
         guard let d = Dates.normalize(s), d.count == 10 else { throw ToolError.badInput("\(key) must be a date like 2026-11-15") }
+        // A mistyped year (0202 for 2025) would make every figure worked out from it absurd.
+        guard let year = Int(d.prefix(4)), Self.years.contains(year) else {
+            throw ToolError.badInput("\(key) must be a date from 1900 to 2100, like 2026-11-15")
+        }
         return d
     }
 
@@ -143,6 +150,7 @@ public struct ToolInput: Sendable {
         guard s.range(of: #"^\d{4}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil else {
             throw ToolError.badInput("\(key) must be a month like 2026-10")
         }
+        guard let year = Int(s.prefix(4)), Self.years.contains(year) else { throw ToolError.badInput("\(key) must be a month from 1900 to 2100") }
         return s
     }
 }

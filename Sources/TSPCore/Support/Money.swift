@@ -16,13 +16,26 @@ public enum Money {
         return parts.joined(separator: ",") + "," + last3
     }
 
+    /// Past this a figure can't be a whole number in the app (a 64-bit whole number ends near 9.2 × 10^18), so it is
+    /// written out instead. No real amount comes near it; a misread or mistyped one can.
+    static let wholeLimit = 1e15
+
+    /// A figure as a whole number for showing: rounded, and held within ±10^15, so an absurd figure never stops the app.
+    public static func whole(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(max(value.rounded(), -wholeLimit), wholeLimit))
+    }
+
     /// Full rupee amount, rounded to whole rupees: ₹2,48,62,400. Negative values get a leading minus.
     public static func full(_ value: Double, symbol: String = "₹", paise: Bool = false) -> String {
         guard value.isFinite else { return "\(symbol)0" }
         let negative = value < 0
         let absValue = abs(value)
         var text: String
-        if paise {
+        if absValue >= wholeLimit {
+            // Written out digit by digit rather than turned into a whole number, which would stop the app.
+            text = groupIndian(String(format: "%.0f", absValue))
+        } else if paise {
             let whole = Int64(absValue)
             let fraction = Int64(((absValue - Double(whole)) * 100).rounded())
             let carry = fraction == 100

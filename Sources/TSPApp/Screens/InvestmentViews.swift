@@ -268,7 +268,7 @@ struct StocksView: View {
                 TileHeader(icon: "spark", title: "In plain words", iconFill: .lime)
                 PlainLine(icon: "chartUp", text: "\(money(total)) in "
                     + (companies == worth.count ? "\(companies) compan\(companies == 1 ? "y" : "ies")" : "\(worth.count) holdings")
-                    + ((top.map { total > 0 && worth.count > 1 ? ". The largest, \($0.0.name), is \(Int(($0.1 / total * 100).rounded()))% of it." : "." }) ?? "."))
+                    + ((top.map { total > 0 && worth.count > 1 ? ". The largest, \($0.0.name), is \(Money.whole($0.1 / total * 100))% of it." : "." }) ?? "."))
                 PlainLine(icon: "clock", text: market != "us" ? "Prices are the last closing prices, fetched once a day."
                     : usd ? "Prices are the last closing prices, in dollars."
                     : "Prices are the last closing prices, shown in rupees at the latest exchange rate.")

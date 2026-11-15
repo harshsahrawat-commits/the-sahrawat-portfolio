@@ -17,7 +17,7 @@ public enum SaveTools {
 
     /// One field the assistant may fill: the tool's word for it, the table's column, what it takes, and its meaning.
     struct Field: Sendable {
-        enum Kind: Sendable { case text, money, number, date, choice([String]), bool, person, day, property }
+        enum Kind: Sendable { case text, money, number, rate, date, choice([String]), bool, person, day, property }
         let key: String
         let column: String
         let kind: Kind
@@ -33,7 +33,7 @@ public enum SaveTools {
         var schema: JSONValue {
             switch kind {
             case .text, .date, .person: return ToolSchema.text(about)
-            case .money, .number: return ToolSchema.number(about)
+            case .money, .number, .rate: return ToolSchema.number(about)
             case .day, .property: return ToolSchema.integer(about)
             case .bool: return ["type": "boolean", "description": .string(about)]
             case .choice(let values): return ToolSchema.choice(values, about)
@@ -72,6 +72,9 @@ public enum SaveTools {
                 guard let v = try input.number(f.key), v >= 0 else { throw ToolError.badInput("\(f.key) must be 0 or more.") }
                 guard v < tooBig else { throw ToolError.badInput("\(f.key) is far too large to be right.") }
                 out[f.column] = .number(v)
+            case .rate:
+                guard let v = try input.number(f.key), v >= 0, v <= 100 else { throw ToolError.badInput("\(f.key) must be a rate from 0 to 100 (% a year).") }
+                out[f.column] = .number(v)
             case .date:
                 if let v = try input.date(f.key) { out[f.column] = .string(v) }
             case .choice(let allowed):
@@ -104,7 +107,7 @@ public enum SaveTools {
     static let deposit = Form(table: "fixed_deposits", words: "fixed deposit", nameColumn: "bank", fields: [
         Field("bank", "bank", .text, "The bank."),
         Field("put_in", "principal", .money, "The amount put in, in rupees."),
-        Field("rate", "rate", .number, "Interest rate, % a year."),
+        Field("rate", "rate", .rate, "Interest rate, % a year, 0 to 100."),
         Field("start", "start_date", .date, "Start date, YYYY-MM-DD."),
         Field("maturity", "maturity_date", .date, "Maturity date, YYYY-MM-DD."),
         Field("at_maturity", "maturity_amount", .money, "The amount at maturity, in rupees."),
@@ -141,7 +144,7 @@ public enum SaveTools {
         Field("still_owed", "outstanding", .money, "What is still to pay, in rupees."),
         Field("as_of", "as_of", .date, "The date that is still owed on, YYYY-MM-DD."),
         Field("borrowed", "principal", .money, "What was borrowed."),
-        Field("rate", "rate", .number, "Interest rate, % a year."),
+        Field("rate", "rate", .rate, "Interest rate, % a year, 0 to 100."),
         Field("emi", "emi", .money, "The monthly payment."),
         Field("emi_day", "emi_day", .day, "Day of the month it is paid, 1 to 28."),
         Field("start", "start_date", .date, "When it started, YYYY-MM-DD."),

@@ -90,7 +90,7 @@ struct PropertiesView: View {
             }
             HStack(spacing: 6) {
                 ForEach(p.owners ?? [], id: \.personId) { o in
-                    Text("\(app.label(for: o.personId)) \(Int(o.share))%").font(.tsp(11, 700)).foregroundStyle(Color.muted)
+                    Text("\(app.label(for: o.personId)) \(Money.whole(o.share))%").font(.tsp(11, 700)).foregroundStyle(Color.muted)
                         .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(Color.line, lineWidth: 1.5))
                 }
                 Spacer()
@@ -142,7 +142,7 @@ struct PropertyDetailView: View {
                         }
                         if (p.owners ?? []).isEmpty { Text("Not set yet").font(.small).foregroundStyle(Color.muted) }
                         ForEach(p.owners ?? [], id: \.personId) { o in
-                            HStack { Text(app.label(for: o.personId)).font(.bodyStrong); Spacer(); Text("\(Int(o.share))%").font(.tsp(14, 800)) }
+                            HStack { Text(app.label(for: o.personId)).font(.bodyStrong); Spacer(); Text("\(Money.whole(o.share))%").font(.tsp(14, 800)) }
                         }
                     }
                     .tile()
@@ -267,7 +267,7 @@ struct OwnersSheet: View {
         }
         .padding(24).frame(width: 440).background(Color.paper)
         .onAppear {
-            for o in property.owners ?? [] { shares[o.personId] = String(Int(o.share)) }
+            for o in property.owners ?? [] { shares[o.personId] = String(Money.whole(o.share)) }
             if property.owners?.isEmpty ?? true, app.people.count == 1 { shares[app.people[0].id] = "100" }
         }
     }

@@ -182,7 +182,7 @@ public enum ReadingCheck {
             }
         }
         if let printed = x["statement_total"]?.double, printed > 0, total > 0, abs(printed - total) / printed > 0.01 {
-            out.append("holdings add up to \(Int(total)), the statement says \(Int(printed))")
+            out.append("holdings add up to \(Money.whole(total)), the statement says \(Money.whole(printed))")
         }
         for u in x["unsure"]?.array ?? [] {
             out.append("unsure: \(u["what"]?.string ?? "something")")
@@ -220,7 +220,7 @@ public enum ReReadRule {
         let before = first["transactions"]?.array ?? [], after = second["transactions"]?.array ?? []
         guard !after.isEmpty else { return false }
         func key(_ r: JSONValue) -> String {
-            let cents = Int(((r["amount"]?.double ?? 0) * 100).rounded())
+            let cents = Money.whole((r["amount"]?.double ?? 0) * 100)
             return "\(r["account_ref"]?.string ?? "")|\(r["date"]?.string ?? "")|\(abs(cents))|\(r["direction"]?.string ?? "")"
         }
         var left = after.map(key)

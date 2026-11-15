@@ -321,6 +321,45 @@ final class SaveToolsTests: XCTestCase {
         await engine.stop()
     }
 
+    /// From the second review: a mistyped year, a rate past 100 or a huge price is refused; and a record with absurd
+    /// figures already stored (as a misread statement could leave) still lets the app open: every figure Home works
+    /// out from it is shown, never turned into a whole number that stops the app.
+    func testAbsurdRecordsCannotStopTheApp() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        var r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "start": "0202-05-01", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a mistyped year is refused: \(r.content)")
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "rate": 150, "reason": "x"], engine)
+        XCTAssertTrue(r.isError, "a rate past 100 is refused: \(r.content)")
+        r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "kind": "home", "still_owed": 100,
+                                              "as_of": "2999-01-01", "reason": "x"], engine)
+        XCTAssertTrue(r.isError, r.content)
+        let watch = await ToolRunner(tools: ChangeTools.all).run("change_watchlist", input: ["action": "add", "kind": "share", "name": "Example Share",
+                                                                                            "buy_at": 1e20, "reason": "x"],
+                                                                 context: AgentContext(engine: engine, today: "2026-11-15"))
+        XCTAssertTrue(watch.isError, "a huge price is refused: \(watch.content)")
+
+        // Absurd figures stored directly, past anything a whole number holds once worked out.
+        _ = try await store.add("fixed_deposits", ["bank": "Test Bank", "principal": 1e12, "rate": 100, "start_date": "0202-05-01"], label: "made up")
+        _ = try await store.add("holdings", ["kind": "stock_in", "name": "Example Share", "units": 1e12, "avg_cost": 1e12, "invested": 1e24,
+                                             "last_price": 1e12, "currency": "INR"], label: "made up")
+        _ = try await store.add("loans", ["lender": "Test Bank", "kind": "home", "principal": 1, "outstanding": 1e30], label: "made up")
+        let snap = try await Portfolio.snapshot(store: store, prices: engine.prices, person: nil)
+        for figure in [snap.net, snap.assets, snap.loans] + snap.lines.map(\.value) + snap.lines.compactMap(\.gain) {
+            for text in [Money.full(figure), Money.full(figure, paise: true), Money.short(figure)] {
+                XCTAssertTrue(text.hasPrefix("₹") || text.hasPrefix("-₹"), text)
+            }
+            _ = Money.whole(figure / max(snap.assets, 1) * 100)
+        }
+        XCTAssertEqual(Money.full(1e20), "₹10,00,00,00,00,00,00,00,00,000")
+        XCTAssertEqual(Money.whole(1e60), 1_000_000_000_000_000)
+        XCTAssertEqual(Money.whole(-.infinity), 0)
+        XCTAssertEqual(Money.whole(-12.6), -13)
+        XCTAssertEqual(Money.full(1234.5, paise: true), "₹1,234.50", "ordinary figures are shown as before")
+        await engine.stop()
+    }
+
     /// From the self-check: no negative units, an edit can empty a field but not a needed one, a policy takes its own
     /// kinds, and recording a balance refuses account fields rather than dropping them.
     func testDetailsFromTheSelfCheck() async throws {

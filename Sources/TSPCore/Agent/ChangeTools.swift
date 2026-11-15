@@ -225,6 +225,7 @@ public enum ChangeTools {
         if input.raw["person"] != nil { values["person_id"] = .from(try await ReadTools.person(input, ctx)?.id) }
         if let price = try input.number("buy_at") {
             guard price > 0 else { throw ToolError.badInput("buy_at must be more than 0.") }
+            guard price < SaveTools.tooBig else { throw ToolError.badInput("buy_at is far too large to be right.") }
             values["target_price"] = .number(price)
         }
         if let day = try input.date("bought_on") { values["bought_on"] = .string(day) }
