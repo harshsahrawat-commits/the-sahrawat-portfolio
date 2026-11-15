@@ -7,6 +7,8 @@ struct SpendingMeter: View {
     @EnvironmentObject var app: AppState
     @State private var meter: Spending.Meter?
     @State private var limit = ""
+    /// The saved limit last put in the box, so a reload doesn't throw away what Harsh is typing.
+    @State private var shownMonthly: Double?
     @State private var problem: String?
 
     var body: some View {
@@ -85,7 +87,10 @@ struct SpendingMeter: View {
 
     func load() async {
         meter = try? await Spending(db: app.engine.db).meter()
-        if let m = meter { limit = m.monthly == m.monthly.rounded() ? String(Int(m.monthly)) : String(m.monthly) }
+        guard let m = meter else { return }
+        let typed = limit.trimmingCharacters(in: .whitespaces)
+        if shownMonthly == nil || Double(typed) == shownMonthly || typed.isEmpty { limit = String(Int(m.monthly)) }   // 1 to 1,000, whole dollars
+        shownMonthly = m.monthly
     }
 
     func save() {

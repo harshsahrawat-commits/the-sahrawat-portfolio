@@ -94,6 +94,31 @@ final class SpendingTests: XCTestCase {
         await engine.stop()
     }
 
+    /// From the self-check: a limit with cents is refused (every card shows it in whole dollars), a paid read that
+    /// never finished counts in the month, two quick presses of "Allow $10 more" both count and are both logged, the
+    /// day guard's wording covers all the assistant's spending, and a news look-up counts with questions.
+    func testSelfCheckFixes() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let spending = Spending(db: engine.db)
+        do { try await spending.setMonthly(12.5); XCTFail("cents") } catch {}
+        _ = try await engine.db.insert("documents", ["file_name": "made-up.pdf", "stored_name": "made-up.pdf", "sha256": "made-up-failed",
+                                                      "kind": "pdf", "source": "upload", "status": "failed", "read_cost": 0.4])
+        try await engine.db.execute("insert into ai_costs(purpose, model, dollars) values ('research', 'claude-sonnet-5-5', 0.07)")
+        var m = try await spending.meter()
+        XCTAssertEqual(m.reading, 0.4, accuracy: 0.001, "a failed read was paid for")
+        XCTAssertEqual(m.questions, 0.07, accuracy: 0.001)
+        XCTAssertEqual(m.dailyRuns, 0)
+        async let one: Void = spending.allowMore()
+        async let two: Void = spending.allowMore()
+        _ = try await (one, two)
+        m = try await spending.meter()
+        XCTAssertEqual(m.extra, 20, "both presses count")
+        XCTAssertEqual(m.log.filter { $0.what == "more" }.count, 2, "and both are logged")
+        XCTAssertTrue(Spending.Paused.day(spent: 3.2).localizedDescription.contains("it has cost $3.20 today"))
+        await engine.stop()
+    }
+
     /// Paused, the assistant asks nothing: the guard runs before the first request, no chat is made and nothing is
     /// spent. Needs you shows the warning, then the paused card.
     func testThePausedAssistantAsksNothing() async throws {

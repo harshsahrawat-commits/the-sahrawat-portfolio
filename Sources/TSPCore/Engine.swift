@@ -338,7 +338,7 @@ public final class Engine: @unchecked Sendable {
             }
             if m.dayReached && !m.monthReached {
                 items.append(.init(id: "spend-day", kind: .pausedDay, title: "The assistant is paused for today",
-                                   detail: "Today's questions came to \(Money.dollars(m.today)), past the \(Money.dollars(Spending.dayLimit, cents: false)) a day guard.",
+                                   detail: "It has cost \(Money.dollars(m.today)) today, past the \(Money.dollars(Spending.dayLimit, cents: false)) a day guard.",
                                    refId: nil))
             }
         }

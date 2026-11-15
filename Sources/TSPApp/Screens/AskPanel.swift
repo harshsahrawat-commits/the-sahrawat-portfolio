@@ -110,7 +110,10 @@ final class AskModel: ObservableObject {
             (self.messages, self.changes, self.held) = loaded
             self.asking = nil
             self.streamed = ""
-            if self.changes.count != changesBefore { await after() }
+            // After every question, not only one that changed something: what it cost can bring up a spending card
+            // in Needs you (a warning, or the pause with its button).
+            _ = changesBefore
+            await after()
         }
     }
 

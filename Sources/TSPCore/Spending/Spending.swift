@@ -17,12 +17,12 @@ public struct Spending: Sendable {
     /// What one press of "Allow $10 more this month" adds.
     public static let extraStep = 10.0
     public static let warnShare = 0.75
-    /// The monthly guard Harsh may set in Settings.
+    /// The monthly guard Harsh may set in Settings, in whole dollars.
     public static let monthlyRange = 1.0...1000.0
 
     /// The kinds of call that count as the daily run (build step 8) and as "Think harder"; everything else the
-    /// assistant spends counts with questions.
-    static let dailyRun: Set<String> = ["news_sort", "brief", "daily_research"]
+    /// assistant spends counts with questions, news look-ups from the Ask panel ("research") included.
+    static let dailyRun: Set<String> = ["news_sort", "brief"]
 
     let db: SQLRunner
     let now: @Sendable () -> Date
@@ -38,13 +38,15 @@ public struct Spending: Sendable {
     public struct Meter: Sendable, Equatable {
         /// This month, as YYYY-MM, on the Mac's own calendar.
         public var month: String
-        /// The assistant's spend this month and today, in US dollars.
+        /// The assistant's spend this month and today, in US dollars: everything it spends, so a fault in a background
+        /// run is caught by the day guard too.
         public var spent: Double
         public var today: Double
         public var questions: Double
         public var thinkHarder: Double
         public var dailyRuns: Double
-        /// Statement and email reading this month, shown beside the assistant's spend.
+        /// Statement and email reading this month, shown beside the assistant's spend. A read is counted in the month it
+        /// last finished, or the month the file was added when it never finished (a failed or waiting read is paid too).
         public var reading: Double
         /// The guard Harsh set, and what he allowed on top this month.
         public var monthly: Double
@@ -80,7 +82,7 @@ public struct Spending: Sendable {
             case .month(let spent, let limit):
                 return "The assistant is paused for this month: it has cost \(Money.dollars(spent)) of the \(Money.dollars(limit, cents: false)) allowed. Press \"Allow $10 more this month\" in Needs you, or change the limit in Settings."
             case .day(let spent):
-                return "The assistant is paused for today: today's questions came to \(Money.dollars(spent)), past the \(Money.dollars(Spending.dayLimit, cents: false)) a day guard, which is there to catch a fault. Press \"Carry on today\" in Needs you to go on."
+                return "The assistant is paused for today: it has cost \(Money.dollars(spent)) today, past the \(Money.dollars(Spending.dayLimit, cents: false)) a day guard, which is there to catch a fault. Press \"Carry on today\" in Needs you to go on."
             }
         }
     }
@@ -99,9 +101,9 @@ public struct Spending: Sendable {
         from ai_costs where at >= $1::timestamptz group by purpose
         """, [.text(Self.stamp(monthStart)), .text(Self.stamp(dayStart))])
         let reading = try await db.scalarDouble("""
-        select coalesce(sum(read_cost), 0)::float8 from documents where read_at >= $1::timestamptz
+        select coalesce(sum(read_cost), 0)::float8 from documents where coalesce(read_at, added_at) >= $1::timestamptz
         """, [.text(Self.stamp(monthStart))]) ?? 0
-        let monthly = try await setting("spending.monthly").flatMap(Double.init).flatMap { Self.monthlyRange.contains($0) ? $0 : nil } ?? Self.startingMonthly
+        let monthly = try await setting("spending.monthly").flatMap(Double.init).flatMap { Self.monthlyRange.contains($0) ? $0.rounded(.down) : nil } ?? Self.startingMonthly
         let extra = try await setting("spending.extra.\(month)").flatMap(Double.init).map { max($0, 0) } ?? 0
         let carryOn = try await setting("spending.carry_on") == Self.dayKey(moment, calendar)
         let log = try await setting("spending.log").flatMap { try? JSONDecoder().decode([LogEntry].self, from: Data($0.utf8)) } ?? []
@@ -128,7 +130,8 @@ public struct Spending: Sendable {
 
     /// A new monthly guard, set in Settings. Logged.
     public func setMonthly(_ dollars: Double) async throws {
-        guard Self.monthlyRange.contains(dollars) else { throw SpendingError.badLimit }
+        // Whole dollars, so every card and the meter show the limit exactly as it pauses.
+        guard Self.monthlyRange.contains(dollars), dollars == dollars.rounded() else { throw SpendingError.badLimit }
         try await set("spending.monthly", String(dollars))
         try await log("monthly", dollars)
     }
@@ -136,8 +139,11 @@ public struct Spending: Sendable {
     /// "Allow $10 more this month": raises this month's guard by $10. Each press is logged.
     public func allowMore() async throws {
         let month = Self.monthKey(now(), calendar)
-        let extra = try await setting("spending.extra.\(month)").flatMap(Double.init) ?? 0
-        try await set("spending.extra.\(month)", String(max(extra, 0) + Self.extraStep))
+        // Added inside the database in one step, so two quick presses both count.
+        try await db.execute("""
+        insert into meta(key, value) values ($1, $2) on conflict (key)
+        do update set value = (greatest(coalesce(nullif(meta.value, '')::numeric, 0), 0) + $3)::text
+        """, [.text("setting.spending.extra.\(month)"), .text(String(Self.extraStep)), .double(Self.extraStep)])
         try await log("more", Self.extraStep)
     }
 
@@ -149,7 +155,7 @@ public struct Spending: Sendable {
 
     public enum SpendingError: Error, LocalizedError {
         case badLimit
-        public var errorDescription: String? { "The monthly limit must be from $1 to $1,000." }
+        public var errorDescription: String? { "The monthly limit must be whole dollars, from $1 to $1,000." }
     }
 
     // MARK: Helpers
@@ -163,13 +169,16 @@ public struct Spending: Sendable {
                              [.text("setting." + key), .text(value)])
     }
 
+    /// Adds a press to the log, newest first, in one step inside the database: two quick presses are both kept, and a
+    /// log that can't be read stops the press with an error rather than being written over.
     func log(_ what: String, _ dollars: Double?) async throws {
-        var entries = try await setting("spending.log").flatMap { try? JSONDecoder().decode([LogEntry].self, from: Data($0.utf8)) } ?? []
         let f = DateFormatter()
         f.calendar = calendar; f.timeZone = calendar.timeZone; f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm"
-        entries.insert(LogEntry(at: f.string(from: now()), what: what, dollars: dollars), at: 0)
-        let text = String(decoding: try JSONEncoder().encode(Array(entries.prefix(200))), as: UTF8.self)
-        try await set("spending.log", text)
+        let entry = String(decoding: try JSONEncoder().encode(LogEntry(at: f.string(from: now()), what: what, dollars: dollars)), as: UTF8.self)
+        try await db.execute("""
+        insert into meta(key, value) values ($1, $2) on conflict (key)
+        do update set value = ($2::jsonb || coalesce(nullif(meta.value, '')::jsonb, '[]'::jsonb))::text
+        """, [.text("setting.spending.log"), .text("[\(entry)]")])
     }
 
     static func monthKey(_ d: Date, _ c: Calendar) -> String {
