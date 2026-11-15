@@ -256,6 +256,72 @@ final class MemoryTests: XCTestCase {
         await engine.stop()
     }
 
+    /// While a restore runs, memory is away: engine.memory is nil, and a store taken before the restore refuses reads,
+    /// so a note forgotten since the backup can't be read before it is deleted again (issue #55).
+    func testMemoryIsAwayWhileARestoreRuns() async throws {
+        let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tspt-\(UUID().uuidString.prefix(6))", isDirectory: true))
+        defer { try? FileManager.default.removeItem(at: paths.root) }
+        let engine = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        let old = try XCTUnwrap(engine.memory)
+        let id = saved(try await old.remember(person: nil, kind: .fact, body: "The spare key is with the neighbour", source: "chat", by: .you, on: "2026-01-01"))
+        let backup = paths.root.appendingPathComponent("backup.dump")
+        try engine.server.dump(to: backup)
+        try await old.forget(id)
+
+        // The moment that matters: the backup has been copied in (it still holds the note) and the forgotten notes
+        // haven't been deleted again. A read then, through the store taken before the restore, must not see the note.
+        // The restore step is synchronous, so the read runs in a task of its own and is waited for.
+        var awayBefore = false, awayAfter = false
+        let readThen = ReadResult()
+        try await engine.restoring {
+            awayBefore = engine.memory == nil
+            try engine.server.restore(from: backup)
+            awayAfter = engine.memory == nil
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                do { readThen.set(.success(try await old.current())) } catch { readThen.set(.failure(error)) }
+                done.signal()
+            }
+            done.wait()
+        }
+        XCTAssertTrue(awayBefore && awayAfter, "memory is away while the restore runs")
+        switch readThen.value {
+        case .success(let notes)?: XCTFail("the old store answered during the restore" + (notes.contains { $0.noteId == id } ? ", with the forgotten note" : ""))
+        case .failure(let error)?: XCTAssertEqual(error as? MemoryError, .beingRestored, "\(error)")
+        case nil: XCTFail("no read")
+        }
+
+        // The store taken before the restore keeps refusing; the new one is back, without the note.
+        await expectError(.beingRestored) { _ = try await old.current() }
+        let new = try XCTUnwrap(engine.memory)
+        XCTAssertFalse(new === old)
+        let notes = try await new.current()
+        XCTAssertFalse(notes.contains { $0.noteId == id })
+        await engine.stop()
+    }
+
+    /// One read's outcome, handed from the task that made it.
+    final class ReadResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Result<[MemoryNote], Error>?
+        var value: Result<[MemoryNote], Error>? { lock.withLock { stored } }
+        func set(_ r: Result<[MemoryNote], Error>) { lock.withLock { stored = r } }
+    }
+
+    /// A store closed for a restore refuses every read and write with a plain message, never an old answer.
+    func testAClosedStoreRefuses() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        let f = try await family(t), m = f.memory
+        let id = saved(try await m.remember(person: nil, kind: .fact, body: "Arjun's car is blue", source: "chat", by: .you, on: "2026-01-01"))
+        m.close()
+        await expectError(.beingRestored) { _ = try await m.current() }
+        await expectError(.beingRestored) { _ = try await m.search("car") }
+        await expectError(.beingRestored) { _ = try await m.history(id) }
+        await expectError(.beingRestored) { _ = try await m.remember(person: nil, kind: .fact, body: "Riya likes tea", source: "chat", by: .you) }
+        XCTAssertEqual(MemoryError.beingRestored.errorDescription, "Memory is being restored. Try again in a moment.")
+    }
+
     /// Also: memory stays out of the money records' change log, whose old text would defeat a real delete.
     func testEditsKeepHistoryAndTheAgentRespectsYourWording() async throws {
         let t = try TestDatabase(); defer { t.close() }
