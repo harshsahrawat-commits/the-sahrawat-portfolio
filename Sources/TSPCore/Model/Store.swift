@@ -262,20 +262,24 @@ public final class Store: @unchecked Sendable {
     }
 
     public func remove(_ table: String, id: Int, label: String) async throws {
-        _ = try await db.batch(label, source: "manual") { tx in
-            if table == "properties" {
-                try await tx.execute("delete from property_owners where property_id = $1", [.int(id)])
-                try await tx.execute("delete from property_papers where property_id = $1", [.int(id)])
-            }
-            if table == "accounts" {
-                try await tx.execute("delete from transactions where account_id = $1", [.int(id)])
-                try await tx.execute("delete from balances where account_id = $1", [.int(id)])
-            }
-            if table == "holdings" {
-                try await tx.execute("delete from investment_txns where holding_id = $1", [.int(id)])
-            }
-            try await tx.delete(table, id: id)
+        _ = try await db.batch(label, source: "manual") { tx in try await Self.removeRows(table, id: id, in: tx) }
+    }
+
+    /// Deletes a record with what belongs only to it (a property's owners and papers, an account's rows and balances,
+    /// a holding's transactions), inside the caller's batch, so one Undo brings it all back.
+    static func removeRows(_ table: String, id: Int, in tx: Tx) async throws {
+        if table == "properties" {
+            try await tx.execute("delete from property_owners where property_id = $1", [.int(id)])
+            try await tx.execute("delete from property_papers where property_id = $1", [.int(id)])
         }
+        if table == "accounts" {
+            try await tx.execute("delete from transactions where account_id = $1", [.int(id)])
+            try await tx.execute("delete from balances where account_id = $1", [.int(id)])
+        }
+        if table == "holdings" {
+            try await tx.execute("delete from investment_txns where holding_id = $1", [.int(id)])
+        }
+        try await tx.delete(table, id: id)
     }
 
     public func setPropertyOwners(_ property: Int, owners: [PropertyOwner]) async throws {

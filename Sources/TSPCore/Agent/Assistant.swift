@@ -143,7 +143,6 @@ public struct Assistant: Sendable {
         let maxTokens = question.thinkHarder ? limits.thinkHarderMaxTokens : limits.maxTokens
         let system = [instructions, await memory()]
         let definitions = tools.tools.map(\.definition)
-        let context = AgentContext(engine: engine, today: day)
         var costs: [Cost] = []
         var rounds = 0
         var dollars = 0.0
@@ -192,12 +191,15 @@ public struct Assistant: Sendable {
             }
             rounds += 1
             let over = rounds > limits.rounds
+            let changes = ChangeRecorder()
+            let context = AgentContext(engine: engine, today: day, transcript: history + pending, changes: changes)
             let results = over
                 ? uses.map { Self.result(id: $0["id"]?.string ?? "", ToolResult(content: "No more tools run for this question.", isError: true)) }
                 : await run(uses, broken: reply.brokenInputs, context: context)
             pending.append(ChatMessage(role: "user", content: results))
             if rounds == limits.rounds { pending.append(.system(AssistantInstructions.lastRound(limits.rounds))) }
-            keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs))
+            keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs,
+                                changes: changes.batches))
             if over { return Outcome(chat: chatId, answer: message.text, ending: .roundLimit, rounds: limits.rounds, dollars: dollars) }
         }
     }
@@ -214,15 +216,22 @@ public struct Assistant: Sendable {
     /// message back. A request whose input didn't arrive whole is answered with an error and not run.
     func run(_ uses: [JSONValue], broken: Set<String>, context: AgentContext) async -> [JSONValue] {
         let tools = self.tools
+        func one(_ use: JSONValue) async -> JSONValue {
+            let id = use["id"]?.string ?? ""
+            let result = broken.contains(id)
+                ? ToolResult(content: "The request's input didn't arrive whole. Send it again.", isError: true)
+                : await tools.run(use["name"]?.string ?? "", input: use["input"] ?? [:], context: context)
+            return Self.result(id: id, result)
+        }
+        // A round that changes anything runs its requests one at a time, in the order asked.
+        if uses.contains(where: { tools.tool($0["name"]?.string ?? "")?.changes == true }) {
+            var out: [JSONValue] = []
+            for use in uses { out.append(await one(use)) }
+            return out
+        }
         return await withTaskGroup(of: (Int, JSONValue).self) { group in
             for (index, use) in uses.enumerated() {
-                group.addTask {
-                    let id = use["id"]?.string ?? ""
-                    let result = broken.contains(id)
-                        ? ToolResult(content: "The request's input didn't arrive whole. Send it again.", isError: true)
-                        : await tools.run(use["name"]?.string ?? "", input: use["input"] ?? [:], context: context)
-                    return (index, Self.result(id: id, result))
-                }
+                group.addTask { (index, await one(use)) }
             }
             var out = [JSONValue](repeating: .null, count: uses.count)
             for await (index, result) in group { out[index] = result }
@@ -240,7 +249,7 @@ public struct Assistant: Sendable {
     /// transaction, and moves them to the chat's history for the next request. A new chat is made here, with its first
     /// saved messages. Returns the chat.
     func save(_ pending: inout [ChatMessage], into history: inout [ChatMessage], chat: Int?, version: Int, question: Question,
-              costs: inout [Cost]) async throws -> Int {
+              costs: inout [Cost], changes: [Int] = []) async throws -> Int {
         let count = (pending.lastIndex { $0.role != "system" } ?? -1) + 1
         let ready = Array(pending.prefix(count))
         let toRecord = costs
@@ -260,10 +269,17 @@ public struct Assistant: Sendable {
                     id = try await tx.insert("chats", ["started_on_page": .from(question.page), "person_id": .from(question.person)])
                 }
                 var seq = try await tx.scalarInt("select coalesce(max(seq), 0)::int from chat_messages where chat_id = $1", [.int(id)]) ?? 0
+                var asked: Int?
                 for m in ready {
                     seq += 1
-                    try await tx.insert("chat_messages", ["chat_id": .number(Double(id)), "seq": .number(Double(seq)), "role": .string(m.role),
-                                                          "content": .array(m.content), "model": .from(m.model)])
+                    let saved = try await tx.insert("chat_messages", ["chat_id": .number(Double(id)), "seq": .number(Double(seq)), "role": .string(m.role),
+                                                                      "content": .array(m.content), "model": .from(m.model)])
+                    if m.role == "assistant", !m.toolUses.isEmpty { asked = saved }
+                }
+                // Each change made this round points to the chat and the message that asked for it, for History.
+                for batch in changes {
+                    try await tx.execute("update assistant_changes set chat_id = $1, message_id = $2 where batch_id = $3",
+                                         [.int(id), .opt(asked), .int(batch)])
                 }
                 for cost in toRecord { try await insert(cost, chat: id, into: tx) }
                 try await tx.execute("update chats set updated_at = now(), data_version = $2 where id = $1", [.int(id), .int(version)])
