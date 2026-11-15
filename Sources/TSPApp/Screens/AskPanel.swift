@@ -491,6 +491,8 @@ struct YourChatsList: View {
     let wide: Bool
     /// Told how many chats the list holds each time it loads.
     var loaded: (Int) -> Void = { _ in }
+    /// Asked to bring the search box and its results into view.
+    var reveal: () -> Void = {}
     @AppStorage("tsp.chatsOpen") private var open = true
     @State private var chats: [Assistant.ChatSummary] = []
     @State private var search = ""
@@ -518,6 +520,7 @@ struct YourChatsList: View {
                         .padding(.horizontal, 10).padding(.vertical, 7)
                         .outlined(10)
                         .padding(.horizontal, 4)
+                        .id("chatsSearch")
                     if search.trimmingCharacters(in: .whitespaces).isEmpty {
                         ForEach(chats) { c in chatRow(c) }
                     } else {
@@ -594,6 +597,7 @@ struct YourChatsList: View {
         try? await Task.sleep(nanoseconds: 250_000_000)   // waits for typing to pause
         guard !Task.isCancelled else { return }
         hits = (try? await ChatSearch.find(words, limit: 20, in: app.engine.db)) ?? []
+        reveal()
     }
 
     func delete(_ c: Assistant.ChatSummary) {

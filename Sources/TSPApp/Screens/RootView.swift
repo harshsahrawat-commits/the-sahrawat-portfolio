@@ -205,16 +205,22 @@ struct NavRail: View {
                             // "Your Chats" sits under Home, so it shows in any window, folded or not.
                             if s == .home && app.assistantOn { chatsItem }
                         }
-                        YourChatsList(wide: wide) { rows in
+                        YourChatsList(wide: wide, loaded: { rows in
                             // A chat added or removed while Your Chats is open keeps the list in view.
                             if rows != chatRows { chatRows = rows; if app.chatScreen { showChats(menu) } }
-                        }
+                        }, reveal: {
+                            withAnimation(.easeOut(duration: 0.2)) { menu.scrollTo("chatsSearch", anchor: .top) }
+                        })
                         .id("chats")
                     }
                     .padding(.top, 14).padding(.bottom, 14).padding(.horizontal, wide ? 12 : 0)
                 }
                 // The chat list is below the pages, so opening Your Chats brings it into view.
                 .onChange(of: app.chatScreen) { _, open in if open { showChats(menu) } }
+                .onChange(of: wide) { _, _ in
+                    // After the menu has finished widening, so the list is there to scroll to.
+                    Task { try? await Task.sleep(nanoseconds: 300_000_000); if app.chatScreen { showChats(menu) } }
+                }
             }
         }
         .frame(width: wide ? 212 : 88)
