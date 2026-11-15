@@ -74,7 +74,7 @@ public enum ModelMix {
                                          inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.20, serverFallback: true)
     /// Models a server-side fallback can answer with, so a read they answer is named and priced right.
     static let fallbacks = [
-        ModelChoice(id: "claude-opus-5-5", name: "Opus 5.5", effort: "medium", inputPerMillion: 4, outputPerMillion: 20, cacheReadPerMillion: 0.20, serverFallback: false),
+        opus,
         ModelChoice(id: "claude-sonnet-5", name: "Sonnet 5", effort: "medium", inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.20, serverFallback: false),
         ModelChoice(id: "claude-opus-5", name: "Opus 5", effort: "high", inputPerMillion: 5, outputPerMillion: 25, cacheReadPerMillion: 0.50, serverFallback: false),
         ModelChoice(id: "claude-opus-4-8", name: "Opus 4.8", effort: "high", inputPerMillion: 5, outputPerMillion: 25, cacheReadPerMillion: 0.50, serverFallback: false),
