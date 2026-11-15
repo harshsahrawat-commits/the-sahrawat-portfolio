@@ -409,6 +409,32 @@ final class MemoryTests: XCTestCase {
         }
     }
 
+    /// Every border of every amount word, checked where letters, digits and punctuation touch (review rounds 1 and 2).
+    func testAmountGuardBorders() {
+        func mixed(_ w: String) -> String { String(w.enumerated().map { $0.offset % 2 == 0 ? Character($0.element.uppercased()) : $0.element }) }
+        let words = ["rs", "inr", "usd", "eur", "gbp", "rupee", "rupees", "dollar", "dollars", "euro", "euros", "paise", "buck", "bucks",
+                     "hundred", "hundreds", "thousand", "thousands", "lakh", "lakhs", "lac", "lacs", "crore", "crores",
+                     "million", "millions", "billion", "billions"]
+        for w in words {
+            for form in ["5\(w)", "\(w)5", "5 \(w)", "5-\(w)", "\(w)-5", "5 \(w).", "5 \(w),", "5\(w).", "5 \(mixed(w))", "\(w.uppercased())500"] {
+                XCTAssertTrue(AmountGuard.holdsAmount("It came to \(form) in all"), "should refuse: \(form)")
+            }
+        }
+        for form in ["50k", "50 k", "50k.", "50k,", "50K", "50k-", "50k5", "10L", "10 l.", "2cr", "2 Cr,", "12lpa", "12 LPA.", "999/-", "999 /-",
+                     "ab1,00,000cd", "x100,000.", "A5000", "5000B", "5000-", "id12345"] {
+            XCTAssertTrue(AmountGuard.holdsAmount("It came to \(form) in all"), "should refuse: \(form)")
+        }
+        // Ordinary words and units that touch the same letters stay allowed. "millionaire" and "Lakshmi" are not amounts;
+        // "crores" is the plural of an amount word, so it is refused above.
+        for s in ["Arjun works long hours", "Mrs Sharma lives next door", "Riya is 25 yrs old", "The app has 3 users", "Kavita likes Indian stocks",
+                  "Arjun has 2 credit cards", "Riya walks across the park", "Kavita visits Europe in May", "Arjun prefers yours to ours",
+                  "There is no lack of time", "Riya runs 5 kilometres", "Arjun walks 5km a day", "The millionaire's daughter is a friend",
+                  "Lakshmi is Kavita's friend", "The parcel weighs 5kg", "Arjun runs 10 kms on Sundays", "Riya drinks 3 litres of water",
+                  "Riya is a thousandth fan", "In the 2030s Riya moves abroad"] {
+            XCTAssertFalse(AmountGuard.holdsAmount(s), "should allow: \(s)")
+        }
+    }
+
     func testStartup() async throws {
         let t = try TestDatabase(); defer { t.close() }
         try await Schema.migrate(t.db)
