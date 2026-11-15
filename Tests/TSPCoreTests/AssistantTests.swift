@@ -492,6 +492,35 @@ final class AssistantTests: XCTestCase {
         await engine.stop()
     }
 
+    /// A question stopped after its first round made a new chat ends just as quietly.
+    func testANewChatStoppedAfterItsFirstRoundEndsQuietly() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let model = StandInAssistant([
+            StandInAssistant.use([("overview", [:])]),
+            { _ in
+                do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch {
+                    throw PaidFailure(error: .http(0, error.localizedDescription), attempts: [.init(model: "claude-opus-5-5", usage: StandInAssistant.usage)])
+                }
+                throw URLError(.timedOut)
+            },
+        ])
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        let task = Task { try await assistant.ask(.init("Made up question")) }
+        for _ in 0..<50 where model.requests.count < 2 { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertEqual(model.requests.count, 2, "the first round was saved and the second request began")
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("the stopped question doesn't answer")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "ends quietly, not as \(error)")
+        }
+        let saved = try await engine.db.scalarInt("select count(*)::int from chat_messages")
+        XCTAssertEqual(saved, 4, "the first round stays saved")
+        await engine.stop()
+    }
+
     /// A change made while a question is being answered is noted before the next question.
     func testAChangeDuringAQuestionIsNotedNext() async throws {
         let (engine, root) = try await freshEngine()
