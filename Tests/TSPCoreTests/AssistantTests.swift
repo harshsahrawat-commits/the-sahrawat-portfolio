@@ -467,6 +467,31 @@ final class AssistantTests: XCTestCase {
         await engine.stop()
     }
 
+    /// A question Harsh stops ends quietly, and what it had spent still counts.
+    func testAStoppedQuestionEndsQuietlyAndStillCounts() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let model = StandInAssistant([{ _ in
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch {
+                throw PaidFailure(error: .http(0, error.localizedDescription), attempts: [.init(model: "claude-opus-5-5", usage: StandInAssistant.usage)])
+            }
+            return try await StandInAssistant.say("Never")(AssistantRequest(model: ModelMix.assistant, system: [], tools: [], messages: [], maxTokens: 1))
+        }])
+        let assistant = Assistant(engine: engine, model: model, today: { "2026-11-15" })
+        let task = Task { try await assistant.ask(.init("Made up question")) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("the stopped question doesn't answer")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "ends quietly, not as \(error)")
+        }
+        let rows = try await costs(engine.db)
+        XCTAssertEqual(rows.count, 1, "what it spent still counts")
+        await engine.stop()
+    }
+
     /// A change made while a question is being answered is noted before the next question.
     func testAChangeDuringAQuestionIsNotedNext() async throws {
         let (engine, root) = try await freshEngine()
