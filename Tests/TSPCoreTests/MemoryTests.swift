@@ -287,6 +287,12 @@ final class MemoryTests: XCTestCase {
         await expectError(.youChangedThis) { try await m.change(yoga, to: "Kavita joins yoga on Fridays", source: "chat", by: .agent, on: "2026-04-01") }
         let yogaKept = try await m.history(yoga).versions.map(\.body)
         XCTAssertEqual(yogaKept, ["Kavita joins yoga on Tuesdays"])
+        // A version Harsh corrected counts as his too (the reviewer's case).
+        let retire = saved(try await m.remember(person: f.arjun, kind: .plan, body: "Arjun retires at 55", source: "chat", by: .agent, on: "2026-11-15"))
+        try await m.correct(retire, to: "Arjun retires at 58", on: "2026-11-15")
+        await expectError(.youChangedThis) { try await m.change(retire, to: "Arjun retires at 60", source: "chat", by: .agent, on: "2026-11-15") }
+        let retireKept = try await m.history(retire).versions.map(\.body)
+        XCTAssertEqual(retireKept, ["Arjun retires at 58"])
 
         try await m.end(car, on: "2026-09-01", by: .you)
         try await m.forget(goal)

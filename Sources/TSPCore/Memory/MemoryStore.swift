@@ -91,7 +91,7 @@ public final class MemoryStore: @unchecked Sendable {
 
     /// From `day` on, the note says `newBody`: the version true that day is closed and a new one opens. If that
     /// version started the same day, it is replaced in place instead (a range of no days isn't allowed). The agent
-    /// can't put back wording Harsh changed away from or corrected, nor replace a version he wrote that same day.
+    /// can't put back wording Harsh changed away from or corrected, nor replace a version he wrote or corrected that same day.
     public func change(_ noteId: Int, to newBody: String, kind: MemoryKind? = nil, source: String, by: MemoryAuthor,
                        on day: String? = nil) async throws {
         let body = try Self.checked(newBody), day = try Self.checkedDay(day)
@@ -104,7 +104,13 @@ public final class MemoryStore: @unchecked Sendable {
                 guard found != "null", let old = try? DB.decoder.decode(MemoryNote.self, from: Data(found.utf8)) else {
                     throw MemoryError.notTrueThatDay
                 }
-                if by == .agent && old.changedBy == .you && old.validFrom == day { throw MemoryError.youChangedThis }
+                if by == .agent && old.validFrom == day {
+                    // A version Harsh wrote, or corrected, is his: the agent can't replace it in place.
+                    let corrected = try await tx.scalarInt(
+                        "select count(*) from memory_edits where note_id = $1 and who = 'you' and action = 'correct' and after->>'valid_from' = $2",
+                        [.int(noteId), .text(day)]) ?? 0
+                    if old.changedBy == .you || corrected > 0 { throw MemoryError.youChangedThis }
+                }
                 let args: [SQLValue] = [.int(noteId), .text(day), .text(body), .opt(kind?.rawValue), .text(source), .text(by.rawValue)]
                 if old.validFrom == day {
                     try await tx.execute("""
