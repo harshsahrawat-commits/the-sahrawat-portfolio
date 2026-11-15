@@ -1,0 +1,170 @@
+import Foundation
+
+/// One fixed job the assistant may ask the app to do, such as "list the deposits" (the build plan, section 2). Claude
+/// never reaches the database: it names a tool and its inputs, the app checks them, runs the tool on the Mac and sends
+/// back only the answer. What the assistant can do is exactly the tools it is given, and nothing more.
+public struct AgentTool: Sendable {
+    public let name: String
+    /// What the tool is for, written for Claude.
+    public let description: String
+    /// The shape of its input, as a JSON Schema object.
+    public let inputSchema: JSONValue
+    /// Claude's "strict" mode, so a request always matches `inputSchema` (used on the tools that change things).
+    public let strict: Bool
+    let run: @Sendable (ToolInput, AgentContext) async throws -> JSONValue
+
+    public init(name: String, description: String, inputSchema: JSONValue, strict: Bool = false,
+                run: @escaping @Sendable (ToolInput, AgentContext) async throws -> JSONValue) {
+        self.name = name
+        self.description = description
+        self.inputSchema = inputSchema
+        self.strict = strict
+        self.run = run
+    }
+
+    /// The tool as Claude's Messages API lists it.
+    public var definition: JSONValue {
+        var d: [String: JSONValue] = ["name": .string(name), "description": .string(description), "input_schema": inputSchema]
+        if strict { d["strict"] = .bool(true) }
+        return .object(d)
+    }
+}
+
+/// What a tool runs against: the app's own data and today's date (fixed in tests).
+public struct AgentContext: Sendable {
+    public let engine: Engine
+    public let today: String
+
+    public init(engine: Engine, today: String = Dates.today()) {
+        self.engine = engine
+        self.today = today
+    }
+
+    var store: Store { engine.store }
+}
+
+/// A tool's input, with checked readers: a wrong type or an unknown name becomes a plain error Claude can read and
+/// correct, never a crash or a silent guess.
+public struct ToolInput: Sendable {
+    public let raw: [String: JSONValue]
+
+    public init(_ value: JSONValue) {
+        if case .object(let o) = value { raw = o } else { raw = [:] }
+    }
+
+    public func string(_ key: String) throws -> String? {
+        guard let v = raw[key], v != .null else { return nil }
+        guard case .string(let s) = v else { throw ToolError.badInput("\(key) must be text") }
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+
+    public func number(_ key: String) throws -> Double? {
+        guard let v = raw[key], v != .null else { return nil }
+        guard case .number(let n) = v, n.isFinite else { throw ToolError.badInput("\(key) must be a number") }
+        return n
+    }
+
+    public func int(_ key: String, default value: Int, range: ClosedRange<Int>) throws -> Int {
+        guard let n = try number(key) else { return value }
+        guard n == n.rounded(), range.contains(Int(n)) else {
+            throw ToolError.badInput("\(key) must be a whole number from \(range.lowerBound) to \(range.upperBound)")
+        }
+        return Int(n)
+    }
+
+    /// One of a fixed set of words.
+    public func choice(_ key: String, _ allowed: [String]) throws -> String? {
+        guard let s = try string(key) else { return nil }
+        guard allowed.contains(s) else { throw ToolError.badInput("\(key) must be one of: \(allowed.joined(separator: ", "))") }
+        return s
+    }
+
+    /// A date written as YYYY-MM-DD.
+    public func date(_ key: String) throws -> String? {
+        guard let s = try string(key) else { return nil }
+        guard let d = Dates.normalize(s), d.count == 10 else { throw ToolError.badInput("\(key) must be a date like 2026-11-15") }
+        return d
+    }
+
+    /// A month written as YYYY-MM.
+    public func month(_ key: String) throws -> String? {
+        guard let s = try string(key) else { return nil }
+        guard s.range(of: #"^\d{4}-(0[1-9]|1[0-2])$"#, options: .regularExpression) != nil else {
+            throw ToolError.badInput("\(key) must be a month like 2026-10")
+        }
+        return s
+    }
+}
+
+public enum ToolError: Error, LocalizedError, Equatable {
+    case unknownTool(String)
+    case badInput(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unknownTool(let name): "There is no tool called \(name)."
+        case .badInput(let why): why
+        }
+    }
+}
+
+/// What running a tool gave: its answer as JSON text for Claude, or an error Claude can read.
+public struct ToolResult: Equatable, Sendable {
+    public let content: String
+    public let isError: Bool
+}
+
+/// Runs the assistant's tools by name. Every answer is compact JSON; every failure is a short plain sentence, which
+/// goes back to Claude as an error result so it can correct its request.
+public struct ToolRunner: Sendable {
+    public let tools: [AgentTool]
+
+    public init(tools: [AgentTool]) { self.tools = tools }
+
+    public func tool(_ name: String) -> AgentTool? { tools.first { $0.name == name } }
+
+    public func run(_ name: String, input: JSONValue, context: AgentContext) async -> ToolResult {
+        guard let tool = tool(name) else { return ToolResult(content: ToolError.unknownTool(name).localizedDescription, isError: true) }
+        do {
+            let answer = try await tool.run(ToolInput(input), context)
+            return ToolResult(content: Self.encode(answer), isError: false)
+        } catch let e as ToolError {
+            return ToolResult(content: e.localizedDescription, isError: true)
+        } catch {
+            return ToolResult(content: "The app couldn't answer that: \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    static func encode(_ value: JSONValue) -> String {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? e.encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+}
+
+// MARK: - Building JSON answers and schemas
+
+extension JSONValue {
+    /// A number for an answer, rounded to paise (or 2 places), or null when it isn't known.
+    static func money(_ v: Double?) -> JSONValue { v.map { .number(($0 * 100).rounded() / 100) } ?? .null }
+    static func text(_ v: String?) -> JSONValue { v.map { .string($0) } ?? .null }
+    static func int(_ v: Int?) -> JSONValue { v.map { .number(Double($0)) } ?? .null }
+}
+
+/// Small helpers for the tools' input schemas.
+enum ToolSchema {
+    static func object(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue {
+        var o: [String: JSONValue] = ["type": "object", "properties": .object(properties), "additionalProperties": false]
+        if !required.isEmpty { o["required"] = .array(required.map { .string($0) }) }
+        return .object(o)
+    }
+
+    static func text(_ description: String) -> JSONValue { ["type": "string", "description": .string(description)] }
+    static func number(_ description: String) -> JSONValue { ["type": "number", "description": .string(description)] }
+    static func integer(_ description: String) -> JSONValue { ["type": "integer", "description": .string(description)] }
+    static func choice(_ values: [String], _ description: String) -> JSONValue {
+        ["type": "string", "enum": .array(values.map { .string($0) }), "description": .string(description)]
+    }
+    static let person: JSONValue = text("Whose figures: a person's label or name from the family (for example \"Me\", \"Mother\"). Leave out for everyone.")
+}
