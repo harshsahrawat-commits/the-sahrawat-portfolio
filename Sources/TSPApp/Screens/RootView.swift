@@ -109,7 +109,7 @@ struct MainLayout: View {
                         // Opens and closes the way the left menu does: its width eases between 0 and 384 while the
                         // panel inside keeps its size, so it slides out from under the edge instead of jumping.
                         if wide {
-                            NeedsYouPanel()
+                            SidePanel()
                                 .frame(width: 360)
                                 .padding(.top, 4).padding(.bottom, 16).padding(.trailing, 24)
                                 .frame(width: needsOpen ? 384 : 0, alignment: .leading)
@@ -288,10 +288,12 @@ struct TopBar: View {
             // Kept out of the layouts above so there is only ever one popover.
             IconButton(icon: "bell", label: panelOpen || showPanel ? "Hide Needs you" : "Show Needs you", badge: app.needs.count,
                        active: panelOpen || showPanel) {
+                // The bell always opens on "Needs you", whichever tab was used last.
+                if !(panelOpen || showPanel) { UserDefaults.standard.set("needs", forKey: "tsp.sideTab") }
                 if wide { openPanel() } else { showPanel.toggle() }
             }
             .popover(isPresented: $showPanel, arrowEdge: .bottom) {
-                NeedsYouPanel().frame(width: 360, height: 560).padding(10).environmentObject(app)
+                SidePanel().frame(width: 360, height: 560).padding(10).environmentObject(app)
             }
         }
     }
