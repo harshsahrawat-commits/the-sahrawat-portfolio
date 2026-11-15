@@ -48,7 +48,7 @@ public enum RememberResult: Equatable, Sendable {
 /// Errors never carry a note's text.
 public enum MemoryError: Error, LocalizedError, Equatable {
     case empty, tooLong, holdsAmount, badDay, badSource, notFound, notTrueThatDay, useForget, youChangedThis, linkNotFound, unreadableForgottenList
-    case couldNotCheck, beingRestored
+    case couldNotCheck, beingRestored, holdsSecret
     case database(String?)
     public var errorDescription: String? {
         switch self {
@@ -62,6 +62,7 @@ public enum MemoryError: Error, LocalizedError, Equatable {
         case .youChangedThis: return "Harsh changed this wording, so the agent can't put it back or replace his version."
         case .useForget: return "That note started on that day, so ending it would leave nothing. Forget it instead."
         case .linkNotFound: return "The item this note points at isn't there."
+        case .holdsSecret: return "Notes can't hold passwords, PINs, one-time codes or keys."
         case .beingRestored: return "Memory is being restored. Try again in a moment."
         case .couldNotCheck: return "The note couldn't be checked for money amounts just now, so it wasn't saved. Try again in a moment."
         case .unreadableForgottenList: return "The list of forgotten notes couldn't be read."
@@ -241,6 +242,18 @@ public final class MemoryStore: @unchecked Sendable {
                 where v.valid_during @> $1::date and ($2::int is null or v.person_id = $2::int or v.person_id is null)
                 order by v.note_id
                 """, [.text(day), .opt(person)])
+        }
+    }
+
+    /// The versions Harsh corrected on the page, each as "<note id> <first day>". A correction keeps who wrote the version,
+    /// so this is how to tell that its wording is his.
+    public func versionsYouCorrected() async throws -> Set<String> {
+        try await guarded {
+            let text = try await self.db.jsonText("""
+                select coalesce(json_agg(distinct note_id::text || ' ' || (after->>'valid_from')), '[]')::text
+                from memory_edits where who = 'you' and action = 'correct' and after ? 'valid_from'
+                """, [])
+            return Set(try JSONDecoder().decode([String].self, from: Data(text.utf8)))
         }
     }
 
@@ -450,12 +463,14 @@ public final class MemoryStore: @unchecked Sendable {
         return source
     }
 
-    /// The wording as it will be saved, or the reason it can't be: not empty, at most 400 characters, no money amount.
+    /// The wording as it will be saved, or the reason it can't be: not empty, at most 400 characters, no password, PIN,
+    /// one-time code or key, and no money amount.
     static func checked(_ body: String) throws -> String {
         let text = body.replacingOccurrences(of: "\u{0}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw MemoryError.empty }
         // The database counts characters as Unicode code points.
         guard text.unicodeScalars.count <= maxLength else { throw MemoryError.tooLong }
+        guard !SecretGuard.holdsSecret(text) else { throw MemoryError.holdsSecret }
         guard !AmountGuard.holdsAmount(text) else { throw MemoryError.holdsAmount }
         return text
     }
