@@ -158,6 +158,7 @@ struct MainLayout: View {
             case .insurance: InsuranceView()
             case .properties: PropertiesView()
             case .loans: LoansView()
+            case .watchlist: WatchlistView()
             case .income: FlowView(direction: "in")
             case .spending: FlowView(direction: "out")
             case .upload: UploadView()

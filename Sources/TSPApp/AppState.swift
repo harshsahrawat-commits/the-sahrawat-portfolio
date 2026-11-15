@@ -3,7 +3,7 @@ import LocalAuthentication
 import TSPCore
 
 enum Screen: String, CaseIterable, Identifiable {
-    case home, holdings, stocks, funds, banks, deposits, ppf, metals, insurance, properties, loans, income, spending, upload
+    case home, holdings, stocks, funds, banks, deposits, ppf, metals, insurance, properties, loans, watchlist, income, spending, upload
     var id: String { rawValue }
 
     /// One word under the icon in the side menu.
@@ -11,7 +11,7 @@ enum Screen: String, CaseIterable, Identifiable {
         switch self {
         case .home: "Home"; case .holdings: "Holdings"; case .stocks: "Stocks"; case .funds: "Funds"
         case .banks: "Banks"; case .deposits: "FDs"; case .ppf: "PPF"; case .metals: "Gold"
-        case .insurance: "Insurance"; case .properties: "Property"; case .loans: "Loans"; case .income: "Income"
+        case .insurance: "Insurance"; case .properties: "Property"; case .loans: "Loans"; case .watchlist: "Watch"; case .income: "Income"
         case .spending: "Spending"; case .upload: "Upload"
         }
     }
@@ -21,7 +21,7 @@ enum Screen: String, CaseIterable, Identifiable {
         switch self {
         case .home: "Home"; case .holdings: "Holdings"; case .stocks: "Stocks"; case .funds: "Mutual funds"
         case .banks: "Bank accounts"; case .deposits: "Fixed deposits"; case .ppf: "PPF"; case .metals: "Gold and silver"
-        case .insurance: "Insurance"; case .properties: "Properties"; case .loans: "Loans"; case .income: "Income"
+        case .insurance: "Insurance"; case .properties: "Properties"; case .loans: "Loans"; case .watchlist: "Watchlist"; case .income: "Income"
         case .spending: "Spending"; case .upload: "Upload"
         }
     }
@@ -30,7 +30,7 @@ enum Screen: String, CaseIterable, Identifiable {
         switch self {
         case .home: "home"; case .holdings: "hold"; case .stocks: "chartUp"; case .funds: "funds"; case .banks: "bank"
         case .deposits: "fd"; case .ppf: "ppf"; case .metals: "gold"; case .insurance: "shield"; case .properties: "prop"
-        case .loans: "loan"; case .income: "moneyIn"; case .spending: "moneyOut"; case .upload: "up"
+        case .loans: "loan"; case .watchlist: "eye"; case .income: "moneyIn"; case .spending: "moneyOut"; case .upload: "up"
         }
     }
 }
