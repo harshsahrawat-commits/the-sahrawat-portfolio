@@ -92,21 +92,27 @@ public enum ChangeTools {
         return false
     }
 
-    /// A plain yes: a yes word or phrase, and nothing that says no, holds back or asks. Any question mark, and any no
-    /// word anywhere (in English or Hindi), means it is not a yes. Claude judges the answer too; this only stops a held
-    /// change going through on anything that isn't one.
+    /// A plain yes, and nothing else: every word of the reply must come from a short list of yes words and the few
+    /// words that go with them ("yes", "ok, delete it", "haan ji, kar do"), with at least one yes or go-ahead, and no
+    /// question mark. Anything more ("ok, leave it", "ok let me think", "is that ok") is not a yes, and the assistant
+    /// asks again. Claude judges the answer too; this only stops a held change going through on anything less.
     static func saysYes(_ text: String) -> Bool {
-        // The Mac types curly apostrophes, so "don’t" is read the same as "don't".
+        // The Mac types curly apostrophes, so "that’s" is read the same as "that's".
         let plain = text.lowercased().replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
-        guard !plain.contains("?") else { return false }
-        let words = plain.split { !$0.isLetter && $0 != "'" }.map(String.init)
-        let noWords: Set<String> = ["no", "nope", "not", "never", "don't", "dont", "didn't", "didnt", "isn't", "won't", "can't", "shouldn't",
-                                    "wait", "stop", "cancel", "keep", "hold", "later", "nahi", "nahin", "na", "mat", "ruko", "unsure"]
-        guard !words.contains(where: noWords.contains) else { return false }
-        let yesWords: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "confirmed", "haan", "han", "theek"]
-        if words.contains(where: yesWords.contains) { return true }
-        let joined = " " + words.joined(separator: " ") + " "
-        return [" go ahead ", " do it ", " delete it ", " remove it ", " undo it ", " please do "].contains { joined.contains($0) }
+        guard !plain.contains("?"), !plain.contains("？") else { return false }
+        let words = plain.split { !($0.isLetter || $0.isNumber) && $0 != "'" }.map(String.init)
+        guard !words.isEmpty else { return false }
+        let yes: Set<String> = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "confirm", "confirmed", "proceed",
+                                "absolutely", "definitely", "correct", "haan", "han", "ji", "theek"]
+        let goAhead: Set<String> = ["go", "do", "delete", "remove", "undo", "kar", "karo"]
+        let alongside: Set<String> = ["please", "ahead", "it", "them", "that's", "thats", "fine", "right", "now", "thanks", "thank", "you",
+                                      "hai", "do", "go"]
+        guard words.allSatisfy({ yes.contains($0) || goAhead.contains($0) || alongside.contains($0) }) else { return false }
+        if words.contains(where: yes.contains) { return true }
+        // No yes word: only a whole go-ahead, such as "do it", "go ahead", "delete it", "kar do" or "please do".
+        let joined = words.joined(separator: " ")
+        return ["do it", "go ahead", "delete it", "remove it", "undo it", "kar do", "karo", "please do", "please go ahead",
+                "please delete it", "please remove it", "please undo it"].contains(joined)
     }
 
     static func done(_ change: (batch: Int, record: Int?), _ what: String) -> JSONValue {

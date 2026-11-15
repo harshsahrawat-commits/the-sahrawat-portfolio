@@ -268,10 +268,15 @@ final class ChangeToolsTests: XCTestCase {
         XCTAssertFalse(ChangeTools.saysYes("yes but wait"))
         // From the review of #53: replies that are not a yes, each read as one before the fix.
         for reply in ["I'm not sure, what's its balance?", "Don’t delete it, ok?", "nahi, ok rehne do", "Are you sure? That's my salary account",
-                      "I didn't say yes", "never delete it", "Is that ok?", "ha", "y", "Ok, wait", "Yes? Which one is it?", "mat karo, ok"] {
+                      "I didn't say yes", "never delete it", "Is that ok?", "ha", "y", "Ok, wait", "Yes? Which one is it?", "mat karo, ok",
+                      // Round 2 of the review: anything beyond plain yes words is not a yes.
+                      "ok, forget it", "It's ok, leave it", "nah, it's ok", "Okay, skip it", "ok let me think", "ok rehne do",
+                      "theek hai, rehne do", "ok chhod do", "ok, baad mein", "ok nhi", "ok नहीं", "ok but I cant decide", "is that ok",
+                      "why delete it", "ok？"] {
             XCTAssertFalse(ChangeTools.saysYes(reply), reply)
         }
-        for reply in ["Yes", "yes please", "Yeah, go ahead", "ok", "Okay, delete it", "Sure.", "Confirmed", "haan", "do it", "Yes, that’s fine"] {
+        for reply in ["Yes", "yes please", "Yeah, go ahead", "ok", "Okay, delete it", "Sure.", "Confirmed", "haan", "do it", "Yes, that’s fine",
+                      "theek hai", "haan ji, kar do", "OK, undo it"] {
             XCTAssertTrue(ChangeTools.saysYes(reply), reply)
         }
         await engine.stop()
