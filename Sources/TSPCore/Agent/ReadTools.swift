@@ -103,7 +103,7 @@ public enum ReadTools {
             "holdings": .array(list.prefix(limit).map { h in
                 let gain: Double? = { if let v = h.value, let c = h.cost, c > 0 { return v - c }; return nil }()
                 return [
-                    "name": .string(h.name), "symbol": .text(h.symbol), "kind": .string(h.kind), "owner": owner(h.personId, names),
+                    "id": .int(h.id), "name": .string(h.name), "symbol": .text(h.symbol), "kind": .string(h.kind), "owner": owner(h.personId, names),
                     "units": .figure(h.units), "currency": .string(h.currency), "price": .figure(h.lastPrice),
                     "price_date": .text(h.valueDate), "worth": .money(h.value), "worth_in_rupees": .money(Portfolio.rupees(h, fx: fx?.rate)),
                     "paid": .money(h.cost), "gain": .money(gain), "not_sure": .bool(h.notSure),
@@ -168,7 +168,7 @@ public enum ReadTools {
             "currency": "INR",
             "transactions": .array(rows.map { t in
                 [
-                    "date": .string(String(t.date.prefix(10))), "description": .string(t.description), "amount": .money(t.amount),
+                    "id": .int(t.id), "date": .string(String(t.date.prefix(10))), "description": .string(t.description), "amount": .money(t.amount),
                     "direction": .string(t.direction), "category": .text(t.category), "account": .text(t.institution),
                     "owner": owner(t.personId, names), "transfer": .bool(t.isTransfer), "not_sure": .bool(t.notSure),
                 ]
@@ -227,7 +227,7 @@ public enum ReadTools {
         case "deposits":
             for f in try await ctx.store.fixedDeposits(person: pid) {
                 items.append([
-                    "bank": .string(f.bank), "owner": owner(f.personId, names), "put_in": .money(f.principal), "rate": .figure(f.rate),
+                    "id": .int(f.id), "bank": .string(f.bank), "owner": owner(f.personId, names), "put_in": .money(f.principal), "rate": .figure(f.rate),
                     "start": .text(f.startDate), "maturity": .text(f.maturityDate), "at_maturity": .money(f.maturityAmount),
                     "worth_today": .money(f.valueToday(ctx.today)), "interest_paid": .text(f.payout),
                     "matured": .bool(f.hasMatured(ctx.today)),
@@ -237,7 +237,7 @@ public enum ReadTools {
         case "ppf":
             for p in try await ctx.store.ppfAccounts(person: pid) {
                 items.append([
-                    "where": .string(p.institution), "owner": owner(p.personId, names), "balance": .money(p.balance),
+                    "id": .int(p.id), "where": .string(p.institution), "owner": owner(p.personId, names), "balance": .money(p.balance),
                     "as_of": .text(p.asOf), "opened": .text(p.openedOn), "matures": .text(p.maturityDate),
                     "put_in_this_year": .money(p.depositedThisYear),
                 ])
@@ -247,7 +247,7 @@ public enum ReadTools {
             for l in try await ctx.store.loans(person: pid) {
                 let notRead = l.outstanding == 0 && unread.contains(l.id)
                 items.append([
-                    "lender": .string(l.lender), "kind": .string(l.kind), "owner": owner(l.personId, names),
+                    "id": .int(l.id), "lender": .string(l.lender), "kind": .string(l.kind), "owner": owner(l.personId, names),
                     "still_owed": notRead ? .null : .money(l.outstanding), "amount_owed_not_read_yet": .bool(notRead),
                     "as_of": .text(l.asOf), "first_borrowed": .money(l.principal), "rate": .figure(l.rate),
                     "emi": .money(l.emi), "emi_day": .int(l.emiDay), "ends": .text(l.endDate),
@@ -256,7 +256,7 @@ public enum ReadTools {
         case "insurance":
             for p in try await ctx.store.insurance(person: pid) {
                 items.append([
-                    "insurer": .string(p.insurer), "kind": .string(p.kind), "plan": .text(p.name), "owner": owner(p.personId, names),
+                    "id": .int(p.id), "insurer": .string(p.insurer), "kind": .string(p.kind), "plan": .text(p.name), "owner": owner(p.personId, names),
                     "cover": .money(p.sumAssured), "premium": .money(p.premium), "how_often": .text(p.frequency),
                     "next_due": .text(p.nextDue), "ends": .text(p.endDate), "fund_value": .money(p.fundValue),
                     "ended": .bool(p.endDate.map { $0 < ctx.today } ?? false),
@@ -266,7 +266,7 @@ public enum ReadTools {
             for pr in try await ctx.store.properties() where pr.share(for: pid) > 0 {
                 let share = pr.share(for: pid)
                 items.append([
-                    "name": .string(pr.name), "kind": .string(pr.kind), "city": .text(pr.city),
+                    "id": .int(pr.id), "name": .string(pr.name), "kind": .string(pr.kind), "city": .text(pr.city),
                     // Counted as the Properties page and the overview count it: at what was paid when no worth is entered.
                     "worth": .money((pr.value ?? pr.cost).map { $0 * share }), "worth_known": .bool(pr.value != nil),
                     "paid": .money(pr.cost.map { $0 * share }), "worth_date": .text(pr.valueDate),
@@ -280,7 +280,7 @@ public enum ReadTools {
         case "gold":
             for m in try await ctx.store.metals(person: pid) {
                 items.append([
-                    "metal": .string(m.metal), "form": .string(m.form), "what": .text(m.description), "owner": owner(m.personId, names),
+                    "id": .int(m.id), "metal": .string(m.metal), "form": .string(m.form), "what": .text(m.description), "owner": owner(m.personId, names),
                     "grams": .figure(m.grams), "purity": .text(m.purity), "worth": .money(m.value ?? m.cost), "paid": .money(m.cost),
                     "worth_known": .bool(m.value != nil), "worth_date": .text(m.valueDate),
                 ])
@@ -289,7 +289,7 @@ public enum ReadTools {
             let fx = await ctx.engine.prices.latestFX()?.rate
             for h in funds {
                 items.append([
-                    "metal": .text(h.metal), "form": "fund or bond", "what": .string(h.name), "owner": owner(h.personId, names),
+                    "holding_id": .int(h.id), "metal": .text(h.metal), "form": "fund or bond", "what": .string(h.name), "owner": owner(h.personId, names),
                     "worth_in_rupees": .money(Portfolio.rupees(h, fx: fx)), "worth_date": .text(h.valueDate),
                 ])
             }
@@ -297,7 +297,7 @@ public enum ReadTools {
         case "accounts":
             for a in try await ctx.store.bankAccounts(person: pid) {
                 items.append([
-                    "bank": .string(a.institution), "account": .string(a.masked), "kind": .string(a.kind), "owner": owner(a.personId, names),
+                    "id": .int(a.id), "bank": .string(a.institution), "account": .string(a.masked), "kind": .string(a.kind), "owner": owner(a.personId, names),
                     "balance": .money(a.balance), "as_of": .text(a.asOf), "in_this_month": .money(a.monthIn), "out_this_month": .money(a.monthOut),
                 ])
             }
@@ -316,7 +316,9 @@ public enum ReadTools {
             for n in await ctx.engine.needsYou() {
                 // A mailbox or sender card names an email address: it stays on the Mac.
                 let mail = n.kind == .mailbox || n.kind == .sender
-                items.append(["kind": .string(n.kind.rawValue), "title": .string(n.title), "detail": mail ? .null : .text(n.detail)])
+                // Only a "not sure" item can be settled by the assistant; its review_id names it.
+                items.append(["kind": .string(n.kind.rawValue), "title": .string(n.title), "detail": mail ? .null : .text(n.detail),
+                              "review_id": n.kind == .notSure ? .int(n.refId) : .null])
             }
             note = "Needs you is one list for the whole family, not split by person."
         default:   // coming_up
@@ -390,7 +392,7 @@ public enum ReadTools {
         return [
             "changes": .array(batches.map { b in
                 [
-                    "when": .string(b.at), "what": .string(b.label), "by": .string(sourceNames[b.source] ?? b.source),
+                    "change_id": .int(b.id), "when": .string(b.at), "what": .string(b.label), "by": .string(sourceNames[b.source] ?? b.source),
                     "items_changed": .int(b.changes), "undone": .bool(b.undoneAt != nil),
                 ]
             }),
