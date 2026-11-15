@@ -94,6 +94,20 @@ public enum Portfolio {
     /// Gold and silver's "Through funds" once added a US gold fund's dollars as if they were rupees.
     public static func rupeeWorth(_ holdings: [Holding], fx: Double?) -> Double { sums(holdings, fx: fx).worth }
 
+    /// The kinds of holding the Stocks page lists; every other kind is on Mutual funds (`fundKinds`).
+    public static let stockKinds = ["stock_in", "stock_us", "gold_bond", "bond"]
+    /// The kinds of holding the Mutual funds page lists.
+    public static let fundKinds = ["mutual_fund", "etf", "other"]
+
+    /// The page a holding is listed on, and for Stocks its tab. One rule for the pages' own lists and for every row
+    /// elsewhere that opens one (a gold fund filed as "other" once opened Stocks, which doesn't list it).
+    public enum HoldingPage: Equatable, Sendable { case stocks(tab: String), funds }
+
+    public static func page(forHolding kind: String) -> HoldingPage {
+        if let tab = stocksTab(for: kind) { return .stocks(tab: tab) }
+        return .funds
+    }
+
     /// The Stocks tab a kind of holding is on: "us" for US stocks, "in" for Indian stocks and bonds; nil for kinds
     /// Stocks doesn't list. A row elsewhere that opens Stocks picks this tab.
     public static func stocksTab(for kind: String) -> String? {
