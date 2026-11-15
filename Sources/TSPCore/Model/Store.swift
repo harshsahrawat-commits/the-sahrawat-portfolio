@@ -194,13 +194,24 @@ public final class Store: @unchecked Sendable {
 
     /// Undoes one batch. Refuses, naming the change in the way, if something later touched the same items.
     public func undo(batch: Int) async throws -> Int {
+        try await undo(batch: batch, assistantReason: nil).count
+    }
+
+    /// Undoes one batch and returns the undo's own batch. When the assistant undoes, its reason is saved in the same
+    /// transaction, so the undo and its reason go in together or not at all.
+    func undo(batch: Int, assistantReason: String?) async throws -> (count: Int, undo: Int) {
         let label = try await db.scalarText("select label from batches where id = $1", [.int(batch)]) ?? "change"
         do {
-            let (count, _) = try await db.batch("Undo: \(label)", source: "undo") { tx in
-                try await tx.scalarInt("select tsp_undo_batch($1)", [.int(batch)]) ?? 0
+            let (count, undo) = try await db.batch("Undo: \(label)", source: "undo") { tx in
+                let count = try await tx.scalarInt("select tsp_undo_batch($1)", [.int(batch)]) ?? 0
+                if let assistantReason {
+                    try await tx.execute("insert into assistant_changes(batch_id, reason) values (current_setting('tsp.batch')::bigint, $1)",
+                                         [.text(assistantReason)])
+                }
+                return count
             }
             try await db.execute("update documents set status = 'undone' where batch_id = $1", [.int(batch)])
-            return count
+            return (count, undo)
         } catch let error as PSQLError {
             let message = error.serverInfo?[.message] ?? ""
             if message.hasPrefix("TSP_BLOCKED:") { throw UndoError.blocked(String(message.dropFirst("TSP_BLOCKED:".count))) }

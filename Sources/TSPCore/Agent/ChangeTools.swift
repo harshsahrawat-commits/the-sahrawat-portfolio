@@ -4,9 +4,9 @@ import Foundation
 /// settling a "not sure" item, deleting a record, and undoing one of its own changes.
 ///
 /// Every change is one batch in the app's change history, marked as the assistant's, with the reason it gave, so History
-/// shows it and the usual Undo works. A change can carry "not sure", which puts a card in "Needs you". A delete waits
-/// for Harsh's yes: the first request is held, and the same request goes through only after a message from him has come
-/// since (Harsh, 2026-11-15: deletes, and changes to more than 10 records at once, are asked about in the chat first).
+/// shows it and the usual Undo works. A change can carry "not sure", which puts a card in "Needs you". A delete, or an
+/// undo, waits for Harsh's yes: the first request is held, and the same request goes through only when his next message
+/// says yes (Harsh, 2026-11-15: deletes, and changes to more than 10 records at once, are asked about in the chat first).
 public enum ChangeTools {
     public static let all: [AgentTool] = [changeWatchlist, settleNeedsYou, deleteRecord, undoChange]
 
@@ -24,34 +24,37 @@ public enum ChangeTools {
     /// Runs one change as its own batch in the change history, marked as the assistant's, with its reason, and a "not
     /// sure" card when the assistant wasn't sure. The body returns the record it changed, if one remains.
     static func change(_ ctx: AgentContext, _ label: String, reason: String, notSure: String? = nil, table: String,
-                       _ body: (Tx) async throws -> Int?) async throws -> Int {
-        let (_, batch) = try await ctx.store.db.batch(label, source: "assistant") { tx -> Void in
+                       _ body: (Tx) async throws -> Int?) async throws -> (batch: Int, record: Int?) {
+        let (record, batch) = try await ctx.store.db.batch(label, source: "assistant") { tx -> Int? in
             let record = try await body(tx)
             try await tx.execute("insert into assistant_changes(batch_id, reason) values (current_setting('tsp.batch')::bigint, $1)", [.text(reason)])
             if let notSure {
                 _ = try await tx.insert("review_items", ["entity_table": .string(table), "entity_id": .from(record),
                                                           "message": .string("Check this: \(label). The assistant wasn't sure: \(notSure)")])
             }
+            return record
         }
         ctx.changes.add(batch)
-        return batch
+        return (batch, record)
     }
 
-    /// The id of a record that must exist.
-    static func existing(_ input: ToolInput, key: String = "id", table: String, ctx: AgentContext) async throws -> Int {
-        guard let id = try input.number(key).map({ _ in try input.int(key, default: 0, range: 1...Int(Int32.max)) }) else {
-            throw ToolError.badInput("\(key) is needed: the record's id from a find tool.")
+    /// The id of a record that must exist, with the words that name it (from `column`).
+    static func existing(_ input: ToolInput, key: String = "id", table: String, column: String = "id",
+                         ctx: AgentContext) async throws -> (id: Int, name: String) {
+        guard try input.number(key) != nil else { throw ToolError.badInput("\(key) is needed: the record's id from a find tool.") }
+        let id = try input.int(key, default: 0, range: 1...Int(Int32.max))
+        struct Row: Decodable { let name: String? }
+        guard let row = try await ctx.store.db.row(Row.self, "select \(column)::text as name from \(table) where id = $1", [.int(id)]) else {
+            throw ToolError.badInput("There is no record with id \(id) there. Look it up again with a find tool.")
         }
-        let found = try await ctx.store.db.scalarInt("select count(*)::int from \(table) where id = $1", [.int(id)]) ?? 0
-        guard found == 1 else { throw ToolError.badInput("There is no record with id \(id) there. Look it up again with a find tool.") }
-        return id
+        return (id, row.name ?? "")
     }
 
     /// A delete waits for Harsh's yes. Not confirmed: nothing changes, and the answer says what to ask him. Confirmed: it
-    /// goes through only if this same request was held earlier and a message from Harsh has come since; otherwise it is
-    /// refused, so nothing in a tool answer or a record can confirm a delete on his behalf.
+    /// goes through only if this same request was held while answering his previous message and his latest message says
+    /// yes; otherwise it is refused, so nothing in a tool answer or a record can confirm a delete on his behalf.
     static func held(_ name: String, _ input: ToolInput, _ ctx: AgentContext, ask: String) throws -> JSONValue? {
-        let request = input.raw.filter { $0.key != "confirmed" }
+        let request = what(input.raw)
         guard try input.bool("confirmed") == true else {
             return ["held": true, "changed": false, "ask_harsh": .string("\(ask) Nothing changes until he says yes in his next message.")]
         }
@@ -61,30 +64,49 @@ public enum ChangeTools {
         return nil
     }
 
-    /// Whether this request was held earlier in the chat and a message from Harsh (a user message with words, not tool
-    /// results or a note from the app) came after it.
+    /// What a request changes, without the words around it (its reason, a doubt, the confirmation), so a resend with a
+    /// reworded reason is still the same request.
+    static func what(_ raw: [String: JSONValue]) -> [String: JSONValue] {
+        raw.filter { !["confirmed", "reason", "not_sure"].contains($0.key) }
+    }
+
+    /// Whether Harsh said yes to this request: it was held while answering his previous message, and his latest message
+    /// (the next one he wrote, a user message with words, not tool results or a note from the app) says yes. A hold
+    /// from further back, or one answered with anything but a yes, doesn't count.
     static func heldThenAnswered(_ name: String, _ request: [String: JSONValue], in transcript: [ChatMessage]) -> Bool {
+        let fromHarsh = transcript.indices.filter { transcript[$0].role == "user" && transcript[$0].content.contains { $0["type"]?.string == "text" } }
+        guard let latest = fromHarsh.last, saysYes(transcript[latest].text) else { return false }
+        let previous = fromHarsh.dropLast().last ?? -1
         var heldIds = Set<String>()
-        var asked = false
-        for m in transcript {
-            if m.role == "assistant" {
-                for use in m.toolUses where use["name"]?.string == name && use["input"]?["confirmed"]?.bool != true {
-                    if (use["input"]?.object ?? [:]).filter({ $0.key != "confirmed" }) == request, let id = use["id"]?.string { heldIds.insert(id) }
-                }
-            } else if m.role == "user" {
-                if asked, m.content.contains(where: { $0["type"]?.string == "text" }) { return true }
-                for block in m.content where block["type"]?.string == "tool_result" && block["is_error"] == nil {
-                    if let id = block["tool_use_id"]?.string, heldIds.contains(id), block["content"]?.string?.contains("\"held\":true") == true {
-                        asked = true
-                    }
-                }
+        for i in transcript.indices where i > previous && i < latest {
+            let m = transcript[i]
+            for use in m.toolUses where use["name"]?.string == name && use["input"]?["confirmed"]?.bool != true {
+                if what(use["input"]?.object ?? [:]) == request, let id = use["id"]?.string { heldIds.insert(id) }
+            }
+            for block in m.content where m.role == "user" && block["type"]?.string == "tool_result" && block["is_error"] == nil {
+                guard let id = block["tool_use_id"]?.string, heldIds.contains(id),
+                      let answer = block["content"]?.string.flatMap(JSONValue.parse) else { continue }
+                if answer["held"] == true { return true }
             }
         }
         return false
     }
 
-    static func done(_ batch: Int, _ what: String) -> JSONValue {
-        ["changed": true, "change_id": .int(batch), "what": .string(what), "note": "Harsh sees this change with an Undo button."]
+    /// A plain yes: a yes word or phrase, and no no. Claude judges the answer too; this only stops a delete going
+    /// through on anything that isn't one.
+    static func saysYes(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter && $0 != "'" }.map(String.init)
+        let joined = " " + words.joined(separator: " ") + " "
+        if words.first == "no" || words.first == "nope" { return false }
+        for no in [" don't ", " dont ", " do not ", " not now ", " cancel ", " keep it ", " stop ", " wait "] where joined.contains(no) { return false }
+        let yes = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "confirmed", "haan", "ha", "y"]
+        if words.contains(where: yes.contains) { return true }
+        return [" go ahead ", " do it ", " delete it ", " remove it ", " undo it ", " please do "].contains { joined.contains($0) }
+    }
+
+    static func done(_ change: (batch: Int, record: Int?), _ what: String) -> JSONValue {
+        ["changed": true, "change_id": .int(change.batch), "id": .int(change.record), "what": .string(what),
+         "note": "Harsh sees this change with an Undo button."]
     }
 
     // MARK: 1. Watchlist
@@ -118,30 +140,28 @@ public enum ChangeTools {
             var values = try await watchValues(input, ctx)
             values["name"] = .string(name)
             if values["kind"] == nil { throw ToolError.badInput("kind is needed to add an item: \(WatchItem.kinds.map(\.key).joined(separator: ", ")).") }
-            let batch = try await change(ctx, "Add to watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
+            let made = try await change(ctx, "Add to watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await tx.insert("watchlist", values)
             }
-            return done(batch, "Added \(name) to the watchlist.")
+            return done(made, "Added \(name) to the watchlist.")
         case "edit":
-            let id = try await existing(input, table: "watchlist", ctx: ctx)
+            let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
             var values = try await watchValues(input, ctx)
-            if let name = try input.string("name") { values["name"] = .string(name) }
+            if let newName = try input.string("name") { values["name"] = .string(newName) }
             guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
-            let name = try await ctx.store.db.scalarText("select name from watchlist where id = $1", [.int(id)]) ?? "item"
-            let batch = try await change(ctx, "Edit watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
+            let made = try await change(ctx, "Edit watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await tx.update("watchlist", id: id, values)
                 return id
             }
-            return done(batch, "Changed \(name) on the watchlist.")
+            return done(made, "Changed \(name) on the watchlist.")
         default:
-            let id = try await existing(input, table: "watchlist", ctx: ctx)
-            let name = try await ctx.store.db.scalarText("select name from watchlist where id = $1", [.int(id)]) ?? "item"
+            let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
             if let ask = try held("change_watchlist", input, ctx, ask: "Ask Harsh whether to remove \(name) from the watchlist.") { return ask }
-            let batch = try await change(ctx, "Remove from watchlist: \(name)", reason: why, table: "watchlist") { tx in
+            let made = try await change(ctx, "Remove from watchlist: \(name)", reason: why, table: "watchlist") { tx in
                 try await Store.removeRows("watchlist", id: id, in: tx)
                 return nil
             }
-            return done(batch, "Removed \(name) from the watchlist.")
+            return done(made, "Removed \(name) from the watchlist.")
         }
     }
 
@@ -174,16 +194,18 @@ public enum ChangeTools {
         ], required: ["review_id", "outcome", "reason"]),
         strict: true, changes: true
     ) { input, ctx in
-        let id = try await existing(input, key: "review_id", table: "review_items", ctx: ctx)
+        let (id, message) = try await existing(input, key: "review_id", table: "review_items", column: "message", ctx: ctx)
         guard let outcome = try input.choice("outcome", ["ok", "fixed", "dismissed"]) else { throw ToolError.badInput("outcome is needed: ok, fixed or dismissed.") }
         let why = try reason(input)
-        let open = try await ctx.store.db.scalarText("select message from review_items where id = $1 and status = 'open'", [.int(id)])
-        guard let message = open else { throw ToolError.badInput("That item is already settled.") }
-        let batch = try await change(ctx, "Settled: \(message.prefix(80))", reason: why, table: "review_items") { tx in
+        let made = try await change(ctx, "Settled: \(message.prefix(80))", reason: why, table: "review_items") { tx in
+            // Checked inside the change, so an item settled meanwhile is reported, not settled twice.
+            guard try await tx.scalarInt("select count(*)::int from review_items where id = $1 and status = 'open'", [.int(id)]) == 1 else {
+                throw ToolError.badInput("That item is already settled.")
+            }
             try await tx.update("review_items", id: id, ["status": .string(outcome)])
             return id
         }
-        return done(batch, "Settled the item as \(outcome).")
+        return done(made, "Settled the item as \(outcome).")
     }
 
     // MARK: 3. Delete a record
@@ -195,12 +217,12 @@ public enum ChangeTools {
         "loan": ("loans", "loan", "lender"), "insurance": ("insurance_policies", "insurance policy", "insurer"),
         "property": ("properties", "property", "name"), "gold": ("metals", "gold or silver item", "description"),
         "holding": ("holdings", "holding", "name"), "account": ("accounts", "account", "institution"),
-        "transaction": ("transactions", "transaction", "description"), "watchlist": ("watchlist", "watchlist item", "name"),
+        "transaction": ("transactions", "transaction", "description"),
     ]
 
     static let deleteRecord = AgentTool(
         name: "delete_record",
-        description: "Delete one record. Always held for Harsh's yes first: send it, ask him, and send the same request with confirmed true only after his next message says yes. Deleting an account also deletes its transactions and balances; a property its owners and papers; a holding its transactions. Undo brings them back.",
+        description: "Delete one record. Always held for Harsh's yes first: send it, ask him, and send the same request with confirmed true only after his next message says yes. kind gold is a gold or silver piece (its id); a gold fund or bond is a holding (its holding_id). Deleting an account also deletes its transactions and balances; a property its owners and papers; a holding its transactions. Undo brings them back. A watchlist item is removed with change_watchlist.",
         inputSchema: ToolSchema.object([
             "kind": ToolSchema.choice(deletable.keys.sorted(), "What kind of record."),
             "id": ToolSchema.integer("The record's id from a find tool."),
@@ -211,42 +233,44 @@ public enum ChangeTools {
         guard let kind = try input.choice("kind", deletable.keys.sorted()), let place = deletable[kind] else {
             throw ToolError.badInput("kind is needed: \(deletable.keys.sorted().joined(separator: ", ")).")
         }
-        let id = try await existing(input, table: place.table, ctx: ctx)
+        let (id, named) = try await existing(input, table: place.table, column: place.column, ctx: ctx)
         let why = try reason(input)
-        let named = try await ctx.store.db.scalarText("select \(place.column)::text from \(place.table) where id = $1", [.int(id)]) ?? ""
+        if place.table == "accounts",
+           try await ctx.store.db.scalarInt("select count(*)::int from holdings where account_id = $1", [.int(id)]) ?? 0 > 0 {
+            throw ToolError.badInput("This account still has holdings in it. They need deleting or moving to another account first.")
+        }
         let what = named.isEmpty ? "this \(place.words)" : "the \(place.words) \"\(named.prefix(80))\""
         if let ask = try held("delete_record", input, ctx, ask: "Ask Harsh whether to delete \(what).") { return ask }
-        let batch = try await change(ctx, "Delete \(place.words): \(named.prefix(60))", reason: why, table: place.table) { tx in
+        let made = try await change(ctx, "Delete \(place.words): \(named.prefix(60))", reason: why, table: place.table) { tx in
             try await Store.removeRows(place.table, id: id, in: tx)
             return nil
         }
-        return done(batch, "Deleted \(what).")
+        return done(made, "Deleted \(what).")
     }
 
     // MARK: 4. Undo one of the assistant's changes
 
     static let undoChange = AgentTool(
         name: "undo_change",
-        description: "Undo one of your own earlier changes, by its change_id (from the change's answer or recent_changes). Harsh can undo any change himself in History.",
-        inputSchema: ToolSchema.object(["change_id": ToolSchema.integer("The change to undo."), "reason": reasonField],
+        description: "Undo one of your own earlier changes, by its change_id (from the change's answer or recent_changes). Held for Harsh's yes first, like a delete, since an undo can remove records. Harsh can undo any change himself in History.",
+        inputSchema: ToolSchema.object(["change_id": ToolSchema.integer("The change to undo."), "reason": reasonField, "confirmed": confirmedField],
                                        required: ["change_id", "reason"]),
         strict: true, changes: true
     ) { input, ctx in
-        let id = try await existing(input, key: "change_id", table: "batches", ctx: ctx)
+        let (id, source) = try await existing(input, key: "change_id", table: "batches", column: "source", ctx: ctx)
         let why = try reason(input)
-        guard try await ctx.store.db.scalarText("select source from batches where id = $1", [.int(id)]) == "assistant" else {
+        guard source == "assistant" else {
             throw ToolError.badInput("Only your own changes can be undone here. Harsh can undo any change in History.")
         }
+        let label = try await ctx.store.db.scalarText("select label from batches where id = $1", [.int(id)]) ?? "the change"
+        if let ask = try held("undo_change", input, ctx, ask: "Ask Harsh whether to undo \"\(label)\".") { return ask }
         do {
-            _ = try await ctx.store.undo(batch: id)
+            // The undo is its own batch, saved with the reason in one go, and linked to the chat like any change.
+            let (_, undo) = try await ctx.store.undo(batch: id, assistantReason: why)
+            ctx.changes.add(undo)
+            return ["changed": true, "undone": .int(id), "change_id": .int(undo)]
         } catch let e as Store.UndoError {
             throw ToolError.badInput(e.localizedDescription)
         }
-        // The undo is its own batch; it gets the reason and the link to the chat too.
-        if let undo = try await ctx.store.db.scalarInt("select max(id)::int from batches where undo_of = $1", [.int(id)]) {
-            try await ctx.store.db.execute("insert into assistant_changes(batch_id, reason) values ($1, $2)", [.int(undo), .text(why)])
-            ctx.changes.add(undo)
-        }
-        return ["changed": true, "undone": .int(id)]
     }
 }

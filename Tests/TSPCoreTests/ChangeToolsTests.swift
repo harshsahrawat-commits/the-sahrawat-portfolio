@@ -15,6 +15,21 @@ final class ChangeToolsTests: XCTestCase {
                                       stop: "tool_use") }
     }
 
+    /// Runs a request that waits for Harsh's yes: held first, then sent again confirmed after a "Yes" from him.
+    func runWithYes(_ runner: ToolRunner, _ name: String, _ input: [String: JSONValue], engine: Engine, answer: String = "Yes") async -> ToolResult {
+        let first = await runner.run(name, input: .object(input), context: AgentContext(engine: engine, transcript: [.user("Please do it")]))
+        guard first.content.contains("\"held\":true") else { return first }
+        let transcript: [ChatMessage] = [
+            .user("Please do it"),
+            ChatMessage(role: "assistant", content: [["type": "tool_use", "id": "toolu_h", "name": .string(name), "input": .object(input)]]),
+            ChatMessage(role: "user", content: [["type": "tool_result", "tool_use_id": "toolu_h", "content": .string(first.content)]]),
+            .user(answer),
+        ]
+        var confirmed = input
+        confirmed["confirmed"] = true
+        return await runner.run(name, input: .object(confirmed), context: AgentContext(engine: engine, transcript: transcript))
+    }
+
     struct Change: Decodable { let batchId: Int; let chatId: Int?; let messageId: Int?; let reason: String?; let source: String; let label: String }
 
     func changes(_ db: DB) async throws -> [Change] {
@@ -151,13 +166,15 @@ final class ChangeToolsTests: XCTestCase {
 
         var made = try await changes(db)
         let added = try XCTUnwrap(made.first { $0.label == "Add to watchlist: Example Fund" }).batchId
-        r = await runner.run("undo_change", input: ["change_id": .number(Double(added)), "reason": "Harsh changed his mind"], context: ctx)
+        r = await runWithYes(runner, "undo_change", ["change_id": .number(Double(added)), "reason": "Harsh changed his mind"], engine: engine)
         XCTAssertTrue(r.isError, "the settle came later and touched the same card, so Undo names it: \(r.content)")
         made = try await changes(db)
         let settle = try XCTUnwrap(made.first { $0.label.hasPrefix("Settled") }).batchId
         r = await runner.run("undo_change", input: ["change_id": .number(Double(settle)), "reason": "Harsh changed his mind"], context: ctx)
+        XCTAssertTrue(r.content.contains("\"held\":true"), "an undo waits for Harsh's yes too")
+        r = await runWithYes(runner, "undo_change", ["change_id": .number(Double(settle)), "reason": "Harsh changed his mind"], engine: engine)
         XCTAssertFalse(r.isError, r.content)
-        r = await runner.run("undo_change", input: ["change_id": .number(Double(added)), "reason": "Harsh changed his mind"], context: ctx)
+        r = await runWithYes(runner, "undo_change", ["change_id": .number(Double(added)), "reason": "Harsh changed his mind"], engine: engine)
         XCTAssertFalse(r.isError, r.content)
         let names = try await engine.store.watchlist(person: nil).map(\.name)
         XCTAssertEqual(names, ["Made up coin"])
@@ -192,6 +209,63 @@ final class ChangeToolsTests: XCTestCase {
         }
         let after = try await engine.store.batches(limit: 100).count
         XCTAssertEqual(after, before, "nothing changed")
+        await engine.stop()
+    }
+
+    /// Only a yes in Harsh's next message confirms: not a no, not a yes further on, and a reworded reason is still the
+    /// same request. An account with holdings in it isn't deleted, and an add says the new record's id.
+    func testTheYesIsHarshsNextMessage() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let runner = ToolRunner(tools: ChangeTools.all)
+        let fd = try await store.add("fixed_deposits", ["bank": "Test Bank", "principal": 1000, "maturity_date": "2027-01-01"], label: "made up")
+        let ask: [String: JSONValue] = ["kind": "deposit", "id": .number(Double(fd)), "reason": "You said it closed"]
+        var r = await runWithYes(runner, "delete_record", ask, engine: engine, answer: "No, keep it")
+        XCTAssertTrue(r.isError, "a no is not a yes")
+        r = await runWithYes(runner, "delete_record", ask, engine: engine, answer: "What did I spend on food?")
+        XCTAssertTrue(r.isError, "another question is not a yes")
+
+        // A yes two messages later doesn't confirm an old hold.
+        let held = await runner.run("delete_record", input: .object(ask), context: AgentContext(engine: engine, transcript: [.user("Delete it")]))
+        let old: [ChatMessage] = [
+            .user("Delete it"),
+            ChatMessage(role: "assistant", content: [["type": "tool_use", "id": "toolu_h", "name": "delete_record", "input": .object(ask)]]),
+            ChatMessage(role: "user", content: [["type": "tool_result", "tool_use_id": "toolu_h", "content": .string(held.content)]]),
+            .user("Wait, first tell me the balance"), ChatMessage(role: "assistant", content: [["type": "text", "text": "Made up balance."]]),
+            .user("Yes"),
+        ]
+        var confirmed = ask
+        confirmed["confirmed"] = true
+        r = await runner.run("delete_record", input: .object(confirmed), context: AgentContext(engine: engine, transcript: old))
+        XCTAssertTrue(r.isError, "the yes must answer the hold")
+        var deposits = try await store.fixedDeposits(person: nil)
+        XCTAssertEqual(deposits.count, 1)
+
+        // The same request with a reworded reason, after a yes.
+        let transcript: [ChatMessage] = Array(old.prefix(3)) + [.user("Yes, go ahead")]
+        confirmed["reason"] = "Harsh confirmed it"
+        r = await runner.run("delete_record", input: .object(confirmed), context: AgentContext(engine: engine, transcript: transcript))
+        XCTAssertFalse(r.isError, r.content)
+        deposits = try await store.fixedDeposits(person: nil)
+        XCTAssertEqual(deposits.count, 0)
+
+        let account = try await store.add("accounts", ["kind": "demat", "institution": "Test Broker", "currency": "INR"], label: "made up")
+        _ = try await store.add("holdings", ["kind": "stock_in", "name": "Example Share", "account_id": .number(Double(account))], label: "made up")
+        r = await runWithYes(runner, "delete_record", ["kind": "account", "id": .number(Double(account)), "reason": "x"], engine: engine)
+        XCTAssertTrue(r.isError)
+        XCTAssertTrue(r.content.contains("still has holdings"), r.content)
+
+        r = await runner.run("change_watchlist", input: ["action": "add", "kind": "gold", "name": "Made up coin", "reason": "asked"],
+                             context: AgentContext(engine: engine))
+        let added = try await store.watchlist(person: nil)
+        XCTAssertTrue(r.content.contains("\"id\":\(try XCTUnwrap(added.first).id)"), "the add names the new item's id: \(r.content)")
+
+        XCTAssertTrue(ChangeTools.saysYes("Yes, delete it"))
+        XCTAssertTrue(ChangeTools.saysYes("ok go ahead"))
+        XCTAssertFalse(ChangeTools.saysYes("No"))
+        XCTAssertFalse(ChangeTools.saysYes("don't, keep it"))
+        XCTAssertFalse(ChangeTools.saysYes("yes but wait"))
         await engine.stop()
     }
 
