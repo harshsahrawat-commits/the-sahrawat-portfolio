@@ -91,6 +91,12 @@ public struct ClaudeAssistantClient: AssistantModel {
         self.pause = pause
     }
 
+    /// The error, carrying the tokens already spent when there are any, whatever stopped the answer (a busy server, a
+    /// dropped connection, or the question being stopped), so the cost still counts.
+    static func withSpent(_ error: Error, _ spent: [ReadResult.Attempt]) -> Error {
+        spent.isEmpty ? error : PaidFailure(error: (error as? ClaudeError) ?? .http(0, error.localizedDescription), attempts: spent)
+    }
+
     /// As long as the server asked (Retry-After) or 8, 16, 32 seconds when busy; 4, 8, 16 seconds after a network hiccup.
     static func standardPause(attempt: Int, retryAfter: Double?, busy: Bool) -> Double {
         busy ? max(0, min(retryAfter ?? pow(2.0, Double(attempt)) * 4, 120)) : pow(2.0, Double(attempt)) * 2
@@ -126,13 +132,9 @@ public struct ClaudeAssistantClient: AssistantModel {
                     if case ClaudeError.busy(_, _, let after) = error { wait = pause(attempt, after, true) }
                     if let e = error as? URLError, ClaudeClient.retryable.contains(e.code) { wait = pause(attempt, nil, false) }
                 }
-                guard let wait else {
-                    // Tokens were spent: they come with the error, whatever stopped the answer (a busy server, a dropped
-                    // connection, or the question being stopped), so the cost still counts.
-                    if !spent.isEmpty { throw PaidFailure(error: (error as? ClaudeError) ?? .http(0, error.localizedDescription), attempts: spent) }
-                    throw error
-                }
-                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard let wait else { throw Self.withSpent(error, spent) }
+                // A question stopped during the pause still brings what earlier tries spent.
+                do { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) } catch { throw Self.withSpent(error, spent) }
             }
         }
     }

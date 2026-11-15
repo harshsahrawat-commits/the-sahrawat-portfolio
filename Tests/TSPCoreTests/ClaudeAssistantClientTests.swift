@@ -143,6 +143,23 @@ final class ClaudeAssistantClientTests: XCTestCase {
         } catch let failure as PaidFailure {
             XCTAssertEqual(failure.attempts.map(\.usage), [TokenUsage(input: 700, output: 1)])
         }
+
+        // A question stopped while waiting to try again: what the failed try spent still comes with the error.
+        StubClaude.reset([(200, StubClaude.events([
+            #"{"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":600,"output_tokens":1}}}"#,
+            #"{"type":"error","error":{"type":"overloaded_error","message":"made up"}}"#,
+        ]))])
+        let waiting = ClaudeAssistantClient(secrets: MemorySecretStore([SecretService.claudeKey + "\u{1F}x": "made-up-key"]),
+                                            session: URLSession(configuration: config), pause: { _, _, _ in 30 })
+        let task = Task { try await waiting.reply(request, onText: { _ in }) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("the stopped question is reported")
+        } catch let failure as PaidFailure {
+            XCTAssertEqual(failure.attempts.map(\.usage), [TokenUsage(input: 600, output: 1)])
+        }
     }
 
     func testAStreamErrorIsReported() {
