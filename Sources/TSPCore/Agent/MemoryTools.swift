@@ -1,8 +1,9 @@
 import Foundation
 
-/// The assistant's memory tools that only read (memory step 2a). They are not given to the assistant yet: memory step 2
-/// registers them, with the tools that save, change and forget notes, once the assistant's engine has merged. Both
-/// answer from the Mac; nothing here writes.
+/// The assistant's memory tools that only read (memory step 2a), given to the assistant with the tools that write
+/// (Assistant.standardTools). Both answer from the Mac; nothing here writes. Like the other read tools they aren't in
+/// Claude's strict mode: the request's limit on optional fields across strict tools is kept for the change tools, and
+/// the app checks every input itself.
 public enum MemoryTools {
     public static let read: [AgentTool] = [lookBack, searchPastChats]
 
@@ -39,8 +40,7 @@ public enum MemoryTools {
             "to": date("For changes: the last day, YYYY-MM-DD. Leave out for today."),
             "person": ToolSchema.text("For true_on and changes: whose notes, a person's label or name from the family. Leave out for everyone."),
             "limit": ToolSchema.integer("Most notes or changes to list (1 to 100, default 30). The count always covers them all."),
-        ], required: ["what"]),
-        strict: true
+        ], required: ["what"])
     ) { input, ctx in
         guard let memory = ctx.engine.memory else { throw MemoryOff() }
         let names = try await ReadTools.names(ctx)
@@ -151,6 +151,7 @@ public enum MemoryTools {
         name: "search_past_chats",
         description: """
         Search your earlier chats with the user by words, for example to find what was said about a loan or a plan. It \
+        leaves out the chat you are in. It \
         searches the questions and your written answers, not tool answers. Gives each matching chat's number, title, the \
         day of the best match and a short piece of it, best first. Words match exactly (loan doesn't find loans), so try \
         other forms when nothing comes back. Words in quotes match as a phrase; a word after a minus sign is left out.
@@ -158,13 +159,12 @@ public enum MemoryTools {
         inputSchema: ToolSchema.object([
             "words": ToolSchema.text("What to look for, for example: car loan, or \"Riya's PPF\"."),
             "limit": ToolSchema.integer("Most chats to list (1 to 20, default 10)."),
-        ], required: ["words"]),
-        strict: true
+        ], required: ["words"])
     ) { input, ctx in
         guard let words = try input.string("words") else { throw ToolError.badInput("words is needed: what to look for") }
         guard words.count <= ChatSearch.maxWords else { throw ToolError.badInput("words can be at most \(ChatSearch.maxWords) characters") }
         let limit = try input.int("limit", default: 10, range: 1...ChatSearch.maxResults)
-        let hits = try await ChatSearch.find(words, limit: limit, in: ctx.store.db)
+        let hits = try await ChatSearch.find(words, limit: limit, excluding: ctx.chat, in: ctx.store.db)
         // Addresses are hidden before a snippet is shortened, so a cut can't leave part of one behind.
         return ["words": .string(words), "count": .int(hits.count), "chats": .array(hits.map {
             ["chat_id": .int($0.chatId), "title": .text($0.title.map(clean)), "day": .string($0.date), "snippet": .string(String(clean($0.snippet).prefix(240)))]

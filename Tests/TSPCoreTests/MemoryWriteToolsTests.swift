@@ -261,7 +261,7 @@ final class MemoryWriteToolsTests: XCTestCase {
         for (tool, input) in [("save_note", ["wording": "The car is blue", "kind": "fact"] as JSONValue),
                               ("change_note", ["note_id": 1, "wording": "The car is red"]), ("end_note", ["note_id": 1])] {
             let r = await s.runner.run(tool, input: input, context: s.ctx)
-            XCTAssertTrue(r.content.contains("Memory is off right now, so the note wasn't saved."), r.content)
+            XCTAssertTrue(r.content.contains("Memory is off right now, so nothing was saved or changed."), r.content)
         }
         XCTAssertTrue(s.call.bodies.isEmpty)
         let slot = await MemoryTools.slot(s.engine, today: "2026-11-15")
@@ -324,8 +324,8 @@ final class MemoryWriteToolsTests: XCTestCase {
     }
 
     func testTheWriteSchemas() {
-        let tools = MemoryTools.write { MoneyCheck(call: StandInCall(Self.answer(Self.clean)), db: $0.engine.db) }
-        XCTAssertEqual(tools.map(\.name), ["save_note", "change_note", "end_note"])
+        let tools = MemoryTools.write { MoneyCheck(call: StandInCall(Self.answer(Self.clean)), db: $0.engine.db) } + [MemoryTools.deleteNote]
+        XCTAssertEqual(tools.map(\.name), ["save_note", "change_note", "end_note", "delete_note"])
         let readNames = Set(ReadTools.all.map(\.name))
         func check(_ v: JSONValue, _ path: String) {
             switch v {
@@ -338,8 +338,10 @@ final class MemoryWriteToolsTests: XCTestCase {
             }
         }
         for tool in tools {
-            XCTAssertTrue(tool.strict, tool.name)
-            XCTAssertFalse(readNames.contains(tool.name), "\(tool.name) isn't given to the assistant yet")
+            // Only delete_note is strict: it has no optional field. All four change things, so they run one at a time.
+            XCTAssertEqual(tool.strict, tool.name == "delete_note", tool.name)
+            XCTAssertTrue(tool.changes, tool.name)
+            XCTAssertFalse(readNames.contains(tool.name), "\(tool.name) isn't a read tool")
             check(tool.inputSchema, tool.name)
         }
     }

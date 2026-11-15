@@ -222,9 +222,10 @@ final class AppState: ObservableObject {
     }
 
     /// The assistant for the data being shown. The sample family's is a stand-in that never leaves the Mac.
-    /// Every request it makes passes the spending guards first (build step 6).
+    /// Every request it makes passes the spending guards first (build step 6), and so does each note's money check.
     var assistant: Assistant {
-        Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil, beforeEachRequest: Spending.guardCheck(engine.db))
+        Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil, tools: sampleMode ? DemoAssistant.tools : nil,
+                  beforeEachRequest: Spending.guardCheck(engine.db))
     }
 
     /// The Ask tab works with the sample family now. With the real data it switches on only after its spending guards
