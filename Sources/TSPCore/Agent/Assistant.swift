@@ -163,6 +163,8 @@ public struct Assistant: Sendable {
         }
 
         while true {
+            // Stopped between rounds (the last round was saved): nothing more is asked.
+            if Task.isCancelled { throw CancellationError() }
             let reply: AssistantReply
             do {
                 try await beforeEachRequest()
@@ -200,6 +202,11 @@ public struct Assistant: Sendable {
                 return Outcome(chat: chatId, answer: message.text, ending: Self.cutShort.contains(stop) ? .cutShort : .answered,
                                rounds: rounds, dollars: dollars)
             }
+            // A question stopped before its tools run changes nothing: this round isn't saved, and its cost still counts.
+            if Task.isCancelled {
+                await recordAnyway(costs, chat: chatId)
+                throw CancellationError()
+            }
             rounds += 1
             let over = rounds > limits.rounds
             let changes = ChangeRecorder()
@@ -221,6 +228,44 @@ public struct Assistant: Sendable {
     /// A chat's messages, in order, exactly as saved.
     public func messages(in chat: Int) async throws -> [ChatMessage] {
         try await db.rows(ChatMessage.self, "select role, content, model from chat_messages where chat_id = $1 order by seq", [.int(chat)])
+    }
+
+    /// A saved message with its id, for showing a chat: a change card goes after the message that asked for it.
+    public struct SavedMessage: Decodable, Identifiable, Sendable {
+        public let id: Int
+        public let role: String
+        public let content: [JSONValue]
+        public var message: ChatMessage { ChatMessage(role: role, content: content) }
+    }
+
+    public func savedMessages(in chat: Int) async throws -> [SavedMessage] {
+        try await db.rows(SavedMessage.self, "select id::int as id, role, content from chat_messages where chat_id = $1 order by seq", [.int(chat)])
+    }
+
+    /// A change the assistant made in a chat, for its card: what changed, why, and whether it has been undone.
+    public struct ChatChange: Decodable, Identifiable, Sendable {
+        public let id: Int          // the change's batch
+        public let messageId: Int?
+        public let label: String
+        public let reason: String?
+        /// The batch is itself an undo of an earlier change.
+        public let isUndo: Bool
+        public let undone: Bool
+    }
+
+    public func changes(in chat: Int) async throws -> [ChatChange] {
+        try await db.rows(ChatChange.self, """
+        select a.batch_id::int as id, a.message_id::int as message_id, b.label, a.reason, b.source = 'undo' as is_undo,
+               b.undone_at is not null as undone
+        from assistant_changes a join batches b on b.id = a.batch_id where a.chat_id = $1 order by a.batch_id
+        """, [.int(chat)])
+    }
+
+    /// The newest chat made since a moment, to pick up a new chat whose question was stopped after it was saved.
+    public func newestChat(since: Date) async throws -> Int? {
+        let stamp = ISO8601DateFormatter()
+        stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return try await db.scalarInt("select max(id)::int from chats where created_at >= $1::timestamptz", [.text(stamp.string(from: since))])
     }
 
     /// Runs the tools Claude asked for, all at once, and returns their results in the order they were asked for, for one
@@ -267,8 +312,12 @@ public struct Assistant: Sendable {
         costs.removeAll()
         let toTell = told
         let id: Int
+        let db = self.db
+        let assistant = self
         do {
-            id = try await db.transaction { tx -> Int in
+            // Saved apart from the question's task: if the question is stopped while its tools run, a change they made
+            // is still saved with its chat and message, so its card and Undo are there.
+            id = try await Task.detached { try await db.transaction { tx -> Int in
                 let id: Int
                 if let chat {
                     // Held until the transaction ends, so nothing else writes to the chat meanwhile; gone if deleted.
@@ -298,10 +347,10 @@ public struct Assistant: Sendable {
                     try await tx.execute("update held_changes set chat_id = $1, message_id = $2 where id = $3", [.int(id), .opt(asked), .int(h)])
                 }
                 for h in toTell { try await tx.execute("update held_changes set told = true where id = $1", [.int(h)]) }
-                for cost in toRecord { try await insert(cost, chat: id, into: tx) }
+                for cost in toRecord { try await assistant.insert(cost, chat: id, into: tx) }
                 try await tx.execute("update chats set updated_at = now(), data_version = $2 where id = $1", [.int(id), .int(version)])
                 return id
-            }
+            } }.value
         } catch {
             // Nothing was saved, but the tokens were spent: they still count (with no chat link if the chat is gone).
             await recordAnyway(toRecord, chat: chat)
@@ -327,11 +376,15 @@ public struct Assistant: Sendable {
         public let status: String
         public let result: String?
         public let told: Bool
+        /// A Yes that was cut off (the app quit part way) and can be answered again.
+        public let stuck: Bool
     }
 
     public func heldChanges(in chat: Int) async throws -> [HeldChange] {
         try await db.rows(HeldChange.self, """
-        select id, message_id::int as message_id, ask, status, result, told from held_changes where chat_id = $1 order by id
+        select id, message_id::int as message_id, ask, status, result, told,
+               status = 'releasing' and decided_at < now() - interval '5 minutes' as stuck
+        from held_changes where chat_id = $1 order by id
         """, [.int(chat)])
     }
 
@@ -357,7 +410,9 @@ public struct Assistant: Sendable {
             """, [.int(id), .text("It couldn't be done. What it was about may have changed or gone since the question was asked.")])
         }
         guard let row = try await db.row(HeldChange.self, """
-        select id, message_id::int as message_id, ask, status, result, told from held_changes where id = $1
+        select id, message_id::int as message_id, ask, status, result, told,
+               status = 'releasing' and decided_at < now() - interval '5 minutes' as stuck
+        from held_changes where id = $1
         """, [.int(id)]) else { throw AssistantError.chatGone }
         return row
     }
@@ -366,7 +421,8 @@ public struct Assistant: Sendable {
     public func decline(_ id: Int) async throws {
         let text = try await db.jsonText("""
         with u as (update held_changes set status = 'declined', result = 'Nothing changed.', decided_at = now()
-                   where id = $1 and status = 'waiting' returning id)
+                   where id = $1 and (status = 'waiting' or (status = 'releasing' and decided_at < now() - interval '5 minutes'))
+                   returning id)
         select count(*)::text from u
         """, [.int(id)])
         guard text.trimmingCharacters(in: .whitespacesAndNewlines) == "1" else { throw AssistantError.alreadyAnswered }
