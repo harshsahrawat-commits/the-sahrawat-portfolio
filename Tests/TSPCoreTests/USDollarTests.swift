@@ -78,6 +78,22 @@ final class USDollarTests: XCTestCase {
         XCTAssertNil(Portfolio.stocksTab(for: "etf"))
     }
 
+    /// A gold fund filed as "other" is listed on Mutual funds, so its row on Gold and silver opens Mutual funds, not
+    /// Stocks (#35). The rule and the pages' own lists agree for every kind.
+    func testEachKindOpensThePageThatListsIt() {
+        XCTAssertEqual(Portfolio.page(forHolding: "other"), .funds)
+        XCTAssertEqual(Portfolio.page(forHolding: "etf"), .funds)
+        XCTAssertEqual(Portfolio.page(forHolding: "mutual_fund"), .funds)
+        XCTAssertEqual(Portfolio.page(forHolding: "gold_bond"), .stocks(tab: "in"))
+        XCTAssertEqual(Portfolio.page(forHolding: "stock_us"), .stocks(tab: "us"))
+        for kind in Portfolio.stockKinds {
+            if case .stocks = Portfolio.page(forHolding: kind) {} else { XCTFail("\(kind) is listed on Stocks") }
+        }
+        for kind in Portfolio.fundKinds { XCTAssertEqual(Portfolio.page(forHolding: kind), .funds, kind) }
+        XCTAssertTrue(Set(Portfolio.stockKinds).isDisjoint(with: Portfolio.fundKinds))
+        XCTAssertNil(Portfolio.page(forHolding: "something new"), "a kind no page lists opens nothing")
+    }
+
     func testDollarsWithoutCents() {
         XCTAssertEqual(Money.dollars(1_234.5), "$1,234.50")
         XCTAssertEqual(Money.dollars(1_234.5, cents: false), "$1,235")
