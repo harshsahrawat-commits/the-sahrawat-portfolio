@@ -62,6 +62,19 @@ final class ComingUpTests: XCTestCase {
         XCTAssertEqual(ComingUp.when(daysAway: 10, date: "2026-11-24"), Dates.short("2026-11-24"))
     }
 
+    /// For one person, a property's tax is their share, as on the Properties page (it once gave the whole bill).
+    func testPropertyTaxIsThePersonsShare() {
+        let flat = Property(id: 9, name: "Made Up Flat", kind: "flat", city: nil, address: nil, area: nil, areaUnit: nil, boughtOn: nil,
+                            cost: nil, value: nil, valueDate: nil, rentMonthly: nil, tenant: nil, propertyTaxYearly: 20_000, taxDue: "2026-12-01",
+                            note: nil, owners: [PropertyOwner(personId: 1, share: 50), PropertyOwner(personId: 2, share: 50)])
+        func tax(_ person: Int?) -> Double? {
+            ComingUp.items(today: today, deposits: [], policies: [], loans: [], unreadLoans: [], properties: [flat], person: person).first?.amount
+        }
+        XCTAssertEqual(tax(nil), 20_000)
+        XCTAssertEqual(tax(1), 10_000)
+        XCTAssertNil(tax(3), "not theirs, not on their list")
+    }
+
     func testOnlyTheNextSixtyDaysInDateOrder() {
         let list = items(policies: [policy(1, due: "2027-01-13", ends: nil), policy(2, due: "2027-01-14", ends: nil),
                                     policy(3, due: "2026-11-13", ends: nil)],

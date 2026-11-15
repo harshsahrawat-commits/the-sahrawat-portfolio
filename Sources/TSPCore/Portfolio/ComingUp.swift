@@ -45,7 +45,9 @@ public enum ComingUp {
         }
         for pr in properties where pr.share(for: person) > 0 {
             if let d = pr.taxDue, soon(d) {
-                items.append(.init(id: "pt\(pr.id)", icon: "prop", title: "\(pr.name) property tax", date: d, amount: pr.propertyTaxYearly))
+                // For one person, their share of the tax, as on the Properties page.
+                items.append(.init(id: "pt\(pr.id)", icon: "prop", title: "\(pr.name) property tax", date: d,
+                                   amount: pr.propertyTaxYearly.map { $0 * pr.share(for: person) }))
             }
         }
         return items.sorted { $0.date < $1.date }
