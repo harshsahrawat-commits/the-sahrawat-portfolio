@@ -95,20 +95,29 @@ struct MainLayout: View {
                         SampleBanner().padding(.horizontal, 24).padding(.top, 16)
                     }
                     // The top bar runs the full width, above the panel too, so the bell is always at the far right.
-                    TopBar(wide: wide, panelOpen: wide && needsOpen, showPanel: $showPanelPopover) {
+                    // On the Your Chats screen the right-hand tile is hidden (you are already in a chat), so the bell
+                    // opens "Needs you" as a popover, as in a narrow window.
+                    let panelHere = wide && !app.chatScreen
+                    TopBar(wide: panelHere, panelOpen: panelHere && needsOpen, showPanel: $showPanelPopover) {
                         needsOpen.toggle()
                     }
                         .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 14)
                     HStack(alignment: .top, spacing: 0) {
-                        ScrollView {
-                            content
-                                .padding(.horizontal, 24).padding(.bottom, 32).padding(.top, 4)
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                        if app.chatScreen {
+                            ChatScreen()
+                                .padding(.horizontal, 24).padding(.bottom, 20).padding(.top, 4)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ScrollView {
+                                content
+                                    .padding(.horizontal, 24).padding(.bottom, 32).padding(.top, 4)
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: .infinity)
                         // Opens and closes the way the left menu does: its width eases between 0 and 384 while the
                         // panel inside keeps its size, so it slides out from under the edge instead of jumping.
-                        if wide {
+                        if panelHere {
                             SidePanel()
                                 .frame(width: 360)
                                 .padding(.top, 4).padding(.bottom, 16).padding(.trailing, 24)
@@ -126,7 +135,7 @@ struct MainLayout: View {
             // Widening the window past the point where the panel fits closes the small popover, and the panel shows
             // instead, so "Needs you" never appears twice.
             .onChange(of: wide) { _, isWide in
-                if isWide && showPanelPopover { showPanelPopover = false; needsOpen = true }
+                if isWide && showPanelPopover && !app.chatScreen { showPanelPopover = false; needsOpen = true }
             }
         }
         .overlay(alignment: .bottom) {
@@ -173,6 +182,8 @@ struct NavRail: View {
     @EnvironmentObject var app: AppState
     @AppStorage("tsp.navWide") private var wide = true
     @State private var hoveredNav: Screen?
+    @State private var hoveredChats = false
+    @State private var chatRows = 0
 
     var body: some View {
         VStack(alignment: wide ? .leading : .center, spacing: 0) {
@@ -186,17 +197,35 @@ struct NavRail: View {
             }
             .padding(.top, 28).padding(.horizontal, wide ? 16 : 0)
             if !wide { toggle.padding(.top, 10) }
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 4) {
-                    ForEach(Screen.allCases) { s in item(s) }
+            ScrollViewReader { menu in
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 4) {
+                        ForEach(Screen.allCases) { s in
+                            item(s)
+                            // "Your Chats" sits under Home, so it shows in any window, folded or not.
+                            if s == .home && app.assistantOn { chatsItem }
+                        }
+                        YourChatsList(wide: wide) { rows in
+                            // A chat added or removed while Your Chats is open keeps the list in view.
+                            if rows != chatRows { chatRows = rows; if app.chatScreen { showChats(menu) } }
+                        }
+                        .id("chats")
+                    }
+                    .padding(.top, 14).padding(.bottom, 14).padding(.horizontal, wide ? 12 : 0)
                 }
-                .padding(.top, 14).padding(.bottom, 14).padding(.horizontal, wide ? 12 : 0)
+                // The chat list is below the pages, so opening Your Chats brings it into view.
+                .onChange(of: app.chatScreen) { _, open in if open { showChats(menu) } }
             }
         }
         .frame(width: wide ? 212 : 88)
         .frame(maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .trailing) { Rectangle().fill(Color.ink).frame(width: 2) }
         .animation(.easeOut(duration: 0.18), value: wide)
+    }
+
+    func showChats(_ menu: ScrollViewProxy) {
+        guard wide else { return }
+        withAnimation(.easeOut(duration: 0.2)) { menu.scrollTo("chats", anchor: UnitPoint(x: 0.5, y: 0.25)) }
     }
 
     var toggle: some View {
@@ -210,17 +239,32 @@ struct NavRail: View {
     }
 
     func item(_ s: Screen) -> some View {
-        let on = app.screen == s
-        let shape = RoundedRectangle(cornerRadius: 12)
-        return Button {
+        navRow(icon: s.icon, title: s.title, on: app.screen == s && !app.chatScreen, hovered: hoveredNav == s) {
             app.screen = s
             app.openProperty = nil
-        } label: {
+            app.chatScreen = false
+        }
+        .onHover { inside in hoveredNav = inside ? s : (hoveredNav == s ? nil : hoveredNav) }
+        .animation(.easeOut(duration: 0.12), value: hoveredNav)
+    }
+
+    /// Opens the Your Chats screen, keeping the chat already open there.
+    var chatsItem: some View {
+        navRow(icon: "spark", title: "Your Chats", on: app.chatScreen, hovered: hoveredChats) {
+            app.openChat(AppState.chatsModel.chat)
+        }
+        .onHover { hoveredChats = $0 }
+        .animation(.easeOut(duration: 0.12), value: hoveredChats)
+    }
+
+    func navRow(icon: String, title: String, on: Bool, hovered: Bool, action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return Button(action: action) {
             HStack(spacing: 12) {
-                Icon(name: s.icon, size: 22)
+                Icon(name: icon, size: 22)
                     .frame(width: wide ? 26 : 50, height: 26)
                 if wide {
-                    Text(s.title).font(.tsp(15.5, on ? 800 : 650)).lineLimit(1).minimumScaleFactor(0.85)
+                    Text(title).font(.tsp(15.5, on ? 800 : 650)).lineLimit(1).minimumScaleFactor(0.85)
                     Spacer(minLength: 0)
                 }
             }
@@ -230,15 +274,13 @@ struct NavRail: View {
             .background(shape.fill(on ? Color.lime : Color.clear)
                 .background(shape.fill(on ? Color.ink : .clear).offset(x: 2, y: 2)))
             .overlay(shape.strokeBorder(on ? Color.ink : .clear, lineWidth: 2))
-            .background(shape.fill(Color.track).opacity(hoveredNav == s && !on ? 1 : 0))
+            .background(shape.fill(Color.track).opacity(hovered && !on ? 1 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { inside in hoveredNav = inside ? s : (hoveredNav == s ? nil : hoveredNav) }
         .pointerStyle(.link)
-        .animation(.easeOut(duration: 0.12), value: hoveredNav)
-        .help(wide ? "" : s.title)
-        .accessibilityLabel(s.title)
+        .help(wide ? "" : title)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

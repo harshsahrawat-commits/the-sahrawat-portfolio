@@ -20,6 +20,11 @@ public struct DemoAssistant: AssistantModel {
             }
             return try await say(Self.summary(of: text), onText)
         }
+        // A typed "yes" or "no": the app's question is answered with its buttons, not in words.
+        let words = question.split { !$0.isLetter }
+        if !words.isEmpty, words.count <= 3, words.contains(where: { ["yes", "no", "ok", "okay", "haan", "sure"].contains(String($0)) }) {
+            return try await say("To answer the app's question, press Yes or No on its card. Typing here doesn't change anything. (This is the sample family's stand-in assistant, not Claude.)", onText)
+        }
         if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
         }
