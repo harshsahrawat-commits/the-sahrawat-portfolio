@@ -33,8 +33,9 @@ final class MemoryPageTests: XCTestCase {
     func testListFilterAndSearch() async throws {
         let s = try await make()
         let flat = try await s.engine.store.add("properties", ["name": "Flat in Pune", "kind": "flat"], label: "Add property")
+        let chat = try await s.engine.db.insert("chats", ["title": "Made-up chat"])
         let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 10th",
-                                                         details: NoteDetails(why: "Her salary comes on the 1st"), source: "chat:5", by: .agent, on: "2026-01-01"))
+                                                         details: NoteDetails(why: "Her salary comes on the 1st"), source: "chat:\(chat)", by: .agent, on: "2026-01-01"))
         let home = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The family moved to Gurugram", source: "page", by: .you, on: "2026-03-01"))
         let plan = try saved(try await s.memory.remember(person: s.arjun, kind: .plan, body: "Arjun wants to sell the flat in Pune",
                                                           details: NoteDetails(link: NoteLink(.property, flat), lookAgainOn: "2027-01-01"),
@@ -50,7 +51,7 @@ final class MemoryPageTests: XCTestCase {
         XCTAssertTrue(all[0].from.hasPrefix("Edited by you on the page, "), all[0].from)
         XCTAssertTrue(all[0].byYou)
         XCTAssertTrue(all[2].from.hasPrefix("From a chat, "), all[2].from)
-        XCTAssertEqual(all[2].chat, 5)
+        XCTAssertEqual(all[2].chat, chat)
         XCTAssertNil(all[1].chat)
         XCTAssertFalse(all[2].byYou)
 
@@ -122,6 +123,42 @@ final class MemoryPageTests: XCTestCase {
         let id = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The car is blue", source: "chat", by: .agent, on: "2026-01-01"))
         try await s.page.edit(id, wording: "The car is red")
         XCTAssertEqual(s.call.bodies.count, 1)
+    }
+
+    /// An edit or fix that changes nothing is skipped: no new version, no "fixed by you", and no check paid.
+    func testAChangeThatChangesNothingIsSkipped() async throws {
+        let s = try await make()
+        let id = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The car is blue", details: NoteDetails(why: "Riya chose it"),
+                                                       source: "chat", by: .agent, on: "2026-05-02"))
+        try await s.page.edit(id, wording: "The car is blue  ", why: "", whyNot: " ")
+        try await s.page.edit(id, wording: "The car is blue", why: "Riya chose it")
+        try await s.page.fix(id, wording: " The car is blue")
+        let history = try await s.memory.history(id)
+        XCTAssertEqual(history.versions.map(\.validFrom), ["2026-05-02"])
+        XCTAssertEqual(history.edits.map(\.action), ["remember"])
+        XCTAssertTrue(s.call.bodies.isEmpty)
+        let items = try await s.page.items()
+        XCTAssertFalse(items[0].byYou)
+    }
+
+    /// Where a note came from and what it points at, told apart.
+    func testWhereFromAndWhatItIsAbout() async throws {
+        let s = try await make()
+        let chat = try await s.engine.db.insert("chats", ["title": "Made-up chat"])
+        let salary = try await s.engine.store.add("accounts", ["kind": "bank", "institution": "Example Bank", "name": "Salary account", "number": "XXXX4321"], label: "Add account")
+        let savings = try await s.engine.store.add("accounts", ["kind": "bank", "institution": "Example Bank", "number": "XXXX8765"], label: "Add account")
+        let daily = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The rent is paid on the 5th", source: "daily", by: .agent, on: "2026-04-01"))
+        try await s.memory.correct(daily, to: "The rent is paid on the 7th")
+        let gone = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "Riya likes tea", source: "chat:999", by: .agent, on: "2026-04-02"))
+        let here = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "Riya likes coffee", source: "chat:\(chat)", by: .agent, on: "2026-04-03"))
+        let a = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "Salary comes here", details: NoteDetails(link: NoteLink(.account, salary)), source: "chat", by: .agent, on: "2026-04-04"))
+        let b = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "Savings stay here", details: NoteDetails(link: NoteLink(.account, savings)), source: "chat", by: .agent, on: "2026-04-05"))
+        let items = Dictionary(try await s.page.items().map { ($0.id, $0) }, uniquingKeysWith: { x, _ in x })
+        XCTAssertTrue(items[daily]?.from.hasSuffix("fixed by you") ?? false, items[daily]?.from ?? "")
+        XCTAssertNil(items[gone]?.chat, "a deleted chat can't be opened")
+        XCTAssertEqual(items[here]?.chat, chat)
+        XCTAssertEqual(items[a]?.link, "Salary account ••4321")
+        XCTAssertEqual(items[b]?.link, "Example Bank account ••8765")
     }
 
     func testRemoveForGood() async throws {

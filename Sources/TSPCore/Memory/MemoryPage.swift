@@ -34,8 +34,8 @@ public struct MemoryPage: Sendable {
         self.today = today
     }
 
-    struct MemoryOff: LocalizedError {
-        var errorDescription: String? { "Memory is off right now, so notes can't be shown or changed." }
+    public struct MemoryOff: LocalizedError {
+        public var errorDescription: String? { "Memory is off right now, so notes can't be shown or changed." }
     }
 
     func memory() throws -> MemoryStore {
@@ -58,11 +58,15 @@ public struct MemoryPage: Sendable {
         notes.sort { ($0.validFrom, $0.noteId) > ($1.validFrom, $1.noteId) }
         let names = Dictionary(try await engine.store.people().map { ($0.id, $0.label) }, uniquingKeysWith: { a, _ in a })
         let corrected = try await memory.versionsYouCorrected()
+        // A chat can be opened only while it is still there.
+        var chats: Set<Int> = []
+        for id in Set(notes.compactMap { Self.chat($0.source) }) where try await engine.store.db.scalarInt(
+            "select count(*)::int from chats where id = $1", [.int(id)]) == 1 { chats.insert(id) }
         var items: [Item] = []
         for n in notes {
             let byYou = n.changedBy == .you || corrected.contains("\(n.noteId) \(n.validFrom)")
             items.append(Item(note: n, about: n.personId.flatMap { names[$0] } ?? "Household", link: try await linkName(n.link),
-                              from: Self.from(n, byYou: byYou), chat: Self.chat(n.source), byYou: byYou))
+                              from: Self.from(n, byYou: byYou), chat: Self.chat(n.source).flatMap { chats.contains($0) ? $0 : nil }, byYou: byYou))
         }
         return items
     }
@@ -74,6 +78,8 @@ public struct MemoryPage: Sendable {
         let memory = try memory()
         let text = try MemoryStore.checked(wording)
         let why = try Self.blankAsNil(why).map(MemoryStore.checked), whyNot = try Self.blankAsNil(whyNot).map(MemoryStore.checked)
+        // Nothing would change (an empty why keeps the old one): no new version, and no check paid.
+        if let now = try await current(memory, noteId), now.body == text, why == nil || why == now.why, whyNot == nil || whyNot == now.whyNot { return }
         try await check.check(wording: text, why: why, whyNot: whyNot, origin: .page)
         try await memory.change(noteId, to: text, details: NoteDetails(why: why, whyNot: whyNot), source: "page", by: .you, on: today())
     }
@@ -83,8 +89,17 @@ public struct MemoryPage: Sendable {
     public func fix(_ noteId: Int, wording: String) async throws {
         let memory = try memory()
         let text = try MemoryStore.checked(wording)
+        // The same wording is no fix: nothing is written, and the note doesn't become Harsh's.
+        if let now = try await current(memory, noteId), now.body == text { return }
         try await check.check(wording: text, origin: .page)
         try await memory.correct(noteId, to: text, on: today())
+    }
+
+    /// The version true today, or else the latest.
+    func current(_ memory: MemoryStore, _ noteId: Int) async throws -> MemoryNote? {
+        let day = today()
+        let versions = try await memory.history(noteId).versions
+        return versions.first { $0.validFrom <= day && ($0.validUntil.map { day < $0 } ?? true) } ?? versions.last
     }
 
     /// The real delete, after Harsh's "Remove for good?": every version and edit goes, with the clean-up and fingerprint
@@ -101,14 +116,16 @@ public struct MemoryPage: Sendable {
     /// Where a note came from, in words.
     static func from(_ n: MemoryNote, byYou: Bool) -> String {
         let day = Dates.short(n.validFrom)
+        let origin: String
         switch n.source.split(separator: ":").first.map(String.init) ?? n.source {
         case "page": return "Edited by you on the page, \(day)"
-        case "chat": return byYou ? "From a chat, \(day), fixed by you" : "From a chat, \(day)"
-        case "daily": return "From the daily run, \(day)"
-        case "document": return "From a document, \(day)"
-        case "email": return "From an email, \(day)"
-        default: return day
+        case "chat": origin = "From a chat, \(day)"
+        case "daily": origin = "From the daily run, \(day)"
+        case "document": origin = "From a document, \(day)"
+        case "email": origin = "From an email, \(day)"
+        default: origin = day
         }
+        return byYou ? origin + ", fixed by you" : origin
     }
 
     static func chat(_ source: String) -> Int? {
@@ -123,7 +140,8 @@ public struct MemoryPage: Sendable {
         let sql: String
         switch link.kind {
         case .holding: sql = "select name from holdings where id = $1"
-        case .account: sql = "select institution || ' account' as name from accounts where id = $1"
+        // Its own name, or its bank's, with the last four characters of its number, so two accounts at one bank differ.
+        case .account: sql = "select coalesce(nullif(name, ''), institution || ' account') || coalesce(' ••' || right(number, 4), '') as name from accounts where id = $1"
         case .property: sql = "select name from properties where id = $1"
         case .goal: return nil
         }

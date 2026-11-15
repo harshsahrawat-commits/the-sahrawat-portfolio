@@ -48,7 +48,8 @@ enum Snapshots {
                 if ids.count >= 2 { model.filter = .person(ids[1]); await shot("memory-filter.png") }
                 model.filter = .household; await shot("memory-household.png")
                 model.filter = .everyone; model.words = "Gurugram"; await shot("memory-search.png")
-                model.words = ""; await model.reload(page)
+                // The page reloads on its own when the words change; wait for it to settle on the whole list.
+                model.words = ""; try? await Task.sleep(nanoseconds: 1_500_000_000); await model.reload(page)
                 if let m = item("Mother prefers") {
                     model.edit(m); model.editing?.wording = "Mother is fine with some index funds now"
                     try? await Task.sleep(nanoseconds: 1_200_000_000); captureSheet(to: out.appendingPathComponent("memory-edit.png"))
@@ -69,7 +70,7 @@ enum Snapshots {
                     model.removing = key
                     try? await Task.sleep(nanoseconds: 1_500_000_000); captureSheet(to: out.appendingPathComponent("memory-remove-ask.png"))
                     capture(to: out.appendingPathComponent("memory-remove-ask-window.png"))
-                    await model.remove(page); await shot("memory-removed.png")
+                    await model.remove(key, page); await shot("memory-removed.png")
                 }
                 if let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) { w.setContentSize(NSSize(width: 1100, height: 820)) }
                 await shot("memory-narrow.png")

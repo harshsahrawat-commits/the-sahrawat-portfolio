@@ -13,6 +13,8 @@ final class MemoryModel: ObservableObject {
     @Published var off = false
     @Published var loaded = false
     @Published var problem: String?
+    /// Bumped by each reload and by a reset, so only the newest reload's list is shown.
+    private var generation = 0
 
     /// What Harsh is typing in the edit box. A refused save keeps it, with the reason.
     struct Draft: Identifiable {
@@ -27,12 +29,22 @@ final class MemoryModel: ObservableObject {
     }
 
     func reload(_ page: MemoryPage) async {
+        generation += 1
+        let mine = generation
         do {
-            items = try await page.items(filter, words: words)
+            let found = try await page.items(filter, words: words)
+            guard mine == generation else { return }
+            items = found
             off = false
-        } catch {
+            problem = nil
+        } catch is MemoryPage.MemoryOff {
+            guard mine == generation else { return }
             items = []
             off = true
+        } catch {
+            // A reload stopped by a newer one says nothing; any other failure says so, without calling memory off.
+            guard mine == generation, !(error is CancellationError), !Task.isCancelled else { return }
+            problem = "The notes couldn't be read just now: \(error.localizedDescription)"
         }
         loaded = true
     }
@@ -59,14 +71,16 @@ final class MemoryModel: ObservableObject {
             await reload(page)
             await after()
         } catch {
-            d.saving = false
-            d.error = error.localizedDescription
-            if editing?.id == d.id { editing = d }
+            // Only the error and the button change: whatever was typed, also while the check ran, stays.
+            if editing?.id == d.id {
+                editing?.saving = false
+                editing?.error = error.localizedDescription
+            }
         }
     }
 
-    func remove(_ page: MemoryPage) async {
-        guard let item = removing else { return }
+    /// Removes the note the "Remove for good?" box was about (passed in, since closing the box clears `removing`).
+    func remove(_ item: MemoryPage.Item, _ page: MemoryPage) async {
         removing = nil
         do {
             try await page.remove(item.id)
@@ -78,6 +92,7 @@ final class MemoryModel: ObservableObject {
     }
 
     func reset() {
+        generation += 1
         items = []; filter = .everyone; words = ""; editing = nil; removing = nil; off = false; loaded = false; problem = nil
     }
 }
@@ -117,8 +132,8 @@ struct MemoryView: View {
         }
         .sheet(item: $model.editing) { _ in NoteEditor(model: model).environmentObject(app) }
         .confirmationDialog("Remove for good?", isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }),
-                            presenting: model.removing) { _ in
-            Button("Remove", role: .destructive) { Task { await model.remove(app.memoryPage) } }
+                            presenting: model.removing) { item in
+            Button("Remove", role: .destructive) { Task { await model.remove(item, app.memoryPage) } }
             Button("Keep it", role: .cancel) { model.removing = nil }
         } message: { _ in Text("This can't be undone.") }
         .task(id: "\(app.refresh)-\(model.filter)-\(model.words)") { await model.reload(app.memoryPage) }
@@ -212,7 +227,12 @@ struct NoteEditor: View {
             FieldRow(label: "What") { box(\.wording, lines: 2...5) }
             FieldRow(label: "Why") { box(\.why, lines: 1...3) }.opacity(fixing ? 0.4 : 1).disabled(fixing)
             FieldRow(label: "Why not") { box(\.whyNot, lines: 1...3) }.opacity(fixing ? 0.4 : 1).disabled(fixing)
-            Toggle(isOn: Binding(get: { fixing }, set: { model.editing?.fixing = $0 })) {
+            // A fix changes only the wording: turning it on puts Why and Why not back as they are, so no edit to them is
+            // lost unseen.
+            Toggle(isOn: Binding(get: { fixing }, set: { on in
+                model.editing?.fixing = on
+                if on, let note = model.editing?.item.note { model.editing?.why = note.why ?? ""; model.editing?.whyNot = note.whyNot ?? "" }
+            })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Fixing a mistake").font(.bodyStrong)
                     Text("Replaces the wording instead of keeping the old one as history. The wrong wording is kept in this note's list of fixes, so the assistant never saves it again.")
