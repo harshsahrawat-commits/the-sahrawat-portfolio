@@ -128,14 +128,15 @@ public final class Store: @unchecked Sendable {
         try await db.rows(Loan.self, "select * from loans where ($1::int is null or person_id = $1) order by outstanding desc", [Self.person(person)])
     }
 
-    /// The watchlist: items still watched first, then the ones bought or stopped, newest first within each.
+    /// The watchlist: items still watched first, then the ones bought or stopped, newest first within each. An item
+    /// for nobody in particular is the family's, so it shows for each person too.
     public func watchlist(person: Int?) async throws -> [WatchItem] {
         try await db.rows(WatchItem.self, """
         select id, kind, name, code, locality, city, person_id, note, target_price::float8 as target_price,
                last_price::float8 as last_price, last_price_date::text as last_price_date, added_on::text as added_on, active,
                bought_on::text as bought_on
-        from watchlist where ($1::int is null or person_id = $1)
-        order by active desc, added_on desc, id desc
+        from watchlist where ($1::int is null or person_id = $1 or person_id is null)
+        order by (active and bought_on is null) desc, added_on desc, id desc
         """, [Self.person(person)])
     }
 

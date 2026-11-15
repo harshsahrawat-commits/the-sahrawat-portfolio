@@ -6,7 +6,7 @@ public enum Schema {
     public static let loggedTables = [
         "people", "accounts", "balances", "holdings", "transactions", "investment_txns", "fixed_deposits",
         "ppf_accounts", "metals", "insurance_policies", "properties", "property_owners", "property_papers",
-        "loans", "review_items", "category_rules",
+        "loans", "review_items", "category_rules", "watchlist",
     ]
 
     public static let migrations: [String] = [migration1, migration2, migration3, migration4, migration5]
@@ -34,13 +34,12 @@ public enum Schema {
       created_at timestamptz not null default now(),
       check (kind in ('share', 'fund', 'gold', 'property_area', 'other'))
     );
-    create trigger watchlist_log after insert or update or delete on watchlist for each row execute function tsp_log_change();
 
     create table chats (
       id serial primary key,
       title text,                         -- a few words from the first question
       started_on_page text,               -- the page a chat began on in the Ask tab; null when begun in Your Chats
-      person_id int references people(id) on delete set null,  -- whose figures were showing when it began
+      person_id int,                      -- whose figures were showing when it began (a note, not a link)
       data_version bigint,                -- the change log's position when last answered, to tell when figures changed
       created_at timestamptz not null default now(),
       updated_at timestamptz not null default now()
@@ -57,10 +56,14 @@ public enum Schema {
       unique (chat_id, seq),
       check (role in ('user', 'assistant', 'system'))
     );
-    -- Messages are never edited: a chat only grows.
+    -- A chat only grows: a message is never changed, and goes only when its whole chat is deleted (the cascade runs
+    -- after the chat row is gone, so it passes this check).
     create or replace function tsp_messages_only_grow() returns trigger language plpgsql as $$
-    begin raise exception 'Chat messages are never changed'; end $$;
-    create trigger chat_messages_only_grow before update on chat_messages for each row execute function tsp_messages_only_grow();
+    begin
+      if tg_op = 'DELETE' and not exists (select 1 from chats where id = old.chat_id) then return old; end if;
+      raise exception 'Chat messages are never changed';
+    end $$;
+    create trigger chat_messages_only_grow before update or delete on chat_messages for each row execute function tsp_messages_only_grow();
 
     create table assistant_changes (
       id serial primary key,
@@ -79,8 +82,8 @@ public enum Schema {
       published_at timestamptz,
       fetched_at timestamptz not null default now(),
       text text,
-      holding_id int references holdings(id) on delete set null,
-      watchlist_id int references watchlist(id) on delete set null,
+      holding_id int,                     -- plain numbers, not links: a deleted holding or item can come back with Undo,
+      watchlist_id int,                   -- and its news with it; reading leaves out the ones that are gone
       relevant boolean,
       kind text,
       importance int,                     -- 1 to 10
@@ -594,6 +597,16 @@ public enum Schema {
         "create trigger \(table)_log after insert or update or delete on \(table) for each row execute function tsp_log_change();"
     }
 
+    /// Gives every logged table that exists its change-log trigger, if it doesn't have one yet: the first migration's
+    /// tables, and any logged table a later migration adds (such as the watchlist).
+    static func addMissingTriggers(_ tx: Tx) async throws {
+        for t in loggedTables {
+            let exists = try await tx.scalarInt("select count(*)::int from pg_class where relname = $1 and relkind = 'r'", [.text(t)]) ?? 0
+            let has = try await tx.scalarInt("select count(*)::int from pg_trigger where tgname = $1", [.text("\(t)_log")]) ?? 0
+            if exists > 0 && has == 0 { try await tx.execute(triggerSQL(for: t)) }
+        }
+    }
+
     /// Applies any migrations not yet run.
     public static func migrate(_ db: DB) async throws {
         try await db.execute("create table if not exists meta (key text primary key, value text not null)")
@@ -601,9 +614,7 @@ public enum Schema {
         for (index, sql) in migrations.enumerated() where index + 1 > current {
             try await db.transaction { tx in
                 for statement in splitStatements(sql) { try await tx.execute(statement) }
-                if index == 0 {
-                    for t in loggedTables { try await tx.execute(triggerSQL(for: t)) }
-                }
+                try await addMissingTriggers(tx)
                 try await tx.execute("insert into meta(key, value) values ('schema_version', $1) on conflict (key) do update set value = excluded.value",
                                      [.text(String(index + 1))])
             }

@@ -8,14 +8,11 @@ struct WatchlistView: View {
     @State private var items: [WatchItem] = []
     @State private var editing: EditTarget?
 
-    static let kinds: [String: (label: String, icon: String)] = [
-        "share": ("Share", "chartUp"), "fund": ("Mutual fund", "funds"), "gold": ("Gold", "gold"),
-        "property_area": ("Property area", "prop"), "other": ("Other", "doc"),
-    ]
+    static let icons = ["share": "chartUp", "fund": "funds", "gold": "gold", "property_area": "prop", "other": "doc"]
 
     var body: some View {
-        let watching = items.filter(\.active)
-        let done = items.filter { !$0.active }
+        let watching = items.filter(\.isWatching)
+        let done = items.filter { !$0.isWatching }
         VStack(alignment: .leading, spacing: 20) {
             PageHeader(title: "Watchlist") {
                 AddButton { editing = EditTarget(recordId: nil, values: newValues(app, ["kind": "share", "active": "true"])) }
@@ -33,7 +30,7 @@ struct WatchlistView: View {
                 }
                 if !watching.isEmpty { section("Watching", watching) }
                 if !done.isEmpty { section("Bought or stopped", done) }
-                Text("Names and codes only ever go out for prices and news; what you note here stays on the Mac.")
+                Text("Prices and news look things up by name and code, and a property area by its locality and city only.")
                     .font(.small).foregroundStyle(Color.muted)
             }
         }
@@ -56,9 +53,9 @@ struct WatchlistView: View {
     }
 
     func row(_ item: WatchItem) -> some View {
-        let kind = Self.kinds[item.kind] ?? ("Other", "doc")
+        let kind = (label: WatchItem.kinds.first { $0.key == item.kind }?.label ?? "Other", icon: Self.icons[item.kind] ?? "doc")
         return ListRow {
-            IconBox(name: kind.icon, fill: item.active ? .lime : .paper, size: 36)
+            IconBox(name: kind.icon, fill: item.isWatching ? .lime : .paper, size: 36)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(item.name).font(.bodyStrong).lineLimit(1)
@@ -76,7 +73,7 @@ struct WatchlistView: View {
             VStack(alignment: .trailing, spacing: 4) {
                 if let t = item.targetPrice { Text("Buy at \(Money.full(t, paise: t != t.rounded()))").font(.tsp(13, 800)).lineLimit(1).fixedSize() }
                 if let b = item.boughtOn { Chip(text: "Bought \(Dates.short(b))", fill: .lime, size: 11).fixedSize() }
-                else if !item.active { Chip(text: "Stopped", size: 11).fixedSize() }
+                else if !item.isWatching { Chip(text: "Stopped", size: 11).fixedSize() }
                 Text("Added \(Dates.short(item.addedOn))").font(.tsp(11.5, 700)).foregroundStyle(Color.muted).lineLimit(1).fixedSize()
             }
         }

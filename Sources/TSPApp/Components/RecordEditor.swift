@@ -275,8 +275,7 @@ enum Specs {
 
     /// A watchlist item. A property area takes the locality and city only, never a house or plot number.
     static let watchlist = RecordSpec(table: "watchlist", title: "Watchlist item", fields: [
-        .init(key: "kind", label: "What it is", kind: .choice([("share", "Share"), ("fund", "Mutual fund"), ("gold", "Gold"),
-                                                                 ("property_area", "Property area"), ("other", "Other")])),
+        .init(key: "kind", label: "What it is", kind: .choice(WatchItem.kinds.map { ($0.key, $0.label) })),
         .init(key: "name", label: "Name", required: true),
         .init(key: "code", label: "Code", hint: "For a share or fund: INFY.NS, or the fund's ISIN"),
         .init(key: "locality", label: "Locality", hint: "For a property area, such as Sector 150"),

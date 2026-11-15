@@ -23,7 +23,7 @@ final class AgentTablesTests: XCTestCase {
         var list = try await store.watchlist(person: nil)
         XCTAssertEqual(list.count, 2)
         let v1 = try await store.watchlist(person: me).map(\.name)
-        XCTAssertEqual(v1, ["Example Share"])
+        XCTAssertEqual(v1, ["Flat near work", "Example Share"], "the family\'s item shows for Me too")
         XCTAssertEqual(list.first { $0.id == id }?.targetPrice, 1450.5)
         XCTAssertTrue(list.allSatisfy(\.active))
 
@@ -71,6 +71,10 @@ final class AgentTablesTests: XCTestCase {
             try await db.execute("insert into chat_messages(chat_id, seq, role, content) values ($1, 2, 'robot', '[]'::jsonb)", [.int(chat)])
             XCTFail("only user, assistant and system messages")
         } catch {}
+        do {
+            try await db.execute("delete from chat_messages where id = $1", [.int(msg)])
+            XCTFail("a message goes only with its whole chat")
+        } catch {}
 
         let (batch, _) = try await db.batch("Made up change", source: "assistant") { tx in
             try await tx.insert("watchlist", ["kind": "fund", "name": "Example Fund"])
@@ -105,7 +109,7 @@ final class AgentTablesTests: XCTestCase {
         for (index, sql) in Schema.migrations.prefix(4).enumerated() {
             try await db.transaction { tx in
                 for statement in Schema.splitStatements(sql) { try await tx.execute(statement) }
-                if index == 0 { for t in Schema.loggedTables { try await tx.execute(Schema.triggerSQL(for: t)) } }
+                try await Schema.addMissingTriggers(tx)
                 try await tx.execute("insert into meta(key, value) values ('schema_version', $1) on conflict (key) do update set value = excluded.value",
                                      [.text(String(index + 1))])
             }
@@ -128,8 +132,51 @@ final class AgentTablesTests: XCTestCase {
         _ = try await db.batch("Undo", source: "undo") { tx in try await tx.scalarInt("select tsp_undo_batch($1)", [.int(batchId)]) }
         let v8 = try await db.scalarInt("select count(*)::int from fixed_deposits")
         XCTAssertEqual(v8, 0, "the old change still undoes")
+        // The watchlist, added by version 5, gets its change-log trigger on the way up.
+        _ = try await db.batch("Add made up item", source: "manual") { tx in try await tx.insert("watchlist", ["kind": "gold", "name": "Made up coin"]) }
+        let logged = try await db.scalarInt("select count(*)::int from change_log where table_name = 'watchlist'")
+        XCTAssertEqual(logged, 1)
         try await Schema.migrate(db)   // running again changes nothing
         let v9 = try await db.scalarText("select value from meta where key = 'schema_version'")
         XCTAssertEqual(v9, "5")
+    }
+
+    /// A "Bought on" date means bought, whatever the switch says; an item for nobody in particular shows for each person;
+    /// and the page's kinds are exactly the ones the database takes.
+    func testWatchingBoughtAndFamilyItems() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let me = try await store.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
+        _ = try await store.add("watchlist", ["kind": "share", "name": "Bought but switch left on", "active": true, "bought_on": "2026-11-01"], label: "made up")
+        _ = try await store.add("watchlist", ["kind": "fund", "name": "Family fund"], label: "made up")
+        let list = try await store.watchlist(person: me)
+        XCTAssertEqual(list.map(\.name), ["Family fund", "Bought but switch left on"], "the family's item shows for Me; still-watched first")
+        XCTAssertTrue(list[0].isWatching)
+        XCTAssertFalse(list[1].isWatching)
+        for kind in WatchItem.kinds.map(\.key) {
+            _ = try await store.add("watchlist", ["kind": .string(kind), "name": "Made up"], label: "made up")
+        }
+        await engine.stop()
+    }
+
+    /// A news item keeps its link when the item it's about is deleted, so Undo brings both back together.
+    func testNewsLinksSurviveDeleteAndUndo() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let item = try await store.add("watchlist", ["kind": "share", "name": "Example Share"], label: "made up")
+        let news = try await store.db.transaction { tx in
+            try await tx.insert("news_items", ["source": "nse", "url": "https://example.com/made-up", "title": "Made up news",
+                                               "watchlist_id": .number(Double(item))])
+        }
+        try await store.remove("watchlist", id: item, label: "Remove item")
+        let lastBatches = try await store.batches(limit: 1)
+        _ = try await store.undo(batch: try XCTUnwrap(lastBatches.first).id)
+        let link = try await store.db.scalarInt("select watchlist_id from news_items where id = $1", [.int(news)])
+        XCTAssertEqual(link, item)
+        let back = try await store.watchlist(person: nil)
+        XCTAssertEqual(back.map(\.id), [item])
+        await engine.stop()
     }
 }

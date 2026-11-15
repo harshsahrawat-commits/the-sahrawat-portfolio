@@ -347,4 +347,12 @@ public struct WatchItem: Codable, Identifiable, Hashable, Sendable {
     public var addedOn: String
     public var active: Bool
     public var boughtOn: String?
+
+    /// Still being watched: switched on and not bought (a "Bought on" date means it's bought, whatever the switch says).
+    public var isWatching: Bool { active && boughtOn == nil }
+
+    /// The kinds an item can be, with their words; the database takes these only.
+    public static let kinds: [(key: String, label: String)] = [
+        ("share", "Share"), ("fund", "Mutual fund"), ("gold", "Gold"), ("property_area", "Property area"), ("other", "Other"),
+    ]
 }
