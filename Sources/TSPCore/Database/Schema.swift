@@ -9,7 +9,108 @@ public enum Schema {
         "loans", "review_items", "category_rules",
     ]
 
-    public static let migrations: [String] = [migration1, migration2, migration3, migration4]
+    public static let migrations: [String] = [migration1, migration2, migration3, migration4, migration5]
+
+    /// The assistant's tables (the AI agent build plan, step 1). The watchlist is a record like any other: its changes
+    /// are logged and can be undone. Chats are not: deleting a chat removes it for good, after one check (Harsh,
+    /// 2026-11-15), and their messages are kept exactly as sent and received, never edited, because Anthropic checks
+    /// that earlier reasoning comes back unchanged.
+    static let migration5 = """
+    create table watchlist (
+      id serial primary key,
+      kind text not null,                 -- share, fund, gold, property_area, other
+      name text not null,
+      code text,                          -- shares and funds: the code price services use (INFY.NS, an ISIN)
+      locality text,                      -- a property area: locality and city only, never a house or plot number
+      city text,
+      person_id int references people(id) deferrable initially deferred,
+      note text,                          -- why it is being watched
+      target_price numeric,               -- a price you would like to buy at
+      last_price numeric,
+      last_price_date date,
+      added_on date not null default current_date,
+      active boolean not null default true,
+      bought_on date,
+      created_at timestamptz not null default now(),
+      check (kind in ('share', 'fund', 'gold', 'property_area', 'other'))
+    );
+    create trigger watchlist_log after insert or update or delete on watchlist for each row execute function tsp_log_change();
+
+    create table chats (
+      id serial primary key,
+      title text,                         -- a few words from the first question
+      started_on_page text,               -- the page a chat began on in the Ask tab; null when begun in Your Chats
+      person_id int references people(id) on delete set null,  -- whose figures were showing when it began
+      data_version bigint,                -- the change log's position when last answered, to tell when figures changed
+      created_at timestamptz not null default now(),
+      updated_at timestamptz not null default now()
+    );
+
+    create table chat_messages (
+      id bigserial primary key,
+      chat_id int not null references chats(id) on delete cascade,
+      seq int not null,
+      role text not null,                 -- user, assistant, system (a short note such as today's date)
+      content jsonb not null,             -- the content blocks exactly as sent or received
+      model text,
+      created_at timestamptz not null default now(),
+      unique (chat_id, seq),
+      check (role in ('user', 'assistant', 'system'))
+    );
+    -- Messages are never edited: a chat only grows.
+    create or replace function tsp_messages_only_grow() returns trigger language plpgsql as $$
+    begin raise exception 'Chat messages are never changed'; end $$;
+    create trigger chat_messages_only_grow before update on chat_messages for each row execute function tsp_messages_only_grow();
+
+    create table assistant_changes (
+      id serial primary key,
+      batch_id bigint not null references batches(id),
+      chat_id int references chats(id) on delete set null,
+      message_id bigint references chat_messages(id) on delete set null,
+      reason text,                        -- why, in the assistant's words, so History can show "because you said ..."
+      created_at timestamptz not null default now()
+    );
+
+    create table news_items (
+      id serial primary key,
+      source text not null,               -- bse, nse, sebi, rbi, mint, et, google_news, web
+      url text not null unique,
+      title text not null,
+      published_at timestamptz,
+      fetched_at timestamptz not null default now(),
+      text text,
+      holding_id int references holdings(id) on delete set null,
+      watchlist_id int references watchlist(id) on delete set null,
+      relevant boolean,
+      kind text,
+      importance int,                     -- 1 to 10
+      plain_line text
+    );
+
+    create table daily_briefs (
+      id serial primary key,
+      day date not null unique,
+      text text not null,
+      model text,
+      created_at timestamptz not null default now(),
+      seen_at timestamptz
+    );
+
+    create table ai_costs (
+      id bigserial primary key,
+      at timestamptz not null default now(),
+      purpose text not null,              -- question, think_harder, title, news_sort, brief, research
+      model text not null,
+      input_tokens int not null default 0,
+      output_tokens int not null default 0,
+      cache_read_tokens int not null default 0,
+      cache_write_tokens int not null default 0,
+      web_searches int not null default 0,
+      dollars numeric not null,
+      chat_id int references chats(id) on delete set null
+    );
+    create index ai_costs_at on ai_costs(at);
+    """
 
     /// The weekly reading (Harsh, 2026-11-13): uploaded files wait ("waiting") and are sent together to Claude's batch
     /// service on Sunday evening at half price ("batched" while out; "reread" while waiting for the stronger model). A run is a batch at Anthropic; round 1 is the first

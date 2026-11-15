@@ -330,3 +330,21 @@ public struct NetWorthPoint: Codable, Hashable, Sendable {
     public var liabilities: Double
     public var net: Double { assets - liabilities }
 }
+
+/// Something on the "planning to buy" watchlist (the AI agent build plan, section 4).
+public struct WatchItem: Codable, Identifiable, Hashable, Sendable {
+    public var id: Int
+    public var kind: String                 // share, fund, gold, property_area, other
+    public var name: String
+    public var code: String?
+    public var locality: String?
+    public var city: String?
+    public var personId: Int?
+    public var note: String?
+    public var targetPrice: Double?
+    public var lastPrice: Double?
+    public var lastPriceDate: String?
+    public var addedOn: String
+    public var active: Bool
+    public var boughtOn: String?
+}

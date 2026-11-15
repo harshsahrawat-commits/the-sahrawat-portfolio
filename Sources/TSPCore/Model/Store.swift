@@ -128,6 +128,17 @@ public final class Store: @unchecked Sendable {
         try await db.rows(Loan.self, "select * from loans where ($1::int is null or person_id = $1) order by outstanding desc", [Self.person(person)])
     }
 
+    /// The watchlist: items still watched first, then the ones bought or stopped, newest first within each.
+    public func watchlist(person: Int?) async throws -> [WatchItem] {
+        try await db.rows(WatchItem.self, """
+        select id, kind, name, code, locality, city, person_id, note, target_price::float8 as target_price,
+               last_price::float8 as last_price, last_price_date::text as last_price_date, added_on::text as added_on, active,
+               bought_on::text as bought_on
+        from watchlist where ($1::int is null or person_id = $1)
+        order by active desc, added_on desc, id desc
+        """, [Self.person(person)])
+    }
+
     public func properties() async throws -> [Property] {
         try await db.rows(Property.self, """
         select p.*, coalesce((select json_agg(json_build_object('personId', o.person_id, 'share', o.share)) from property_owners o where o.property_id = p.id), '[]'::json) as owners
