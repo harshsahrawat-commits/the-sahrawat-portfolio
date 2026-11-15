@@ -9,8 +9,8 @@ import Foundation
 ///
 /// Messages are saved only in states Claude accepts as the end of a chat, so a failure part way never leaves a chat
 /// that can't be continued: a question with its notes is saved together with the first answer to it, a tool request
-/// together with its results, and a note waits for the answer that follows it. If a request fails or Claude declines,
-/// that step's messages are not saved; what it cost is.
+/// together with its results, and a note waits for the answer that follows it. If a request fails, is cut off, or
+/// Claude declines or says nothing, that step's messages are not saved; what it cost is.
 public struct Assistant: Sendable {
     public struct Limits: Sendable {
         /// Rounds of tools one question may use (the plan, section 7).
@@ -44,9 +44,9 @@ public struct Assistant: Sendable {
         case answered
         /// The answer reached its length limit.
         case cutShort
-        /// Claude declined to answer. Nothing of that step is saved, so the question can be asked again.
+        /// Claude declined to answer. Nothing of that step is saved.
         case declined
-        /// Claude ended without a word. Treated like a decline: nothing of that step is saved.
+        /// Claude ended without a word or a tool request. Nothing of that step is saved.
         case noAnswer
         /// The question used all its rounds of tools.
         case roundLimit
@@ -55,7 +55,7 @@ public struct Assistant: Sendable {
     public struct Outcome: Sendable {
         /// The chat; nil only when Claude declined or didn't answer the first question of a new chat, which saves nothing.
         public var chat: Int?
-        /// The words of the last answer.
+        /// The words of the final answer (empty when it was declined or had none).
         public var answer: String
         public var ending: Ending
         public var rounds: Int
@@ -91,10 +91,37 @@ public struct Assistant: Sendable {
     var db: DB { engine.db }
 
     /// Asks a question, in a chat or in a new one when `chat` is nil. `onText` gets the answer's words as they arrive.
+    ///
+    /// One question at a time in a chat: a second one while the first is still being answered is refused, so the two
+    /// never mix. If the question fails after a new chat was made for it, the error is an `AskFailure` naming that chat.
     public func ask(_ question: Question, in chat: Int? = nil, onText: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Outcome {
+        let progress = Progress()
+        defer { progress.claimed.forEach(ChatsInUse.shared.release) }
+        if let chat {
+            guard ChatsInUse.shared.claim(chat) else { throw AssistantError.chatBusy }
+            progress.claimed.append(chat)
+        }
+        do {
+            return try await answer(question, in: chat, progress: progress, onText: onText)
+        } catch {
+            if chat == nil, let made = progress.chat { throw AskFailure(chat: made, underlying: error) }
+            throw error
+        }
+    }
+
+    /// The chat a question is in, once it has one, and the chats it holds for itself.
+    final class Progress: @unchecked Sendable {
+        var chat: Int?
+        var claimed: [Int] = []
+    }
+
+    func answer(_ question: Question, in chat: Int?, progress: Progress, onText: @escaping @Sendable (String) -> Void) async throws -> Outcome {
         let text = question.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AssistantError.emptyQuestion }
         let day = today()
+        // The change history's position as the question starts: saved with the chat, so a change made while this
+        // question is answered is noted before the next one.
+        let version = try await dataVersion()
         var chatId = chat
         var history: [ChatMessage] = []
         var notes: [String] = []
@@ -104,7 +131,7 @@ public struct Assistant: Sendable {
                 throw AssistantError.chatGone
             }
             history = try await messages(in: chat)
-            if let seen = row.dataVersion, try await dataVersion() > seen { notes.append(AssistantInstructions.figuresChanged) }
+            if let seen = row.dataVersion, version > seen { notes.append(AssistantInstructions.figuresChanged) }
         }
         if Self.lastDate(in: history) != day { notes.insert(AssistantInstructions.dateNote(day), at: 0) }
         if let page = question.pageNote?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty { notes.append(page) }
@@ -119,8 +146,13 @@ public struct Assistant: Sendable {
         let context = AgentContext(engine: engine, today: day)
         var costs: [Cost] = []
         var rounds = 0
-        var answer = ""
         var dollars = 0.0
+
+        func keep(_ saved: Int) {
+            if chatId == nil, ChatsInUse.shared.claim(saved) { progress.claimed.append(saved) }
+            chatId = saved
+            progress.chat = saved
+        }
 
         while true {
             let reply: AssistantReply
@@ -139,20 +171,24 @@ public struct Assistant: Sendable {
                 costs.append(cost)
                 dollars += cost.dollars
             }
-            // A declined step, or one with nothing in it, can't be saved as an answer: an empty message is refused.
-            if reply.stopReason == "refusal" || reply.content.isEmpty {
-                try await record(costs, chat: chatId)
-                return Outcome(chat: chatId, answer: answer, ending: reply.stopReason == "refusal" ? .declined : .noAnswer,
-                               rounds: rounds, dollars: dollars)
-            }
             let message = ChatMessage(role: "assistant", content: reply.content, model: reply.model)
-            pending.append(message)
-            if !message.text.isEmpty { answer = message.text }
             let uses = message.toolUses
+            // Only a whole answer with something in it is saved. One that stopped without saying why was cut off on the
+            // way; a declined one, or one with no words and no tool request, would be refused if sent back.
+            guard let stop = reply.stopReason else {
+                try? await record(costs, chat: chatId)
+                throw AssistantError.cutOff
+            }
+            if stop == "refusal" || (message.text.isEmpty && uses.isEmpty) {
+                try await record(costs, chat: chatId)
+                let ending: Ending = stop == "refusal" ? .declined : Self.cutShort.contains(stop) ? .cutShort : .noAnswer
+                return Outcome(chat: chatId, answer: "", ending: ending, rounds: rounds, dollars: dollars)
+            }
+            pending.append(message)
             if uses.isEmpty {
-                chatId = try await save(&pending, into: &history, chat: chatId, question: question, costs: &costs)
-                let cut = ["max_tokens", "model_context_window_exceeded", "pause_turn"].contains(reply.stopReason ?? "")
-                return Outcome(chat: chatId, answer: answer, ending: cut ? .cutShort : .answered, rounds: rounds, dollars: dollars)
+                keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs))
+                return Outcome(chat: chatId, answer: message.text, ending: Self.cutShort.contains(stop) ? .cutShort : .answered,
+                               rounds: rounds, dollars: dollars)
             }
             rounds += 1
             let over = rounds > limits.rounds
@@ -161,10 +197,13 @@ public struct Assistant: Sendable {
                 : await run(uses, broken: reply.brokenInputs, context: context)
             pending.append(ChatMessage(role: "user", content: results))
             if rounds == limits.rounds { pending.append(.system(AssistantInstructions.lastRound(limits.rounds))) }
-            chatId = try await save(&pending, into: &history, chat: chatId, question: question, costs: &costs)
-            if over { return Outcome(chat: chatId, answer: answer, ending: .roundLimit, rounds: limits.rounds, dollars: dollars) }
+            keep(try await save(&pending, into: &history, chat: chatId, version: version, question: question, costs: &costs))
+            if over { return Outcome(chat: chatId, answer: message.text, ending: .roundLimit, rounds: limits.rounds, dollars: dollars) }
         }
     }
+
+    /// Stop reasons that mean the answer reached a length limit.
+    static let cutShort: Set<String> = ["max_tokens", "model_context_window_exceeded", "pause_turn"]
 
     /// A chat's messages, in order, exactly as saved.
     public func messages(in chat: Int) async throws -> [ChatMessage] {
@@ -200,31 +239,43 @@ public struct Assistant: Sendable {
     /// Saves what can be saved: every waiting message up to the last one that isn't a note, with the costs so far, in one
     /// transaction, and moves them to the chat's history for the next request. A new chat is made here, with its first
     /// saved messages. Returns the chat.
-    func save(_ pending: inout [ChatMessage], into history: inout [ChatMessage], chat: Int?, question: Question,
+    func save(_ pending: inout [ChatMessage], into history: inout [ChatMessage], chat: Int?, version: Int, question: Question,
               costs: inout [Cost]) async throws -> Int {
         let count = (pending.lastIndex { $0.role != "system" } ?? -1) + 1
         let ready = Array(pending.prefix(count))
         let toRecord = costs
-        let id = try await db.transaction { tx -> Int in
-            let id: Int
-            if let chat { id = chat } else {
-                id = try await tx.insert("chats", ["started_on_page": .from(question.page), "person_id": .from(question.person)])
+        costs.removeAll()
+        let id: Int
+        do {
+            id = try await db.transaction { tx -> Int in
+                let id: Int
+                if let chat {
+                    // Held until the transaction ends, so nothing else writes to the chat meanwhile; gone if deleted.
+                    try await tx.execute("select id from chats where id = $1 for update", [.int(chat)])
+                    guard try await tx.scalarInt("select count(*)::int from chats where id = $1", [.int(chat)]) == 1 else {
+                        throw AssistantError.chatGone
+                    }
+                    id = chat
+                } else {
+                    id = try await tx.insert("chats", ["started_on_page": .from(question.page), "person_id": .from(question.person)])
+                }
+                var seq = try await tx.scalarInt("select coalesce(max(seq), 0)::int from chat_messages where chat_id = $1", [.int(id)]) ?? 0
+                for m in ready {
+                    seq += 1
+                    try await tx.insert("chat_messages", ["chat_id": .number(Double(id)), "seq": .number(Double(seq)), "role": .string(m.role),
+                                                          "content": .array(m.content), "model": .from(m.model)])
+                }
+                for cost in toRecord { try await insert(cost, chat: id, into: tx) }
+                try await tx.execute("update chats set updated_at = now(), data_version = $2 where id = $1", [.int(id), .int(version)])
+                return id
             }
-            var seq = try await tx.scalarInt("select coalesce(max(seq), 0)::int from chat_messages where chat_id = $1", [.int(id)]) ?? 0
-            for m in ready {
-                seq += 1
-                try await tx.insert("chat_messages", ["chat_id": .number(Double(id)), "seq": .number(Double(seq)), "role": .string(m.role),
-                                                      "content": .array(m.content), "model": .from(m.model)])
-            }
-            for cost in toRecord { try await insert(cost, chat: id, into: tx) }
-            // The change history's position now, so the next question can tell whether figures changed since.
-            try await tx.execute("update chats set updated_at = now(), data_version = (select coalesce(max(id), 0) from change_log) where id = $1",
-                                 [.int(id)])
-            return id
+        } catch {
+            // Nothing was saved, but the tokens were spent: they still count (with no chat link if the chat is gone).
+            try? await record(toRecord, chat: chat)
+            throw error
         }
         history += ready
         pending.removeFirst(count)
-        costs.removeAll()
         return id
     }
 
@@ -284,11 +335,32 @@ public struct Assistant: Sendable {
 public enum AssistantError: Error, LocalizedError, Equatable {
     case emptyQuestion
     case chatGone
+    case chatBusy
+    case cutOff
 
     public var errorDescription: String? {
         switch self {
         case .emptyQuestion: "Type a question first."
         case .chatGone: "This chat has been deleted."
+        case .chatBusy: "This chat is still answering your last question."
+        case .cutOff: "Claude's answer stopped part way. Try again."
         }
     }
+}
+
+/// A question that failed after a new chat was made for it: the chat holds what was saved before the failure.
+public struct AskFailure: Error, LocalizedError {
+    public let chat: Int
+    public let underlying: Error
+    public var errorDescription: String? { underlying.localizedDescription }
+}
+
+/// The chats with a question being answered right now, so a second question in the same chat waits its turn.
+final class ChatsInUse: @unchecked Sendable {
+    static let shared = ChatsInUse()
+    private let lock = NSLock()
+    private var ids = Set<Int>()
+
+    func claim(_ id: Int) -> Bool { lock.withLock { ids.insert(id).inserted } }
+    func release(_ id: Int) { lock.withLock { _ = ids.remove(id) } }
 }
