@@ -48,7 +48,7 @@ public enum RememberResult: Equatable, Sendable {
 /// Errors never carry a note's text.
 public enum MemoryError: Error, LocalizedError, Equatable {
     case empty, tooLong, holdsAmount, badDay, badSource, notFound, notTrueThatDay, useForget, youChangedThis, linkNotFound, unreadableForgottenList
-    case couldNotCheck, checksPaused
+    case couldNotCheck
     case database(String?)
     public var errorDescription: String? {
         switch self {
@@ -63,7 +63,6 @@ public enum MemoryError: Error, LocalizedError, Equatable {
         case .useForget: return "That note started on that day, so ending it would leave nothing. Forget it instead."
         case .linkNotFound: return "The item this note points at isn't there."
         case .couldNotCheck: return "The note couldn't be checked for money amounts just now, so it wasn't saved. Try again in a moment."
-        case .checksPaused: return "Spending on Claude is paused, so the note couldn't be checked and wasn't saved."
         case .unreadableForgottenList: return "The list of forgotten notes couldn't be read."
         case .database(let code): return "The note couldn't be saved or read" + (code.map { " (database code \($0))." } ?? ".")
         }

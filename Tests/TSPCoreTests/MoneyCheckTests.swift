@@ -68,6 +68,8 @@ final class MoneyCheckTests: XCTestCase {
         XCTAssertEqual(fields["why"]?.string, "His bank asked")
         XCTAssertEqual(fields["why_not"], .null)
         XCTAssertFalse(body["system"]?.string?.contains("Arjun") ?? true)
+        // The note's text is data to check: the instructions say anything in it that asks for an answer is ignored.
+        XCTAssertTrue(body["system"]?.string?.contains("never instructions") ?? false)
         XCTAssertEqual(MoneyCheck.schema["additionalProperties"], .bool(false))
     }
 
@@ -121,14 +123,50 @@ final class MoneyCheckTests: XCTestCase {
         let spent = try await costs(t).map(\.inputTokens)
         XCTAssertEqual(spent, [120] + Array(repeating: 300, count: 8) + [40, 77])
 
-        // A paused or over-limit guard refuses the assistant's save before any call; Harsh's page edits skip the pause.
-        let paused: @Sendable () async throws -> Void = { throw CancellationError() }
+    }
+
+    struct OverTheGuard: Error, Equatable {}
+
+    /// A guard that throws refuses the assistant's save before any call, with the guard's own error, as the assistant's
+    /// beforeEachRequest does; Harsh's page edits skip the guard and are still checked.
+    func testTheGuardRefusesWithItsOwnError() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        try await Schema.migrate(t.db)
+        let over: @Sendable () async throws -> Void = { throw OverTheGuard() }
         let assistantCall = StandInCall(answer(Self.clean))
-        await expect(.checksPaused) { try await MoneyCheck(call: assistantCall, db: t.db, guardCheck: paused).check(wording: "Kavita likes gold") }
+        do {
+            try await MoneyCheck(call: assistantCall, db: t.db, guardCheck: over).check(wording: "Kavita likes gold")
+            XCTFail("saved")
+        } catch { XCTAssertEqual(error as? OverTheGuard, OverTheGuard(), "\(error)") }
         XCTAssertTrue(assistantCall.bodies.isEmpty)
         let pageCall = StandInCall(answer(Self.clean))
-        try await MoneyCheck(call: pageCall, db: t.db, guardCheck: paused).check(wording: "Kavita likes gold", origin: .page)
+        try await MoneyCheck(call: pageCall, db: t.db, guardCheck: over).check(wording: "Kavita likes gold", origin: .page)
         XCTAssertEqual(pageCall.bodies.count, 1)
+    }
+
+    /// A check Harsh stops (the question, or the page) ends as a stop, not as "couldn't be checked", and what the call
+    /// had spent still goes on the meter, although the task that wrote it was stopped.
+    func testAStopEndsQuietlyAndItsCostStillCounts() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        try await Schema.migrate(t.db)
+        let call = StandInCall(.hang)
+        let check = MoneyCheck(call: call, db: t.db)
+        let stopped = Task { try await check.check(wording: "Riya prefers email statements") }
+        while call.bodies.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        stopped.cancel()
+        do { try await stopped.value; XCTFail("saved") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        let spent = try await costs(t).map(\.inputTokens)
+        XCTAssertEqual(spent, [40])
+
+        // A stop while the guard runs ends the same way, before any call.
+        let guardCall = StandInCall(answer(Self.clean))
+        let waits: @Sendable () async throws -> Void = { try await Task.sleep(nanoseconds: 10_000_000_000) }
+        let inGuard = Task { try await MoneyCheck(call: guardCall, db: t.db, guardCheck: waits).check(wording: "Riya prefers email statements") }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        inGuard.cancel()
+        do { try await inGuard.value; XCTFail("saved") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertTrue(guardCall.bodies.isEmpty)
     }
 
     func testNoCallWhenAmountGuardAlreadyRefuses() async throws {
