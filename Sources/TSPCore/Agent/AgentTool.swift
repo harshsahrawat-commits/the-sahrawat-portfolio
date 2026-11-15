@@ -11,14 +11,17 @@ public struct AgentTool: Sendable {
     public let inputSchema: JSONValue
     /// Claude's "strict" mode, so a request always matches `inputSchema` (used on the tools that change things).
     public let strict: Bool
+    /// The tool changes records. Changes run one at a time, in the order asked, never side by side.
+    public let changes: Bool
     let run: @Sendable (ToolInput, AgentContext) async throws -> JSONValue
 
-    public init(name: String, description: String, inputSchema: JSONValue, strict: Bool = false,
+    public init(name: String, description: String, inputSchema: JSONValue, strict: Bool = false, changes: Bool = false,
                 run: @escaping @Sendable (ToolInput, AgentContext) async throws -> JSONValue) {
         self.name = name
         self.description = description
         self.inputSchema = inputSchema
         self.strict = strict
+        self.changes = changes
         self.run = run
     }
 
@@ -30,17 +33,44 @@ public struct AgentTool: Sendable {
     }
 }
 
-/// What a tool runs against: the app's own data and today's date (fixed in tests).
+/// What a tool runs against: the app's own data and today's date (fixed in tests), the chat so far, and where the
+/// round's changes are noted.
 public struct AgentContext: Sendable {
     public let engine: Engine
     public let today: String
+    /// The chat so far, this round's tool requests included, so a change that needs Harsh's yes can check he gave it.
+    public let transcript: [ChatMessage]
+    /// The changes this round made, so they can be linked to the chat once it is saved.
+    public let changes: ChangeRecorder
+    /// Set only when Harsh pressed Yes on a held change: the held change being carried out. Claude can't set it.
+    let releasing: Int?
 
-    public init(engine: Engine, today: String = Dates.today()) {
+    public init(engine: Engine, today: String = Dates.today(), transcript: [ChatMessage] = [], changes: ChangeRecorder = ChangeRecorder()) {
+        self.init(engine: engine, today: today, transcript: transcript, changes: changes, releasing: nil)
+    }
+
+    init(engine: Engine, today: String, transcript: [ChatMessage], changes: ChangeRecorder, releasing: Int?) {
         self.engine = engine
         self.today = today
+        self.transcript = transcript
+        self.changes = changes
+        self.releasing = releasing
     }
 
     var store: Store { engine.store }
+}
+
+/// The change batches made in one round of tools.
+public final class ChangeRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [Int] = []
+    private var heldIds: [Int] = []
+    public init() {}
+    func add(_ batch: Int) { lock.withLock { ids.append(batch) } }
+    func addHeld(_ id: Int) { lock.withLock { heldIds.append(id) } }
+    public var batches: [Int] { lock.withLock { ids } }
+    /// Changes held for Harsh's Yes or No in this round.
+    public var held: [Int] { lock.withLock { heldIds } }
 }
 
 /// A tool's input, with checked readers: a wrong type or an unknown name becomes a plain error Claude can read and
@@ -79,6 +109,12 @@ public struct ToolInput: Sendable {
         guard let s = try string(key) else { return nil }
         guard allowed.contains(s) else { throw ToolError.badInput("\(key) must be one of: \(allowed.joined(separator: ", "))") }
         return s
+    }
+
+    public func bool(_ key: String) throws -> Bool? {
+        guard let v = raw[key], v != .null else { return nil }
+        guard case .bool(let b) = v else { throw ToolError.badInput("\(key) must be true or false") }
+        return b
     }
 
     /// A date written as YYYY-MM-DD.
