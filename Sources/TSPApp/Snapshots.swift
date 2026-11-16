@@ -72,6 +72,17 @@ enum Snapshots {
                     capture(to: out.appendingPathComponent("memory-remove-ask-window.png"))
                     await model.remove(key, page); await shot("memory-removed.png")
                 }
+                // With the assistant paused by its monthly spending guard (#67), Harsh's own edits still go through:
+                // a made-up cost past the guard brings up the pause card in Needs you beside the page.
+                _ = try? await app.engine.db.execute("""
+                    insert into ai_costs (purpose, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, dollars)
+                    values ('question', 'made-up', 0, 0, 0, 0, 16)
+                    """, [])
+                await app.afterChange()
+                if let g = item("Gurugram") {
+                    model.edit(g); model.editing?.wording = "The family moved to Gurugram in June"
+                    await model.save(page) { await app.afterChange() }; await shot("memory-paused-edit.png")
+                }
                 if let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) { w.setContentSize(NSSize(width: 1100, height: 820)) }
                 await shot("memory-narrow.png")
                 NSApp.terminate(nil)
