@@ -169,6 +169,12 @@ enum Snapshots {
                     _ = try? await memory.remember(person: ids[1], kind: .decision, body: "Mother keeps this fund for her pension years",
                                                    details: NoteDetails(why: "It has done steadily", link: NoteLink(.holding, fund.id)),
                                                    source: "chat", by: .agent, on: "2026-08-01")
+                    // More notes on the fund than its window shows.
+                    for (day, words) in [("2026-08-10", "The fund's plan is direct, not regular"), ("2026-08-20", "Kabir looks at this fund once a year"),
+                                         ("2026-09-01", "The family adds to this fund after each bonus")] {
+                        _ = try? await memory.remember(person: nil, kind: .fact, body: words, details: NoteDetails(link: NoteLink(.holding, fund.id)),
+                                                       source: "chat", by: .agent, on: day)
+                    }
                 }
                 @MainActor func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.sheetParent == nil } }
                 // Windows put up here are taken down again, or they would hold up quitting.
@@ -217,6 +223,28 @@ enum Snapshots {
                     let editor = RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: fund.id, values: EditValues.from(fund)).environmentObject(app)
                     w.contentViewController?.presentAsSheet(NSHostingController(rootView: editor))
                     await wait(); captureSheet(to: out.appendingPathComponent("why-holding.png"))
+                    // Something typed, then the link: the window asks before anything is lost.
+                    if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }), let q = point("WHY_HOLDING_LINK") {
+                        sheet.makeKey()
+                        for type in [NSEvent.EventType.keyDown, .keyUp] {
+                            if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: sheet.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x",
+                                                        isARepeat: false, keyCode: 7) { NSApp.sendEvent(e) }
+                        }
+                        await wait(0.6)
+                        captureSheet(to: out.appendingPathComponent("why-holding-typed.png"))
+                        click(sheet, q.0, q.1)
+                        await wait()
+                        if let ask = NSApp.windows.first(where: { $0.sheetParent == sheet }), let v = ask.contentView {
+                            save(v, out.appendingPathComponent("why-holding-ask.png"))
+                            sheet.endSheet(ask)
+                        }
+                        await wait(0.6)
+                    }
+                    closeSheets(); await wait()
+                    w.contentViewController?.presentAsSheet(NSHostingController(rootView: RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: fund.id,
+                                                                                                        values: EditValues.from(fund)).environmentObject(app)))
+                    await wait()
                     if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }), let q = point("WHY_HOLDING_LINK") {
                         click(sheet, q.0, q.1)
                         await wait(2)

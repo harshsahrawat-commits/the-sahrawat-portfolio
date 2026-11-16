@@ -8,8 +8,10 @@ import TSPCore
 struct WhyBox: View {
     @EnvironmentObject var app: AppState
     let items: [MemoryPage.Item]
-    /// Runs before the memory page opens, such as closing the window the box is in.
-    var beforeOpening: () -> Void = {}
+    /// At most this many notes, newest first, and a line saying how many more there are.
+    var limit: Int? = nil
+    /// What the link does instead of opening the memory page straight away, such as a window asking first.
+    var open: (() -> Void)? = nil
 
     /// The notes for one holding or property; none when memory is off or can't be read, so nothing shows.
     @MainActor static func notes(_ app: AppState, _ link: NoteLink) async -> [MemoryPage.Item] {
@@ -19,13 +21,17 @@ struct WhyBox: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             TileHeader(icon: "file", title: "Why", iconFill: .lime) {
-                Button { beforeOpening(); app.openMemory() } label: {
+                Button { if let open { open() } else { app.openMemory() } } label: {
                     HStack(spacing: 6) { Text("Edit in What the agent remembers"); Icon(name: "right", size: 13) }
                 }
                 .buttonStyle(.smallPlain)
             }
             .padding(.bottom, 6)
-            ForEach(items) { row($0) }
+            let shown = limit.map { Array(items.prefix($0)) } ?? items
+            ForEach(shown) { row($0) }
+            if items.count > shown.count {
+                Text("\(items.count - shown.count) more in What the agent remembers").font(.small).foregroundStyle(Color.muted).padding(.top, 8)
+            }
         }
         .tile()
     }

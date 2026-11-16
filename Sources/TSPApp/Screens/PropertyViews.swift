@@ -210,12 +210,18 @@ struct PropertyDetailView: View {
                 }
             }
         }
-        // Also when the page moves straight to another property, so its notes are never another's.
+        // Also when the page moves straight to another property. Everything is shown together once it has all loaded, and
+        // a load overtaken by a newer one shows nothing, so one property's notes never show under another's name.
         .task(id: "\(app.refresh)-\(propertyId)") {
-            property = (try? await app.store.properties())?.first { $0.id == propertyId }
-            papers = (try? await app.store.papers(property: propertyId)) ?? []
-            loans = ((try? await app.store.loans(person: nil)) ?? []).filter { $0.propertyId == propertyId }
-            why = await WhyBox.notes(app, NoteLink(.property, propertyId))
+            let found = (try? await app.store.properties())?.first { $0.id == propertyId }
+            let paperList = (try? await app.store.papers(property: propertyId)) ?? []
+            let loanList = ((try? await app.store.loans(person: nil)) ?? []).filter { $0.propertyId == propertyId }
+            let notes = await WhyBox.notes(app, NoteLink(.property, propertyId))
+            guard !Task.isCancelled else { return }
+            property = found
+            papers = paperList
+            loans = loanList
+            why = notes
         }
     }
 
