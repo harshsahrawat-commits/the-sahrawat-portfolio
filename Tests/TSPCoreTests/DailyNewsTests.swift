@@ -161,4 +161,13 @@ final class DailyNewsTests: XCTestCase {
         XCTAssertEqual(outcome.brief?.lines.first?.items.first?.link, "https://example.com/sample/infosys-dividend")
         await engine.stop()
     }
+
+    /// The live news requests refuse cookies and never send any, so a site can't tie one request to the next.
+    func testNewsRequestsCarryNoCookies() {
+        let config = LiveNewsFetcher().session.configuration
+        XCTAssertEqual(config.httpCookieAcceptPolicy, .never)
+        XCTAssertFalse(config.httpShouldSetCookies)
+        XCTAssertNil(config.httpCookieStorage)
+        XCTAssertEqual(config.httpAdditionalHeaders?["User-Agent"] as? String, "PortfolioNews/0.1")
+    }
 }
