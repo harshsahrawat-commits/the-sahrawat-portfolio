@@ -142,6 +142,48 @@ final class MemoryPageTests: XCTestCase {
         XCTAssertEqual(model.items.first { $0.id == sip }?.note.body, "Riya likes her SIP on the 10th")
     }
 
+    /// The "Why" box on a property or holding page (memory step 3b): the notes true today that point at it, anyone's,
+    /// newest first; never a note about something else, one that has ended, or one that no longer points at it.
+    func testNotesLinkedToOnePropertyOrHolding() async throws {
+        let s = try await make()
+        let flat = try await s.engine.store.add("properties", ["name": "Flat in Pune", "kind": "flat"], label: "Add property")
+        let plot = try await s.engine.store.add("properties", ["name": "Plot in Nashik", "kind": "land"], label: "Add property")
+        let fund = try await s.engine.store.add("holdings", ["kind": "mutual_fund", "name": "Example Index Fund", "units": 10], label: "Add holding")
+        let other = try await s.engine.store.add("holdings", ["kind": "stock_in", "name": "Example Share", "units": 5], label: "Add holding")
+        let sell = try saved(try await s.memory.remember(person: s.arjun, kind: .plan, body: "Arjun wants to sell the flat in Pune",
+                                                          details: NoteDetails(why: "He is moving to Gurugram", whyNot: "Not before the lease ends",
+                                                                               link: NoteLink(.property, flat)), source: "chat", by: .agent, on: "2026-02-01"))
+        let rent = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The flat in Pune is let to a teacher",
+                                                          details: NoteDetails(link: NoteLink(.property, flat)), source: "chat", by: .agent, on: "2026-05-01"))
+        let old = try saved(try await s.memory.remember(person: nil, kind: .plan, body: "Paint the flat in Pune",
+                                                         details: NoteDetails(link: NoteLink(.property, flat)), source: "chat", by: .agent, on: "2025-01-01"))
+        try await s.memory.end(old, on: "2026-01-01", by: .agent)
+        let moved = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The family may build on a plot",
+                                                           details: NoteDetails(link: NoteLink(.property, flat)), source: "chat", by: .agent, on: "2026-03-01"))
+        try await s.memory.change(moved, to: "The family may build on the plot in Nashik", details: NoteDetails(link: NoteLink(.property, plot)),
+                                  source: "chat", by: .agent, on: "2026-04-01")
+        let keep = try saved(try await s.memory.remember(person: s.riya, kind: .decision, body: "Riya keeps the index fund for ten years",
+                                                          details: NoteDetails(link: NoteLink(.holding, fund)), source: "chat", by: .agent, on: "2026-06-01"))
+        _ = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The family moved to Gurugram", source: "page", by: .you, on: "2026-03-01"))
+
+        let onFlat = try await s.page.linked(to: NoteLink(.property, flat))
+        XCTAssertEqual(onFlat.map(\.id), [rent, sell])
+        XCTAssertEqual(onFlat.map(\.about), ["Household", "Me"])
+        XCTAssertEqual(onFlat.last?.note.why, "He is moving to Gurugram")
+        XCTAssertEqual(onFlat.last?.note.whyNot, "Not before the lease ends")
+        XCTAssertEqual(onFlat.last?.note.validFrom, "2026-02-01")
+        let onPlot = try await s.page.linked(to: NoteLink(.property, plot))
+        XCTAssertEqual(onPlot.map(\.note.body), ["The family may build on the plot in Nashik"])
+        let onFund = try await s.page.linked(to: NoteLink(.holding, fund))
+        XCTAssertEqual(onFund.map(\.id), [keep])
+        XCTAssertEqual(onFund.first?.about, "Sister")
+        // A holding and a property may share a number; only the kind asked for counts.
+        let sameNumber = try await s.page.linked(to: NoteLink(.holding, flat))
+        XCTAssertFalse(sameNumber.contains { $0.note.link?.kind == .property })
+        let none = try await s.page.linked(to: NoteLink(.holding, other))
+        XCTAssertTrue(none.isEmpty)
+    }
+
     // MARK: The edit box (review of #68, round 2)
 
     /// While the box checks, what Harsh types and the "Fixing a mistake" switch are refused, so what is saved is exactly
