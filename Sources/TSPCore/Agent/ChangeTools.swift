@@ -179,7 +179,7 @@ public enum ChangeTools {
 
     static let changeWatchlist = AgentTool(
         name: "change_watchlist",
-        description: "Add, edit or remove an item on the watchlist: a share, fund, gold or a property area the family is thinking of buying. Removing waits for Harsh to press Yes on the app's question. A property area is only a locality and a city, never a house or plot number.",
+        description: "Add, edit or remove an item on the watchlist: a share, fund, gold or a property area the family is thinking of buying. Removing waits for Harsh to press Yes on the app's question. A property area is only a locality and a city, never a house or plot number. On edit, null empties a field.",
         inputSchema: ToolSchema.object([
             "action": ToolSchema.choice(["add", "edit", "remove"], "What to do."),
             "id": ToolSchema.integer("For edit or remove: the item's id from find_records kind watchlist."),
@@ -215,7 +215,7 @@ public enum ChangeTools {
             return done(made, "Added \(name) to the watchlist.")
         case "edit":
             let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
-            var values = try await watchValues(input, ctx)
+            var values = try await watchValues(input, ctx, editing: true)
             if let newName = try input.string("name") { values["name"] = .string(newName) }
             guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
             if let ask = try await pastLimit("change_watchlist", input, ctx, what: {
@@ -272,19 +272,30 @@ public enum ChangeTools {
     }
 
     /// The watchlist fields given, checked, as the table's columns.
-    static func watchValues(_ input: ToolInput, _ ctx: AgentContext) async throws -> [String: JSONValue] {
+    /// On an edit, an empty value empties that field (issue 71: it used to be skipped while the tool said "Changed");
+    /// on an add it just means not given.
+    static func watchValues(_ input: ToolInput, _ ctx: AgentContext, editing: Bool = false) async throws -> [String: JSONValue] {
         var values: [String: JSONValue] = [:]
+        func emptied(_ key: String) -> Bool {
+            guard editing, let v = input.raw[key] else { return false }
+            return v == .null || v.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+        }
         if let kind = try input.choice("kind", WatchItem.kinds.map(\.key)) { values["kind"] = .string(kind) }
         for (key, column) in [("code", "code"), ("locality", "locality"), ("city", "city"), ("why", "note")] {
+            if emptied(key) { values[column] = .null; continue }
             if let v = try input.string(key) { values[column] = .string(String(v.prefix(300))) }
         }
         if input.raw["person"] != nil { values["person_id"] = .from(try await ReadTools.person(input, ctx)?.id) }
-        if let price = try input.number("buy_at") {
+        if emptied("buy_at") {
+            values["target_price"] = .null
+        } else if let price = try input.number("buy_at") {
             guard price > 0 else { throw ToolError.badInput("buy_at must be more than 0.") }
             guard price < SaveTools.tooBig else { throw ToolError.badInput("buy_at is far too large to be right.") }
             values["target_price"] = .number(price)
         }
-        if let day = try input.date("bought_on") { values["bought_on"] = .string(day) }
+        if emptied("bought_on") {
+            values["bought_on"] = .null
+        } else if let day = try input.date("bought_on") { values["bought_on"] = .string(day) }
         if let watching = try input.bool("still_watching") { values["active"] = .bool(watching) }
         return values
     }
