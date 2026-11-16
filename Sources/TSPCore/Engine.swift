@@ -369,15 +369,14 @@ public final class Engine: @unchecked Sendable {
                                    refId: nil))
             }
         }
-        // The daily news (build step 8): today's brief until it is read, each important item until it is hidden, and a
-        // card when today's news couldn't be prepared.
-        items += await DailyNews.cards(db)
         let lastBackup = (try? await store.setting("backup.last")).flatMap(Timestamp.parse)
         let anyData = ((try? await db.scalarInt("select count(*) from documents")) ?? 0) > 0
         if anyData && !isSample && (lastBackup == nil || Date().timeIntervalSince(lastBackup!) > 30 * 86400) {
             items.append(.init(id: "backup", kind: .backup, title: lastBackup == nil ? "No backup yet" : "Backup is over a month old",
                                detail: "Plug in the pen drive", refId: nil))
         }
-        return items
+        // The daily news (build step 8) comes first, as the day's freshest: today's brief until it is read, each
+        // important item until it is hidden, and a card when today's news couldn't be prepared.
+        return await DailyNews.cards(db) + items
     }
 }
