@@ -3,7 +3,8 @@ import Foundation
 /// The assistant's tools that add and edit records (the AI agent build plan, section 2, step 3, second part): deposits,
 /// holdings, accounts and balances, loans and policies, properties, and spend categories. Each change goes through
 /// `ChangeTools.change`, so it is one batch in the change history with its reason, can carry "not sure", and has Undo.
-/// Changing more than 10 records at once waits for Harsh's yes (Harsh, 2026-11-15).
+/// Once 10 records have been changed for one question, by any tool, the next change waits for Harsh's yes (Harsh,
+/// 2026-11-15 and 2026-11-16; `ChangeTools.pastLimit`).
 public enum SaveTools {
     public static let all: [AgentTool] = [saveDeposit, saveHolding, saveAccountOrBalance, saveLoanOrPolicy, saveProperty, setCategory]
 
@@ -198,7 +199,7 @@ public enum SaveTools {
     }
 
     /// Adds or edits one record of a form. Fields that belong to another form are refused rather than dropped.
-    static func addOrEdit(_ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = [], alsoAllowed: Set<String> = [],
+    static func addOrEdit(_ tool: String, _ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = [], alsoAllowed: Set<String> = [],
                           afterAdding: ((Tx, Int) async throws -> Void)? = nil) async throws -> JSONValue {
         let mine = Set(form.fields.map(\.key))
         if let stray = others.subtracting(mine).sorted().first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
@@ -218,6 +219,7 @@ public enum SaveTools {
             // A US share is in dollars unless said otherwise, as statement reading saves it.
             if form.table == "holdings", values["kind"] == "stock_us", values["currency"] == nil { values["currency"] = "USD" }
             let name = values[form.nameColumn]?.string ?? form.words
+            if let ask = try await ChangeTools.pastLimit(tool, input, ctx, what: { "Add the \(form.words) \"\(name.prefix(60))\"" }) { return ask }
             let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
                 let id = try await tx.insert(form.table, values)
                 try await afterAdding?(tx, id)
@@ -228,6 +230,9 @@ public enum SaveTools {
         let (id, name) = try await ChangeTools.existing(input, table: form.table, column: form.nameColumn, ctx: ctx)
         let values = try await values(form, input, ctx, adding: false)
         guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
+        if let ask = try await ChangeTools.pastLimit(tool, input, ctx, what: {
+            "Change \(try await ChangeTools.describe(Self.kinds[form.table] ?? "", id: id, ctx: ctx) ?? "the \(form.words) \"\(name.prefix(60))\"")"
+        }) { return ask }
         let made = try await ChangeTools.change(ctx, "Edit \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
             try await tx.update(form.table, id: id, values)
             return id
@@ -237,9 +242,13 @@ public enum SaveTools {
 
     static func tool(_ name: String, _ description: String, _ form: Form) -> AgentTool {
         AgentTool(name: name, description: description, inputSchema: schema([form]), changes: true) { input, ctx in
-            try await addOrEdit(form, input, ctx)
+            try await addOrEdit(name, form, input, ctx)
         }
     }
+
+    /// Each form's table as `ChangeTools.describe` names it, so a held edit reads as the record itself.
+    static let kinds = ["fixed_deposits": "deposit", "holdings": "holding", "accounts": "account", "loans": "loan",
+                        "insurance_policies": "insurance", "properties": "property"]
 
     // MARK: The tools
 
@@ -260,7 +269,7 @@ public enum SaveTools {
     ) { input, ctx in
         guard let what = try input.choice("what", ["loan", "policy"]) else { throw ToolError.badInput("what is needed: loan or policy.") }
         let all = Set((loan.fields + policy.fields).map(\.key))
-        return try await addOrEdit(what == "loan" ? loan : policy, input, ctx, others: all, alsoAllowed: ["what"])
+        return try await addOrEdit("save_loan_or_policy", what == "loan" ? loan : policy, input, ctx, others: all, alsoAllowed: ["what"])
     }
 
     static let saveProperty = AgentTool(
@@ -269,7 +278,7 @@ public enum SaveTools {
         inputSchema: schema([property], extra: ["owner": ToolSchema.text("For add: the one person who owns it, by label or name.")]),
         changes: true
     ) { input, ctx in
-        guard let given = input.raw["owner"], given != .null else { return try await addOrEdit(property, input, ctx, others: ["owner"]) }
+        guard let given = input.raw["owner"], given != .null else { return try await addOrEdit("save_property", property, input, ctx, others: ["owner"]) }
         guard try input.choice("action", ["add", "edit"]) == "add" else {
             throw ToolError.badInput("owner can only be given when adding. Shared owners are set on the Properties page.")
         }
@@ -277,7 +286,7 @@ public enum SaveTools {
             throw ToolError.badInput("owner must be one person in the family.")
         }
         // The property and its owner go in as one change.
-        return try await addOrEdit(property, input, ctx, alsoAllowed: ["owner"]) { tx, id in
+        return try await addOrEdit("save_property", property, input, ctx, alsoAllowed: ["owner"]) { tx, id in
             _ = try await tx.insert("property_owners", ["property_id": .number(Double(id)), "person_id": .number(Double(owner)), "share": 100])
         }
     }
@@ -307,7 +316,7 @@ public enum SaveTools {
         }
         guard action == "record_balance" else {
             if action == "edit" { try await handKept("id") }
-            return try await addOrEdit(account, input, ctx, others: ["account_id", "balance", "on"])
+            return try await addOrEdit("save_account_or_balance", account, input, ctx, others: ["account_id", "balance", "on"])
         }
         try await handKept("account_id")
         if let stray = (account.fields.map(\.key) + ["id"]).first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
@@ -317,6 +326,10 @@ public enum SaveTools {
         guard let balance = try input.number("balance") else { throw ToolError.badInput("balance is needed.") }
         guard abs(balance) < tooBig else { throw ToolError.badInput("balance is far too large to be right.") }
         guard let day = try input.date("on") else { throw ToolError.badInput("on is needed: the date of the balance.") }
+        if let ask = try await ChangeTools.pastLimit("save_account_or_balance", input, ctx, what: {
+            let which = try await ChangeTools.describe("account", id: accountId, ctx: ctx) ?? "the account at \"\(bank.prefix(60))\""
+            return "Record \(Money.full(balance, paise: balance != balance.rounded())) as the balance of \(which) on \(Dates.long(day))"
+        }) { return ask }
         let made = try await ChangeTools.change(ctx, "Balance for \(bank) on \(day)", reason: try ChangeTools.reason(input),
                                                 notSure: try input.string("not_sure"), table: "balances") { tx in
             let existing = try await tx.scalarInt("select id from balances where account_id = $1 and as_of = $2::date", [.int(accountId), .text(day)])
@@ -335,7 +348,7 @@ public enum SaveTools {
 
     static let setCategory = AgentTool(
         name: "set_category",
-        description: "Fix the category of one or more bank transactions, by their ids from find_transactions. With remember_similar, the app remembers it for that place and changes the similar ones too. Changing more than 10 transactions at once is held: the app asks Harsh with Yes and No buttons.",
+        description: "Fix the category of one or more bank transactions, by their ids from find_transactions. With remember_similar, the app remembers it for that place and changes the similar ones too. Past 10 records changed for one question, counting every tool, it is held: the app asks Harsh with Yes and No buttons.",
         inputSchema: ToolSchema.object([
             "transaction_ids": ["type": "array", "items": ["type": "integer"], "description": "The transactions' ids, at most 50."],
             "category": ToolSchema.choice(categories.sorted(), "The category. Use an income category for money in."),
@@ -381,7 +394,7 @@ public enum SaveTools {
             allowed = input.raw["counted"]?.double.flatMap { $0 >= 0 && $0 <= 1_000_000 ? Int($0) : nil } ?? manyAtOnce
         }
         var changed = 0
-        let made = try await ChangeTools.change(ctx, "Category: \(category)", reason: why, table: "transactions") { tx in
+        let made = try await ChangeTools.change(ctx, "Category: \(category)", reason: why, table: "transactions", records: 0) { tx in
             // Counted again inside the change: more matching transactions may have come in since Harsh was asked.
             let now = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: tx)
             guard now.count <= allowed else {
