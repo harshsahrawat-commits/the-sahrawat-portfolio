@@ -165,8 +165,9 @@ public final class NewsFeeds: @unchecked Sendable {
         """)
         return rows.map { r in
             let area = r.watch && r.kind == "property_area"
-            // Free text with no fixed shape: it finds news in the feeds by its name, but is never sent to Google News.
-            let freeText = r.watch && r.kind == "other"
+            // Free text with no fixed shape (an "other" holding or watchlist item, such as a private loan or a deposit):
+            // it finds news in the feeds by its name, but is never sent to Google News.
+            let freeText = r.kind == "other"
             // A property area is asked about by its locality and city only, never by whatever its name holds.
             let place = [r.locality, r.city].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
             return Target(holding: r.watch ? nil : r.id, watch: r.watch ? r.id : nil,

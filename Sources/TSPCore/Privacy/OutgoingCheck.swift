@@ -5,7 +5,8 @@ import Foundation
 /// address or UPI id, a phone number, a house or plot number, or a name from the people list.
 ///
 /// What is checked depends on what the text is. A security's name ("3M India Limited", "Sovereign Gold Bond 2023-24")
-/// is checked for personal details only. A place is sent only when every number in it is a sector, phase or stage
+/// is checked for personal details and the usual written house, plot and folio forms, but not for numbers at its start
+/// ("3M", "20 Microns"). A place is sent only when every number in it is a sector, phase or stage
 /// number or an ordinal ("Sector 150, Noida", "5th Block, Koramangala"): any other number may be a house or plot, and
 /// when unsure, nothing is sent. Anything else gets every rule. A refusal never repeats what it found.
 public struct OutgoingCheck: Sendable {
@@ -60,25 +61,33 @@ public struct OutgoingCheck: Sendable {
         (.number, #"(?:[X*•]{2,}[\s-]?)+\d{2,4}\b"#),
         (.number, #"\d(?:[\s-]?\d){8,}"#),
         (.amount, #"(?:₹|\brs\.?|\binr\b|\$|\busd\b|\beur\b|£)\s?\d"#),
-        (.amount, #"\b\d[\d,.]*\s?(?:lakhs?|lacs?|crores?|cr|l|k|thousand|million|mn|billion|bn)\b"#),
+        // "5 lakh", "45L", "1.5Cr": a figure and its unit, never a list ("Sector 2, L Block" is not "2L").
+        (.amount, #"\b\d+(?:[.,]\d+)*\s?(?:lakhs?|lacs?|crores?|cr|l|k|thousand|million|mn|billion|bn)\b"#),
         (.amount, #"\b\d{1,3}(?:,\d{2,3})+(?:\.\d+)?\b"#),
         (.amount, #"\b\d{3,}\.\d+\b"#),
     ])
 
-    /// Free text that is neither a security nor a place also meets these: shorter number runs, folio-like slashes and
-    /// house numbers in their usual written forms.
-    static let general = compile([
+    /// A security's name also meets these: a house or plot number written with its word ("Plot 45", "Flat B-12"), the
+    /// "B-12" shape, a folio's slash ("91045678/12") and five or more digits in a row. Ordinary share, fund and bond names
+    /// have none of them, so a place or a folio typed into a name (a new watchlist item opens as a share) never goes out.
+    static let written = compile([
         (.houseNumber, #"\b(?:plot|house|h\.?\s?no|flat|door|kothi|villa|apartment|apt|unit|shop|block|khasra|survey|tower|wing|floor)\b\.?\s*(?:no\.?|number|#)?\s*[A-Z]?\s?-?\d+"#),
-        (.number, #"\b\d+/\d+\b"#),
-        (.number, #"\d(?:[\s-]?\d){4,}"#),
         (.houseNumber, #"\b[A-Z]{1,2}-\d{1,4}\b"#),
+        (.number, #"\b\d+/\d+\b"#),
+        (.number, #"\d{5,}"#),
+    ])
+
+    /// Free text that is neither a security nor a place also meets these: number runs with spaces or dashes, and an
+    /// address that starts with its number.
+    static let general = compile([
+        (.number, #"\d(?:[\s-]?\d){4,}"#),
         (.houseNumber, #"^\s*[A-Z]\d{1,4}\s*,"#),
         (.houseNumber, #"^\s*\d{1,4}[A-Z]?\b[\s,]"#),
     ])
 
     /// In a place, a number is allowed only as a sector, phase or stage number, or as an ordinal ("5th", "3rd").
     static let allowedNumber = try! NSRegularExpression(
-        pattern: #"(?:\b(?:sector|sec|phase|stage)\s*-?\s*\d+[A-Z]?\b)|(?:\b\d+(?:st|nd|rd|th)\b)"#, options: [.caseInsensitive])
+        pattern: #"(?:\b(?:sector|sec|phase|stage|nh)\s*-?\s*\d+[A-Z]?\b)|(?:\b\d+(?:st|nd|rd|th)\b)"#, options: [.caseInsensitive])
     static let anyDigit = try! NSRegularExpression(pattern: #"\d"#)
 
     /// An Indian or US ISIN ("INF209K01VA7") is a fund or share code, not an account number: one whose check digit is
@@ -108,13 +117,13 @@ public struct OutgoingCheck: Sendable {
         for (refused, rule) in Self.personal where rule.firstMatch(in: withoutCodes, range: all) != nil { throw refused }
         switch kind {
         case .security:
-            break
+            for (refused, rule) in Self.written where rule.firstMatch(in: withoutCodes, range: all) != nil { throw refused }
         case .place:
             // Every number must be an allowed one: take the allowed ones out, and anything with a digit left isn't sent.
             let left = Self.allowedNumber.stringByReplacingMatches(in: withoutCodes, range: all, withTemplate: " ")
             if Self.anyDigit.firstMatch(in: left, range: NSRange(left.startIndex..., in: left)) != nil { throw Refused.houseNumber }
         case .any:
-            for (refused, rule) in Self.general where rule.firstMatch(in: withoutCodes, range: all) != nil { throw refused }
+            for (refused, rule) in Self.written + Self.general where rule.firstMatch(in: withoutCodes, range: all) != nil { throw refused }
         }
         let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
         if names.contains(where: words.contains) { throw Refused.familyName }

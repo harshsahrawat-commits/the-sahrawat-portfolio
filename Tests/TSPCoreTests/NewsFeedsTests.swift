@@ -126,6 +126,21 @@ final class NewsFeedsTests: XCTestCase {
         for (text, kind) in personal {
             for asked in [OutgoingCheck.Kind.security, .place, .any] { refuses(text, as: asked, kind) }
         }
+        // From review round 3: a place, a house or a folio typed into a security's name is refused (a new watchlist item
+        // opens as a share).
+        for (text, kind) in [("Plot 45, Sector 150, Noida", OutgoingCheck.Refused.houseNumber), ("Flat B-12 Green Park rental deposit", .houseNumber),
+                             ("Axis Bluechip Fund folio 91045678/12", .number), ("Made Up Fund 1234567", .number), ("Shop No. 7 Market", .houseNumber)] {
+            refuses(text, as: .security, kind)
+        }
+        // Ordinary share, fund and bond names, numbers and all, are sent.
+        for name in ["Axis Bluechip Fund - Direct Plan - Growth", "Parag Parikh Flexi Cap Fund - Direct Plan", "Nippon India ETF Nifty BeES",
+                     "Bajaj Finance Limited", "SBI Magnum Midcap Fund", "ICICI Prudential Equity & Debt Fund", "Mirae Asset Large Cap Fund",
+                     "Tata Motors Limited", "Apple Inc", "NVIDIA Corp", "Alphabet Inc Class A", "Berkshire Hathaway Inc Class B",
+                     "Kotak Nifty 50 Index Fund", "UTI Nifty 50 Index Fund", "Motilal Oswal Nasdaq 100 FOF", "Franklin India Bluechip Fund",
+                     "HDFC Mid-Cap Opportunities Fund", "Larsen & Toubro Limited", "Mahindra & Mahindra Limited", "Sovereign Gold Bond Scheme 2023-24 Series IV",
+                     "6.54% GS 2032", "UTI Unit Linked Insurance Plan", "Shoppers Stop Limited", "Blue Star Limited"] {
+            sends(name, as: .security)
+        }
         // Security names, numbers and all.
         for name in ["3M India Limited", "3i Infotech Limited", "20 Microns Limited", "360 ONE WAM Limited", "63 Moons Technologies Limited",
                      "Sovereign Gold Bond 2023-24 Series IV", "SGB 2023-24", "7.26% GOI 2033", "Infosys", "HDFC Bank", "INF209K01VA7",
@@ -138,7 +153,8 @@ final class NewsFeedsTests: XCTestCase {
                       "B12, Green Park", "B-12, Green Park Extension", "Plot 45, Sector 150, Noida", "Flat 3B-1201", "pincode 201301"] {
             refuses(place, as: .place, .houseNumber)
         }
-        for place in ["Sector 150, Noida", "Sector 62A, Noida", "DLF Phase 3, Gurugram", "5th Block, Koramangala, Bengaluru",
+        for place in ["Sector 150, Noida", "Sector 62A, Noida", "DLF Phase 3, Gurugram", "5th Block, Koramangala, Bengaluru", "NH-24, Ghaziabad",
+                      "Sector 2, L Block, Noida", "DLF Phase 1, K Block, Gurugram",
                       "Indiranagar, Bengaluru", "HSR Layout Sector 2, Bengaluru", "Model Town, Delhi"] {
             sends(place, as: .place)
         }
@@ -180,6 +196,11 @@ final class NewsFeedsTests: XCTestCase {
         _ = try await store.add("watchlist", ["kind": "property_area", "name": "Our plot, B-12 Green Park", "locality": "Sector 150",
                                               "city": "Noida", "active": true], label: "made up")
         _ = try await store.add("watchlist", ["kind": "other", "name": "B12, Green Park", "active": true], label: "made up")
+        // From review round 3: a place left as a share (the editor's default), a folio in a fund's name, and an "other"
+        // holding, which is never asked about at all.
+        _ = try await store.add("watchlist", ["kind": "share", "name": "Plot 45, Sector 150, Noida", "active": true], label: "made up")
+        _ = try await store.add("holdings", ["kind": "mutual_fund", "name": "Axis Bluechip Fund folio 91045678/12", "units": 1, "currency": "INR"], label: "made up")
+        _ = try await store.add("holdings", ["kind": "other", "name": "Flat B-12 Green Park rental deposit", "units": 1, "currency": "INR"], label: "made up")
         _ = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "number": "123456789012", "currency": "INR"], label: "made up")
         let standIn = StandIn(answers: Self.copies)
         let r = await NewsFeeds(db: engine.db, fetcher: standIn, pause: 0, now: now).refresh()
@@ -187,7 +208,8 @@ final class NewsFeedsTests: XCTestCase {
         let fixed = Set(NewsFeeds.feeds.filter(\.on).map(\.url.absoluteString))
         for url in asked {
             for secret in ["Testname", "9876543210", "ABCDE1234F", "123456789012", "Kabira", "Made Up Bank", "Sold Out", "Green Park", "Made Up City",
-                           "#12", "302", "Model Town", "Saket", "Sy. No", "Kh. No", "1203", "C45", "B12", "Plot 45"] {
+                           "#12", "302", "Model Town", "Saket", "Sy. No", "Kh. No", "1203", "C45", "B12", "Plot 45", "91045678", "B-12",
+                           "rental deposit"] {
                 XCTAssertFalse(url.contains(secret), "\(secret) in \(url)")
             }
             XCTAssertTrue(fixed.contains(url) || url.hasPrefix("https://news.google.com/rss/search?q="), url)
@@ -199,7 +221,8 @@ final class NewsFeedsTests: XCTestCase {
         XCTAssertEqual(googled.count, numbered.count + 4, googled.joined(separator: "\n"))
         // Each refusal names the item, on the Mac, and says why; the "other" item is simply never asked about.
         let refusals = r.problems.filter { $0.hasPrefix("No Google News look-up") }
-        XCTAssertEqual(refusals.count, houses.count + 1, refusals.joined(separator: "\n"))
+        XCTAssertEqual(refusals.count, houses.count + 3, refusals.joined(separator: "\n"))
+        XCTAssertFalse(refusals.contains { $0.contains("rental deposit") }, "an other holding is simply never asked about")
         XCTAssertTrue(refusals.contains("No Google News look-up for \"Made up area 0\": its locality and city may hold a house or plot number, so it isn't sent."),
                       refusals.joined(separator: "\n"))
         XCTAssertTrue(refusals.contains("No Google News look-up for \"Testname Traders\": its name may hold a family member's name, so it isn't sent."))
