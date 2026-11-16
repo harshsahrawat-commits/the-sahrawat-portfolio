@@ -200,8 +200,9 @@ public enum SaveTools {
 
     /// Adds or edits one record of a form. Fields that belong to another form are refused rather than dropped.
     /// `adding` is how many records an add writes (a property with its owner is two).
+    /// `alsoWords` names what an add does beyond its fields, for the app's question ("owned by Me").
     static func addOrEdit(_ tool: String, _ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = [], alsoAllowed: Set<String> = [],
-                          adding: Int = 1, afterAdding: ((Tx, Int) async throws -> Void)? = nil) async throws -> JSONValue {
+                          adding: Int = 1, alsoWords: String? = nil, afterAdding: ((Tx, Int) async throws -> Void)? = nil) async throws -> JSONValue {
         let mine = Set(form.fields.map(\.key))
         if let stray = others.subtracting(mine).sorted().first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
             throw ToolError.badInput("\(stray) isn't a field of a \(form.words).")
@@ -221,7 +222,8 @@ public enum SaveTools {
             if form.table == "holdings", values["kind"] == "stock_us", values["currency"] == nil { values["currency"] = "USD" }
             let name = values[form.nameColumn]?.string ?? form.words
             if let ask = try await ChangeTools.pastLimit(tool, input, ctx, records: adding, what: {
-                "Add the \(form.words) \"\(name.prefix(60))\" (\(try await changeWords(form, values, ctx, editing: false)))"
+                let words = [try await changeWords(form, values, ctx, editing: false), alsoWords].compactMap { $0 }.joined(separator: ", ")
+                return "Add the \(form.words) \"\(name.prefix(60))\" (\(words))"
             }) { return ask }
             let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table,
                                                     records: adding) { tx in
@@ -253,7 +255,7 @@ public enum SaveTools {
     }
 
     /// What a change sets, in plain words for the app's question, so Harsh's Yes approves what he can see: "put in
-    /// ₹1,000, rate 7%", or for an edit "rate to 7%". At most six fields, then "and more".
+    /// ₹1,000, rate 7%", for an edit "rate to 7%", and for an emptied field "start date removed".
     static func changeWords(_ form: Form, _ values: [String: JSONValue], _ ctx: AgentContext, editing: Bool, id: Int? = nil) async throws -> String {
         let names = try await ReadTools.names(ctx)
         // A US share's money is in dollars: the one given, or the one the holding already has.
@@ -261,58 +263,126 @@ public enum SaveTools {
         if form.table == "holdings", values["currency"] == nil, let id {
             dollars = try await ctx.store.db.scalarText("select currency from holdings where id = $1", [.int(id)]) == "USD"
         }
-        // Up to four decimals with no trailing zeros, never turned into a whole number.
-        func plain(_ v: Double) -> String {
-            var t = String(format: "%.4f", v)
-            while t.hasSuffix("0") { t.removeLast() }
-            if t.hasSuffix(".") { t.removeLast() }
-            return t
-        }
         var parts: [String] = []
         // An add's name is already in the question.
         for f in form.fields where editing || f.column != form.nameColumn {
             guard let v = values[f.column] else { continue }
-            let label = fieldWords[f.key] ?? f.key.replacingOccurrences(of: "_", with: " ")
-            let to = editing ? " to" : ""
+            let w = phrases(f, table: form.table)
+            if v == .null {
+                parts.append(w.cleared)
+                continue
+            }
+            let shown: String
             switch f.kind {
-            case _ where v == .null:
-                if case .person = f.kind { parts.append("for the family") } else { parts.append("\(label) cleared") }
-            case .person:
-                parts.append("for \(v.double.flatMap { names[Int($0)] } ?? "the family")")
-            case .bool:
-                parts.append(f.key == "closed" ? (v == .bool(true) ? "marked closed" : "marked open") : "\(label)\(to) \(v == .bool(true) ? "yes" : "no")")
-            case .choice:
-                let word = choiceWords(form, f.key, v.string ?? "")
-                // A kind or a currency reads best on its own: "home loan", "in US dollars".
-                // Other choices read as the new state: "interest paid at the end", "premium paid every six months".
-                parts.append(f.key == "kind" ? word : f.key == "currency" ? "in \(word)" : "\(label) \(word)")
-            case .money:
-                let figure = v.double.map { dollars ? Money.dollars($0) : Money.full($0, paise: $0 != $0.rounded()) } ?? "?"
-                parts.append("\(label)\(to) \(figure)")
-            case .rate: parts.append("\(label)\(to) \(v.double.map { "\(plain($0))%" } ?? "?")")
-            case .number: parts.append("\(label)\(to) \(v.double.map(plain) ?? "?")")
-            case .day: parts.append("\(label)\(to) day \(v.double.map(plain) ?? "?") of the month")
-            case .date: parts.append("\(label)\(to) \(v.string.map(Dates.long) ?? "?")")
+            case .money: shown = v.double.map { dollars ? Money.dollars($0) : Money.full($0, paise: $0 != $0.rounded()) } ?? "?"
+            case .rate: shown = v.double.map { "\(plainNumber($0))%" } ?? "?"
+            case .number: shown = v.double.map(plainNumber) ?? "?"
+            case .day: shown = v.double.map { "day \(plainNumber($0)) of the month" } ?? "?"
+            case .date: shown = v.string.map(plainDate) ?? "?"
+            case .bool: shown = v == .bool(true) ? "yes" : "no"
+            case .person: shown = v.double.flatMap { names[Int($0)] } ?? "the family"
             case .property:
                 var words = "a property"
                 if let n = v.double, let d = try await ChangeTools.describe("property", id: Int(n), ctx: ctx) { words = d }
-                parts.append("\(label)\(to) \(words)")
-            case .text: parts.append("\(label)\(to) \"\((v.string ?? "").prefix(40))\"")
+                shown = words
+            case .choice: shown = choiceWords(form, f.key, v.string ?? "")
+            case .text: shown = "\"\((v.string ?? "").prefix(40))\""
             }
+            parts.append(editing ? w.edit(shown) : w.add(shown))
         }
-        if parts.count > 6 { parts = Array(parts.prefix(6)) + ["and more"] }
+        // Every field is named, so a Yes never approves something the question left out.
         return parts.isEmpty ? "no details" : parts.joined(separator: ", ")
     }
 
-    /// Plain words for a field in the app's questions, where its key doesn't read well on its own.
-    static let fieldWords = [
-        "put_in": "put in", "at_maturity": "at maturity", "interest_paid": "interest paid", "start": "starts", "maturity": "matures",
-        "avg_price": "average price", "total_paid": "total paid", "units_as_of": "units counted on", "isin": "ISIN",
-        "still_owed": "still owed", "as_of": "owed as of", "emi": "monthly payment", "emi_day": "paid on", "property_id": "for",
-        "cover": "cover", "how_often": "premium paid", "next_due": "next premium due", "cash_value": "cash value",
-        "area_unit": "area in", "bought_on": "bought on", "worth_on": "worth as of", "rent_a_month": "rent a month",
-        "property_tax_a_year": "property tax a year", "tax_due": "tax due",
-    ]
+    /// Up to four decimals with no trailing zeros, never turned into a whole number.
+    static func plainNumber(_ v: Double) -> String {
+        var t = String(format: "%.4f", v)
+        while t.hasSuffix("0") { t.removeLast() }
+        if t.hasSuffix(".") { t.removeLast() }
+        return t
+    }
+
+    /// Dates read as in the record's own description ("Friday 1 January 2027"), so one question never mixes two styles.
+    static func plainDate(_ iso: String) -> String { Dates.long(iso) }
+
+    /// How one field reads in the app's question: in an add ("paid on day 5 of the month"), in an edit ("payment day
+    /// to day 5 of the month") and when an edit empties it ("no longer linked to a property").
+    struct Phrases {
+        let add: (String) -> String
+        let edit: (String) -> String
+        let cleared: String
+    }
+
+    static func phrases(_ f: Field, table: String) -> Phrases {
+        // The usual shape: a label in an add, a name for the field in an edit, and "removed" when emptied.
+        func usual(_ label: String, _ noun: String) -> Phrases {
+            Phrases(add: { "\(label) \($0)" }, edit: { "\(noun) to \($0)" }, cleared: "\(noun) removed")
+        }
+        func custom(add: @escaping (String) -> String, _ noun: String) -> Phrases {
+            Phrases(add: add, edit: { "\(noun) to \($0)" }, cleared: "\(noun) removed")
+        }
+        switch f.key {
+        case "person":
+            return table == "insurance_policies"
+                ? Phrases(add: { "covering \($0)" }, edit: { "person covered to \($0)" }, cleared: "person covered to the family")
+                : Phrases(add: { "for \($0)" }, edit: { "owner to \($0)" }, cleared: "owner to the family")
+        case "kind": return Phrases(add: { $0 }, edit: { "kind to \($0)" }, cleared: "kind removed")
+        case "currency": return Phrases(add: { "in \($0)" }, edit: { "currency to \($0)" }, cleared: "currency removed")
+        case "closed": return Phrases(add: { $0 == "yes" ? "marked closed" : "marked open" }, edit: { $0 == "yes" ? "marked closed" : "marked open" }, cleared: "marked open")
+        case "bank": return usual("bank", "bank")
+        case "put_in": return usual("put in", "deposit amount")
+        case "rate": return usual("rate", "rate")
+        case "start": return usual("started", "start date")
+        case "maturity": return usual("matures", "maturity date")
+        case "at_maturity": return custom(add: { "\($0) at maturity" }, "amount at maturity")
+        case "interest_paid":
+            return Phrases(add: { "interest \($0)" }, edit: { "interest to be \($0)" }, cleared: "interest payout removed")
+        case "name": return usual("name", "name")
+        case "symbol": return usual("ticker", "ticker")
+        case "isin": return usual("ISIN", "ISIN")
+        case "units": return usual("units", "units")
+        case "avg_price": return usual("average price", "average price")
+        case "total_paid": return usual("total paid", "total paid")
+        case "plan" where table == "holdings": return custom(add: { "\($0) plan" }, "plan")
+        case "plan": return usual("plan", "plan name")
+        case "metal": return custom(add: { "holding \($0)" }, "metal")
+        case "units_as_of":
+            return Phrases(add: { "units counted on \($0)" }, edit: { "units counted on \($0) instead" }, cleared: "units date removed")
+        case "number": return usual("number", "number")
+        case "note": return usual("note", "note")
+        case "lender": return usual("lender", "lender")
+        case "still_owed": return usual("still owed", "amount still owed")
+        case "as_of": return usual("owed as of", "date of the amount owed")
+        case "borrowed": return usual("borrowed", "amount borrowed")
+        case "emi": return usual("monthly payment", "monthly payment")
+        case "emi_day": return usual("paid on", "payment day")
+        case "ends": return usual("ends", "end date")
+        case "property_id":
+            return Phrases(add: { "for \($0)" }, edit: { "linked to \($0)" }, cleared: "no longer linked to a property")
+        case "insurer": return usual("insurer", "insurer")
+        case "cover": return usual("cover", "cover")
+        case "premium": return usual("premium", "premium")
+        case "how_often":
+            return Phrases(add: { "premium \($0)" }, edit: { "premium to be \($0)" }, cleared: "premium timing removed")
+        case "next_due": return usual("next premium due", "next premium date")
+        case "cash_value": return usual("cash value", "cash value")
+        case "city": return custom(add: { "in \($0)" }, "city")
+        case "address": return usual("address", "address")
+        case "area": return usual("area", "area")
+        case "area_unit": return custom(add: { "measured in \($0)" }, "area unit")
+        case "bought_on": return usual("bought", "date bought")
+        case "paid": return usual("paid", "price paid")
+        case "worth": return usual("worth", "worth")
+        case "worth_on": return usual("worth as of", "date of the worth")
+        case "rent_a_month": return custom(add: { "rent \($0) a month" }, "monthly rent")
+        case "tenant": return usual("tenant", "tenant")
+        case "property_tax_a_year": return custom(add: { "property tax \($0) a year" }, "yearly property tax")
+        case "tax_due": return usual("tax due", "tax due date")
+        default:
+            let label = f.key.replacingOccurrences(of: "_", with: " ")
+            return usual(label, label)
+        }
+    }
 
     /// Plain words for a choice the app stores as a key ("stock_us", "half_yearly"), in the form it belongs to.
     static func choiceWords(_ form: Form, _ key: String, _ value: String) -> String {
@@ -325,9 +395,10 @@ public enum SaveTools {
                                             "gold_bond": "gold bond", "bond": "bond", "other": "other holding"]
         case ("properties", "kind"): words = ["other": "other property"]
         case (_, "currency"): words = ["INR": "rupees", "USD": "US dollars"]
-        case (_, "interest_paid"): words = ["cumulative": "at the end", "monthly": "monthly", "quarterly": "every three months", "yearly": "yearly"]
-        case (_, "how_often"): words = ["yearly": "yearly", "half_yearly": "every six months", "quarterly": "every three months",
-                                         "monthly": "monthly", "single": "once"]
+        case (_, "interest_paid"): words = ["cumulative": "paid at the end", "monthly": "paid monthly", "quarterly": "paid every three months",
+                                            "yearly": "paid yearly"]
+        case (_, "how_often"): words = ["yearly": "paid yearly", "half_yearly": "paid every six months", "quarterly": "paid every three months",
+                                         "monthly": "paid monthly", "single": "paid once"]
         case (_, "area_unit"): words = ["sqft": "square feet", "sqm": "square metres", "acre": "acres", "gaj": "gaj", "bigha": "bigha"]
         default: words = [:]
         }
@@ -366,11 +437,13 @@ public enum SaveTools {
         guard try input.choice("action", ["add", "edit"]) == "add" else {
             throw ToolError.badInput("owner can only be given when adding. Shared owners are set on the Properties page.")
         }
-        guard let owner = try await ReadTools.person(ToolInput(["person": given]), ctx)?.id else {
+        guard let person = try await ReadTools.person(ToolInput(["person": given]), ctx) else {
             throw ToolError.badInput("owner must be one person in the family.")
         }
+        let owner = person.id
         // The property and its owner go in as one change.
-        return try await addOrEdit("save_property", property, input, ctx, alsoAllowed: ["owner"], adding: 2) { tx, id in
+        return try await addOrEdit("save_property", property, input, ctx, alsoAllowed: ["owner"], adding: 2,
+                                   alsoWords: "owned in full by \(person.label)") { tx, id in
             _ = try await tx.insert("property_owners", ["property_id": .number(Double(id)), "person_id": .number(Double(owner)), "share": 100])
         }
     }
@@ -415,7 +488,7 @@ public enum SaveTools {
         let notSure = try input.string("not_sure")
         if let ask = try await ChangeTools.pastLimit("save_account_or_balance", input, ctx, what: {
             let which = try await ChangeTools.describe("account", id: accountId, ctx: ctx) ?? "the account at \"\(bank.prefix(60))\""
-            return "Record \(Money.full(balance, paise: balance != balance.rounded())) as the balance of \(which) on \(Dates.long(day))"
+            return "Record \(Money.full(balance, paise: balance != balance.rounded())) as the balance of \(which) on \(plainDate(day))"
         }) { return ask }
         let made = try await ChangeTools.change(ctx, "Balance for \(bank) on \(day)", reason: why, notSure: notSure, table: "balances") { tx in
             let existing = try await tx.scalarInt("select id from balances where account_id = $1 and as_of = $2::date", [.int(accountId), .text(day)])

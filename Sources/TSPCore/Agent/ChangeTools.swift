@@ -238,26 +238,35 @@ public enum ChangeTools {
         }
     }
 
-    /// What a watchlist change sets, in plain words for the app's question.
+    /// What a watchlist change sets, in plain words for the app's question: in an add, in an edit, and when an edit
+    /// empties a field.
     static func watchWords(_ values: [String: JSONValue], _ ctx: AgentContext, editing: Bool) async throws -> String {
         let names = try await ReadTools.names(ctx)
-        let labels: [(String, String)] = [("name", "name"), ("kind", "kind"), ("code", "code"), ("locality", "locality"), ("city", "city"),
-                                          ("note", "why"), ("person_id", "for"), ("target_price", "buy at"), ("bought_on", "bought on"),
-                                          ("active", "still watching")]
         var parts: [String] = []
-        // An add's name is already in the question.
-        for (column, label) in labels where editing || column != "name" {
-            guard let v = values[column] else { continue }
-            let shown: String
-            switch column {
-            case "target_price": shown = v.double.map { Money.full($0, paise: $0 != $0.rounded()) } ?? "?"
-            case "bought_on": shown = v.string.map(Dates.long) ?? "?"
-            case "person_id": shown = v.double.flatMap { names[Int($0)] } ?? "the family"
-            case "active": shown = v == .bool(true) ? "yes" : "no"
-            case "kind": shown = WatchItem.kinds.first { $0.key == v.string }?.label ?? (v.string ?? "?")
-            default: shown = "\"\((v.string ?? "").prefix(40))\""
+        for column in ["name", "kind", "code", "locality", "city", "note", "person_id", "target_price", "bought_on", "active"] {
+            guard let v = values[column], editing || column != "name" else { continue }
+            let text = "\"\((v.string ?? "").prefix(40))\""
+            switch (column, v) {
+            case ("person_id", .null): parts.append("now for the family")
+            case ("person_id", _): parts.append("\(editing ? "now for" : "for") \(v.double.flatMap { names[Int($0)] } ?? "the family")")
+            case ("active", _): parts.append(v == .bool(true) ? (editing ? "watched again" : "being watched") : "no longer watched")
+            case (_, .null):
+                if column == "target_price" { parts.append("no price to buy at"); break }
+                let noun = ["code": "code", "locality": "locality", "city": "city", "note": "reason", "bought_on": "date bought"][column] ?? column
+                parts.append("\(noun) removed")
+            case ("kind", _):
+                let word = (WatchItem.kinds.first { $0.key == v.string }?.label ?? (v.string ?? "")).lowercased()
+                parts.append(editing ? "kind to \(word)" : word)
+            case ("target_price", _):
+                let price = v.double.map { Money.full($0, paise: $0 != $0.rounded()) } ?? "?"
+                parts.append(editing ? "to buy at \(price) instead" : "to buy at \(price)")
+            case ("bought_on", _):
+                let day = v.string.map(SaveTools.plainDate) ?? "?"
+                parts.append(editing ? "date bought to \(day)" : "bought \(day)")
+            case ("note", _): parts.append(editing ? "reason to \(text)" : "because \(text)")
+            case ("name", _): parts.append("name to \(text)")
+            default: parts.append(editing ? "\(column) to \(text)" : "\(column) \(text)")
             }
-            parts.append(editing ? "\(label) to \(shown)" : "\(label) \(shown)")
         }
         return parts.isEmpty ? "no details" : parts.joined(separator: ", ")
     }

@@ -82,7 +82,7 @@ final class CountAllChangesTests: XCTestCase {
         r = await runner.run("change_watchlist", input: ["action": "add", "kind": "share", "name": "Made Up Share 5", "reason": "x"], context: question)
         XCTAssertNotNil(held(r), r.content)
         let watchAsk = try await engine.db.scalarText("select ask from held_changes where id = $1", [.int(try XCTUnwrap(held(r)))])
-        XCTAssertEqual(watchAsk, "Add \"Made Up Share 5\" to the watchlist (kind Share)? The assistant has already changed 10 records for this question.")
+        XCTAssertEqual(watchAsk, "Add \"Made Up Share 5\" to the watchlist (share)? The assistant has already changed 10 records for this question.")
         let rate = try await engine.db.scalarDouble("select rate::float8 from fixed_deposits where id = $1", [.int(fd)])
         XCTAssertNil(rate, "nothing past 10 changed")
         let open = try await engine.db.scalarText("select status from review_items where id = $1", [.int(review)])
@@ -164,7 +164,7 @@ final class CountAllChangesTests: XCTestCase {
                                                   "how_often": "half_yearly", "reason": "x"])
         XCTAssertEqual(q, "Add the insurance policy \"Made Up Insurer\" (term life policy, premium paid every six months)" + tail)
         q = try await ask("save_property", ["action": "add", "name": "Made Up Plot", "kind": "plot", "area": 200, "area_unit": "gaj", "reason": "x"])
-        XCTAssertEqual(q, "Add the property \"Made Up Plot\" (plot, area 200, area in gaj)" + tail)
+        XCTAssertEqual(q, "Add the property \"Made Up Plot\" (plot, area 200, measured in gaj)" + tail)
 
         // Edits: a US share's price in dollars from the holding itself, and an emptied person is the family.
         let us = try await store.add("holdings", ["kind": "stock_us", "name": "Example US Share", "units": 10, "currency": "USD"], label: "made up")
@@ -172,7 +172,7 @@ final class CountAllChangesTests: XCTestCase {
         XCTAssertTrue(q.hasSuffix(": average price to $160.00" + tail), q)
         let fd = try await store.add("fixed_deposits", ["bank": "Made Up Bank", "principal": 5000], label: "made up")
         q = try await ask("save_deposit", ["action": "edit", "id": .number(Double(fd)), "person": .null, "interest_paid": "cumulative", "reason": "x"])
-        XCTAssertTrue(q.hasSuffix(": interest paid at the end, for the family" + tail), q)
+        XCTAssertTrue(q.hasSuffix(": interest to be paid at the end, owner to the family" + tail), q)
         for word in ["stock_us", "half_yearly", "emi day", "_"] { XCTAssertFalse(q.contains(word), q) }
         await engine.stop()
     }
