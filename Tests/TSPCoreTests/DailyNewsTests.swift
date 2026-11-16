@@ -170,4 +170,92 @@ final class DailyNewsTests: XCTestCase {
         XCTAssertNil(config.httpCookieStorage)
         XCTAssertEqual(config.httpAdditionalHeaders?["User-Agent"] as? String, "PortfolioNews/0.1")
     }
+
+    /// A fixed answer, whatever is asked, to put odd numbers and lines in front of the run.
+    struct Fixed: ClaudeCall {
+        let sort: String
+        let brief: String
+        var delay: Double = 0
+        func send(_ body: JSONValue) async throws -> StreamCollector.Answer {
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            let text = body["model"]?.string == ModelMix.haiku.id ? sort : brief
+            return StreamCollector.Answer(text: text, usage: TokenUsage(), model: body["model"]?.string, stopReason: "end_turn")
+        }
+    }
+
+    /// From the self-check: a huge or broken item number from Claude is left out, never a crash; an item listed twice
+    /// counts once; a brief line that points at no real item isn't shown.
+    func testOddAnswersFromClaude() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        try await engine.db.execute("insert into news_items(source, url, title, holding_id) values ('bse', 'https://example.com/a', 'Example Share Ltd - A', (select id from holdings limit 1))")
+        let found = try await engine.db.scalarInt("select id from news_items")
+        let id = try XCTUnwrap(found)
+        let sort = """
+        {"items": [{"id": 1e23, "relevant": true, "kind": "other", "importance": 9, "plain_line": "huge"},
+                   {"id": 3.7, "relevant": true, "kind": "other", "importance": 9, "plain_line": "broken"},
+                   {"id": \(id), "relevant": true, "kind": "other", "importance": 9, "plain_line": "first"},
+                   {"id": \(id), "relevant": false, "kind": "other", "importance": 1, "plain_line": "second"}]}
+        """
+        let brief = #"{"headline": "Today's news: made up", "lines": [{"text": "Sell everything today", "items": [999999]}, {"text": "Real line", "items": [\#(id)]}]}"#
+        let feeds = NewsFeeds(db: engine.db, fetcher: NewsFeedsTests.StandIn(answers: [:]))
+        let news = DailyNews(db: engine.db, call: Fixed(sort: sort, brief: brief), feeds: feeds, now: now)
+        let outcome = try await news.run()
+        XCTAssertEqual(outcome.sorted, 1, "each item once")
+        let line = try await engine.db.scalarText("select plain_line from news_items where id = $1", [.int(id)])
+        XCTAssertEqual(line, "first")
+        XCTAssertEqual(outcome.brief?.lines.map(\.text), ["Real line"], "a line with no real item behind it isn't shown")
+        await engine.stop()
+    }
+
+    /// From the self-check: no feed read at all is a failed try, not "nothing important today"; yesterday's news isn't
+    /// told again; a name holding a family name goes to Claude without it; news about a deleted item waits unsorted.
+    func testFeedsDownRepeatsNamesAndDeletedItems() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let allDown = Set(NewsFeeds.feeds.compactMap { $0.url.host } + ["news.google.com"])
+        let attempt = await run(engine, StandIn(), down: allDown).runIfDue()
+        XCTAssertEqual(attempt, .failedTry(1))
+        let briefs = try await engine.db.scalarInt("select count(*)::int from daily_briefs")
+        XCTAssertEqual(briefs, 0)
+
+        // Yesterday's brief was written after these items came in, so today's brief doesn't repeat them.
+        _ = try await run(engine, StandIn()).run()
+        try await engine.db.execute("update daily_briefs set day = '2026-11-15', created_at = now()")
+        let call = StandIn()
+        let again = try await run(engine, call).run()
+        XCTAssertEqual(again.brief?.headline, "Nothing important today")
+        XCTAssertFalse(call.bodies.contains { $0["model"]?.string == ModelMix.sonnet.id })
+
+        // A name with a family name in it goes to Claude without it; news about a deleted holding waits unsorted.
+        let loan = try await engine.store!.add("holdings", ["kind": "other", "name": "Loan to Kabira Testname", "units": 1, "currency": "INR"], label: "made up")
+        try await engine.db.execute("insert into news_items(source, url, title, holding_id) values ('bse', 'https://example.com/loan', 'Made-up loan news', $1)", [.int(loan)])
+        let gone = try await engine.store!.add("holdings", ["kind": "stock_in", "name": "Gone Share", "units": 1, "currency": "INR"], label: "made up")
+        try await engine.db.execute("insert into news_items(source, url, title, holding_id) values ('bse', 'https://example.com/gone', 'Gone Share Ltd - Record date', $1)", [.int(gone)])
+        try await engine.db.execute("delete from holdings where id = $1", [.int(gone)])
+        let named = StandIn()
+        _ = try await run(engine, named).run()
+        let sent = named.bodies.map { $0.encodedString() }.joined()
+        XCTAssertTrue(sent.contains("Made-up loan news"), "the item still goes, without its name")
+        XCTAssertFalse(sent.contains("Kabira"), "the name with a family name in it isn't sent")
+        let waiting = try await engine.db.scalarText("select coalesce(relevant::text, 'unsorted') from news_items where url = 'https://example.com/gone'")
+        XCTAssertEqual(waiting, "unsorted")
+        await engine.stop()
+    }
+
+    /// From the self-check: two checks at once run the news once.
+    func testOneRunAtATime() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let feeds = NewsFeeds(db: engine.db, fetcher: NewsFeedsTests.StandIn(answers: NewsFeedsTests.copies))
+        let slow = Fixed(sort: #"{"items": []}"#, brief: #"{"headline": "x", "lines": []}"#, delay: 0.5)
+        let a = DailyNews(db: engine.db, call: slow, feeds: feeds, now: now)
+        let b = DailyNews(db: engine.db, call: slow, feeds: feeds, now: now)
+        async let first = a.runIfDue()
+        async let second = b.runIfDue()
+        let results = await [first, second]
+        XCTAssertEqual(results.filter { $0 == .ran }.count, 1, "\(results)")
+        XCTAssertEqual(results.filter { $0 == .notDue }.count, 1)
+        await engine.stop()
+    }
 }
