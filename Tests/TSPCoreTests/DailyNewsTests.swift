@@ -10,11 +10,14 @@ final class DailyNewsTests: XCTestCase {
         private let lock = NSLock()
         private var sent: [JSONValue] = []
         var failing = false
+        /// Only the brief writer fails: the sorting before it has already been saved.
+        var failingBrief = false
         var bodies: [JSONValue] { lock.withLock { sent } }
+        func count(_ model: ModelChoice) -> Int { bodies.filter { $0["model"]?.string == model.id }.count }
 
         func send(_ body: JSONValue) async throws -> StreamCollector.Answer {
             lock.withLock { sent.append(body) }
-            if failing { throw URLError(.timedOut) }
+            if failing || (failingBrief && body["model"]?.string != ModelMix.haiku.id) { throw URLError(.timedOut) }
             let given = JSONValue.parse(body["messages"]?.array?.first?["content"]?.string ?? "")
             let text: String
             if body["model"]?.string == ModelMix.haiku.id {
@@ -282,6 +285,117 @@ final class DailyNewsTests: XCTestCase {
         let attempt = await paused.runIfDue()
         XCTAssertEqual(attempt, .paused)
         XCTAssertTrue(fetcher.requests.isEmpty, "\(fetcher.requests)")
+        await engine.stop()
+    }
+
+    struct SavedBrief: Decodable { let text: String; let seen: Bool }
+    func savedBrief(_ engine: Engine) async throws -> (brief: DailyNews.Brief, seen: Bool) {
+        let row = try await engine.db.row(SavedBrief.self, "select text, seen_at is not null as seen from daily_briefs where day = '2026-11-16'")
+        let saved = try XCTUnwrap(row)
+        return (try JSONDecoder().decode(DailyNews.Brief.self, from: Data(saved.text.utf8)), saved.seen)
+    }
+
+    /// From review round 2: a second run on the same day never loses the morning's brief. With nothing new it keeps
+    /// the brief exactly as saved, still read, without asking Claude; with something new the brief keeps the morning's
+    /// items and adds the new one; and a day whose "done" mark wasn't saved runs again without harm.
+    func testASecondRunTheSameDay() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let call = StandIn()
+        let morning = try await run(engine, call).run()
+        let told = Set(morning.brief?.lines.flatMap { $0.items.map(\.id) } ?? [])
+        XCTAssertFalse(told.isEmpty)
+        try await engine.db.execute("update daily_briefs set seen_at = now()")
+        let first = try await savedBrief(engine)
+
+        // Again, nothing new: the same brief, still read, and no new request to the brief writer.
+        let again = try await run(engine, call).run()
+        let second = try await savedBrief(engine)
+        XCTAssertEqual(second.brief, first.brief)
+        XCTAssertTrue(second.seen, "a brief already read stays read")
+        XCTAssertEqual(again.brief, first.brief)
+        XCTAssertEqual(call.count(ModelMix.sonnet), 1)
+
+        // The done mark couldn't be saved: the run is due again, runs, and keeps the brief.
+        try await engine.db.execute("delete from meta where key = 'setting.news.last_day'")
+        let attempt = await run(engine, call).runIfDue()
+        XCTAssertEqual(attempt, .ran)
+        let third = try await savedBrief(engine)
+        XCTAssertEqual(third.brief, first.brief)
+        XCTAssertTrue(third.seen)
+
+        // Something new the same day: the brief is written again from the morning's items and the new one, and shows again.
+        try await engine.db.execute("""
+        insert into news_items(source, url, title, holding_id, relevant, kind, importance, plain_line)
+        values ('bse', 'https://example.com/afternoon', 'Example Share Ltd - Afternoon notice', (select id from holdings limit 1), true, 'other', 7, 'Plain: afternoon')
+        """)
+        _ = try await run(engine, call).run()
+        let fourth = try await savedBrief(engine)
+        let ids = Set(fourth.brief.lines.flatMap { $0.items.map(\.id) })
+        XCTAssertTrue(told.isSubset(of: ids), "the morning's items stay: \(ids)")
+        XCTAssertTrue(fourth.brief.lines.flatMap { $0.items.map(\.title) }.contains("Example Share Ltd - Afternoon notice"))
+        XCTAssertFalse(fourth.seen, "new news shows again")
+        XCTAssertEqual(call.count(ModelMix.sonnet), 2)
+
+        // The done mark wasn't saved and the later tries fail (the Mac offline): the day's brief stands, with no
+        // "couldn't be prepared" card and no tries counted against the day.
+        try await engine.db.execute("delete from meta where key = 'setting.news.last_day'")
+        let allDown = Set(NewsFeeds.feeds.compactMap { $0.url.host } + ["news.google.com"])
+        let offline = await run(engine, call, down: allDown).runIfDue()
+        XCTAssertEqual(offline, .ran)
+        let failedDay = await DailyNews.failedDay(engine.db)
+        XCTAssertNil(failedDay)
+        let lastDay = try await engine.db.scalarText("select value from meta where key = 'setting.news.last_day'")
+        XCTAssertEqual(lastDay, "2026-11-16")
+        let stillThere = try await savedBrief(engine)
+        XCTAssertEqual(stillThere.brief, fourth.brief)
+
+        // The next day, none of it is told again.
+        let nextDay: @Sendable () -> Date = { ISO8601DateFormatter().date(from: "2026-11-17T08:00:00+05:30")! }
+        let feeds = NewsFeeds(db: engine.db, fetcher: NewsFeedsTests.StandIn(answers: NewsFeedsTests.copies), pause: 0, now: nextDay)
+        let tomorrow = try await DailyNews(db: engine.db, call: call, feeds: feeds, now: nextDay).run()
+        XCTAssertEqual(tomorrow.brief?.headline, "Nothing important today")
+        XCTAssertEqual(call.count(ModelMix.sonnet), 2)
+        await engine.stop()
+    }
+
+    /// A run that fails partway is tried again: sorting already saved isn't asked for twice, and nothing is offered or
+    /// written until the brief is, so the retry's brief tells everything. A first try that fails at the sorting step
+    /// leaves nothing behind either.
+    func testARetryAfterAFailurePartway() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let call = StandIn()
+        call.failingBrief = true
+        var attempt = await run(engine, call).runIfDue()
+        XCTAssertEqual(attempt, .failedTry(1))
+        XCTAssertEqual(call.count(ModelMix.haiku), 1)
+        let briefs = try await engine.db.scalarInt("select count(*) from daily_briefs")
+        XCTAssertEqual(briefs, 0, "no brief was saved")
+
+        call.failingBrief = false
+        attempt = await run(engine, call).runIfDue()
+        XCTAssertEqual(attempt, .ran)
+        XCTAssertEqual(call.count(ModelMix.haiku), 1, "what was sorted on the first try isn't sorted again")
+        let saved = try await savedBrief(engine)
+        XCTAssertTrue(saved.brief.lines.flatMap { $0.items.map(\.title) }.contains { $0.contains("Dividend") }, "\(saved.brief)")
+        XCTAssertEqual(Set(saved.brief.offeredIDs), Set(saved.brief.lines.flatMap { $0.items.map(\.id) }))
+
+        // Failing at the sorting step: nothing sorted, nothing saved, and the next try sorts it all.
+        let (engine2, root2) = try await freshEngine()
+        defer { Task { await engine2.stop(); try? FileManager.default.removeItem(at: root2) } }
+        let flaky = StandIn()
+        flaky.failing = true
+        attempt = await run(engine2, flaky).runIfDue()
+        XCTAssertEqual(attempt, .failedTry(1))
+        let sorted = try await engine2.db.scalarInt("select count(*) from news_items where relevant is not null")
+        XCTAssertEqual(sorted, 0)
+        flaky.failing = false
+        attempt = await run(engine2, flaky).runIfDue()
+        XCTAssertEqual(attempt, .ran)
+        let briefs2 = try await engine2.db.scalarInt("select count(*) from daily_briefs")
+        XCTAssertEqual(briefs2, 1)
+        await engine2.stop()
         await engine.stop()
     }
 }
