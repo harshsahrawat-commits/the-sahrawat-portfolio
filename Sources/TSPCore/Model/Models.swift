@@ -230,8 +230,9 @@ public struct PropertyOwner: Codable, Hashable, Sendable {
         let after = Dictionary(owners.map { ($0.personId, $0.share) }, uniquingKeysWith: { a, _ in a })
         if after == before.filter({ $0.value > 0 }) { return nil }
         let total = owners.reduce(0) { $0 + $1.share }
-        // A hundredth either way, so thirds typed as 33.3333 still fit.
-        if !owners.isEmpty, abs(total - 100) > 0.01 { throw OwnerBoxError.notHundred(total) }
+        // Compared in whole hundredths, a hundredth either way, so equal thirds typed as 33.33 (99.99) or 33.3333 still
+        // fit; comparing the raw sum would miss 99.99 by a speck of floating point.
+        if !owners.isEmpty, abs((total * 100).rounded() - 10_000) > 1 { throw OwnerBoxError.notHundred(total) }
         return owners
     }
 }

@@ -39,6 +39,12 @@ final class OwnerSharesTests: XCTestCase {
             XCTAssertEqual(error as? OwnerBoxError, .notHundred(112.5))
             XCTAssertEqual(error.localizedDescription, "The shares add up to 112.5%. Make them add up to 100.")
         }
+        // From review round 1: equal thirds typed as 33.33 add up to 99.99 and are saved; 99.98 is still refused.
+        XCTAssertEqual(try PropertyOwner.owners(from: [1: "33.33", 2: "33.33", 3: "33.33"], saved: saved),
+                       [PropertyOwner(personId: 1, share: 33.33), PropertyOwner(personId: 2, share: 33.33), PropertyOwner(personId: 3, share: 33.33)])
+        XCTAssertNotNil(try PropertyOwner.owners(from: [1: "49.99", 2: "50"], saved: saved))
+        XCTAssertThrowsError(try PropertyOwner.owners(from: [1: "33.33", 2: "33.33", 3: "33.32"], saved: saved))
+        XCTAssertNotNil(try PropertyOwner.owners(from: [1: "50.01", 2: "50"], saved: saved))
         let speck = [PropertyOwner(personId: 1, share: 0.00004), PropertyOwner(personId: 2, share: 100)]
         let shown = PropertyOwner.boxes(for: speck)
         XCTAssertEqual(shown[1], "0")
