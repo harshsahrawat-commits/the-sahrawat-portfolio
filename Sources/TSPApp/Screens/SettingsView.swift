@@ -175,6 +175,7 @@ struct SettingsView: View {
             }
             Text("Files go to Claude as they are, to be read. Your saved passwords are never sent to Claude. Statements are read by \(ModelMix.statementFirst.name), and again by \(ModelMix.statementRecheck.name) when the numbers don't add up. Emails are read by \(ModelMix.emailFirst.name), then \(ModelMix.emailRecheck.name) when unsure.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+            SpendingMeter()
             ModelTestCard()
         }
     }
