@@ -202,8 +202,17 @@ final class AppState: ObservableObject {
     /// The memory page for the data being shown. Its edits are checked as the assistant's saves are; the sample family's
     /// money check is a stand-in that never leaves the Mac.
     var memoryPage: MemoryPage {
-        MemoryPage(engine: engine, check: sampleMode ? DemoAssistant.moneyCheck(db: engine.db) : MoneyCheck(secrets: engine.secrets, db: engine.db))
+        MemoryPage(engine: engine, check: sampleMode ? DemoAssistant.moneyCheck(db: engine.db, delay: Self.slowCheck) : MoneyCheck(secrets: engine.secrets, db: engine.db))
     }
+
+    /// Debug runs only: TSP_SLOW_CHECK=seconds slows the sample family's stand-in check, to try the edit box while it checks.
+    static let slowCheck: Double = {
+        #if DEBUG
+        return Double(ProcessInfo.processInfo.environment["TSP_SLOW_CHECK"] ?? "") ?? 0
+        #else
+        return 0
+        #endif
+    }()
 
     /// The Your Chats screen is showing in place of the page. Clicking any page in the side menu goes back to it.
     @Published var chatScreen = false

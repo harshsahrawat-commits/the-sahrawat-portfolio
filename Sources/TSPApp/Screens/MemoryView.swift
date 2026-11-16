@@ -1,101 +1,8 @@
 import SwiftUI
 import TSPCore
 
-/// The memory page's state: what is listed, the filter and words, the note being edited and the one being removed. Kept
-/// in AppState so it survives a change of page, and so a debug run can show each state.
-@MainActor
-final class MemoryModel: ObservableObject {
-    @Published var items: [MemoryPage.Item] = []
-    @Published var filter: MemoryPage.Filter = .everyone
-    @Published var words = ""
-    @Published var editing: Draft?
-    @Published var removing: MemoryPage.Item?
-    @Published var off = false
-    @Published var loaded = false
-    @Published var problem: String?
-    /// Bumped by each reload and by a reset, so only the newest reload's list is shown.
-    private var generation = 0
-
-    /// What Harsh is typing in the edit box. A refused save keeps it, with the reason.
-    struct Draft: Identifiable {
-        let item: MemoryPage.Item
-        var wording: String
-        var why: String
-        var whyNot: String
-        var fixing = false
-        var error: String?
-        var saving = false
-        var id: Int { item.id }
-    }
-
-    func reload(_ page: MemoryPage) async {
-        generation += 1
-        let mine = generation
-        do {
-            let found = try await page.items(filter, words: words)
-            guard mine == generation else { return }
-            items = found
-            off = false
-            problem = nil
-        } catch is MemoryPage.MemoryOff {
-            guard mine == generation else { return }
-            items = []
-            off = true
-        } catch {
-            // A reload stopped by a newer one says nothing; any other failure says so, without calling memory off.
-            guard mine == generation, !(error is CancellationError), !Task.isCancelled else { return }
-            problem = "The notes couldn't be read just now: \(error.localizedDescription)"
-        }
-        loaded = true
-    }
-
-    func edit(_ item: MemoryPage.Item) {
-        editing = Draft(item: item, wording: item.note.body, why: item.note.why ?? "", whyNot: item.note.whyNot ?? "")
-    }
-
-    func save(_ page: MemoryPage, after: @escaping () async -> Void) async {
-        guard var d = editing, !d.saving else { return }
-        let note = d.item.note
-        if d.wording == note.body && d.why == (note.why ?? "") && d.whyNot == (note.whyNot ?? "") { editing = nil; return }
-        d.saving = true
-        d.error = nil
-        editing = d
-        do {
-            if d.fixing {
-                try await page.fix(d.item.id, wording: d.wording)
-            } else {
-                try await page.edit(d.item.id, wording: d.wording, why: d.why == (note.why ?? "") ? nil : d.why,
-                                    whyNot: d.whyNot == (note.whyNot ?? "") ? nil : d.whyNot)
-            }
-            editing = nil
-            await reload(page)
-            await after()
-        } catch {
-            // Only the error and the button change: whatever was typed, also while the check ran, stays.
-            if editing?.id == d.id {
-                editing?.saving = false
-                editing?.error = error.localizedDescription
-            }
-        }
-    }
-
-    /// Removes the note the "Remove for good?" box was about (passed in, since closing the box clears `removing`).
-    func remove(_ item: MemoryPage.Item, _ page: MemoryPage) async {
-        removing = nil
-        do {
-            try await page.remove(item.id)
-            problem = nil
-        } catch {
-            problem = "That note couldn't be removed: \(error.localizedDescription)"
-        }
-        await reload(page)
-    }
-
-    func reset() {
-        generation += 1
-        items = []; filter = .everyone; words = ""; editing = nil; removing = nil; off = false; loaded = false; problem = nil
-    }
-}
+/// The page's state lives in TSPCore, where it is tested.
+typealias MemoryModel = MemoryPageModel
 
 /// "What the agent remembers" (memory step 3a): every note the assistant keeps that is still true, newest first, to read,
 /// edit, fix and remove. Every edit is checked as the assistant's saves are.
@@ -130,7 +37,10 @@ struct MemoryView: View {
             Text("Notes never hold amounts, account numbers or passwords. Your edits are checked the same way as the assistant's. Removing a note deletes it for good.")
                 .font(.small).foregroundStyle(Color.muted)
         }
-        .sheet(item: $model.editing) { _ in NoteEditor(model: model).environmentObject(app) }
+        // However the box is closed, it goes through cancelEdit, which stops a save still being checked.
+        .sheet(item: Binding(get: { model.editing }, set: { if $0 == nil { model.cancelEdit() } else { model.editing = $0 } })) { _ in
+            NoteEditor(model: model).environmentObject(app)
+        }
         .confirmationDialog("Remove for good?", isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }),
                             presenting: model.removing) { item in
             Button("Remove", role: .destructive) { Task { await model.remove(item, app.memoryPage) } }
@@ -222,7 +132,7 @@ struct NoteEditor: View {
             HStack {
                 Text("Edit note").font(.tsp(22, 800))
                 Spacer()
-                Button { model.editing = nil } label: { Icon(name: "close", size: 16) }.buttonStyle(.smallPlain)
+                Button { model.cancelEdit() } label: { Icon(name: "close", size: 16) }.buttonStyle(.smallPlain)
             }
             FieldRow(label: "What") { box(\.wording, lines: 2...5) }
             FieldRow(label: "Why") { box(\.why, lines: 1...3) }.opacity(fixing ? 0.4 : 1).disabled(fixing)
@@ -249,7 +159,7 @@ struct NoteEditor: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { model.editing = nil }.buttonStyle(.plainButton)
+                Button("Cancel") { model.cancelEdit() }.buttonStyle(.plainButton)
                 Button(model.editing?.saving == true ? "Checking…" : "Save") {
                     Task { await model.save(app.memoryPage) { await app.afterChange() } }
                 }

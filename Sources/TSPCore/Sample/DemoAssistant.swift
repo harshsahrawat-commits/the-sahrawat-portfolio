@@ -10,8 +10,9 @@ public struct DemoAssistant: AssistantModel {
     /// checks still refuse amounts and secrets, and nothing is sent to Claude.
     public static var tools: [AgentTool] { Assistant.tools { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) } }
 
-    /// The money check for the sample family's memory page: the stand-in, after the Mac's own checks.
-    public static func moneyCheck(db: SQLRunner) -> MoneyCheck { MoneyCheck(call: DemoMoneyCall(), db: db) }
+    /// The money check for the sample family's memory page: the stand-in, after the Mac's own checks. `delay` makes it
+    /// take that many seconds, for trying the edit box while it says "Checking…".
+    public static func moneyCheck(db: SQLRunner, delay: Double = 0) -> MoneyCheck { MoneyCheck(call: DemoMoneyCall(delay: delay), db: db) }
 
     public func reply(_ request: AssistantRequest, onText: @escaping @Sendable (String) -> Void) async throws -> AssistantReply {
         let last = request.messages.last { $0.role != "system" }
@@ -114,8 +115,12 @@ public struct DemoAssistant: AssistantModel {
 /// The sample family's stand-in for the Haiku money check: it finds no amount and no secret, so only the Mac's own checks
 /// decide. It never leaves the Mac.
 struct DemoMoneyCall: ClaudeCall {
+    var delay: Double = 0
+
     func send(_ body: JSONValue) async throws -> StreamCollector.Answer {
-        StreamCollector.Answer(text: #"{"has_money_amount": false, "has_secret": false, "field": "none"}"#, usage: TokenUsage(),
+        // The answer comes after the delay even when the check is stopped meanwhile, the hardest case for a cancel.
+        if delay > 0 { await Task.detached { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }.value }
+        return StreamCollector.Answer(text: #"{"has_money_amount": false, "has_secret": false, "field": "none"}"#, usage: TokenUsage(),
                                model: "stand-in", stopReason: "end_turn")
     }
 }

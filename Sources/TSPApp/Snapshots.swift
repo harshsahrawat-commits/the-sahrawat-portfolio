@@ -88,6 +88,65 @@ enum Snapshots {
                 NSApp.terminate(nil)
                 return
             }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_MEMORY_SLOW"] == "1" {
+                // The edit box while a slow stand-in check runs (TSP_SLOW_CHECK seconds): Cancel, the close button, another
+                // note's box opened meanwhile, and a normal save. Save, Cancel and close are pressed with clicks in the box.
+                app.locked = false
+                if !app.sampleMode { await app.showSample() }
+                app.screen = .memory
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                let env = ProcessInfo.processInfo.environment
+                let model = AppState.memoryModel, page = app.memoryPage, delay = AppState.slowCheck
+                let ids = app.people.map(\.id)
+                if let memory = app.engine.memory, ids.count >= 2 {
+                    _ = try? await memory.remember(person: nil, kind: .fact, body: "The family moved to Gurugram", source: "chat", by: .agent, on: "2026-06-01")
+                    _ = try? await memory.remember(person: ids[1], kind: .preference, body: "Mother prefers fixed deposits over shares", source: "chat", by: .agent, on: "2026-10-02")
+                }
+                func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+                @MainActor func shot(_ name: String) async { await model.reload(page); await wait(1.2); capture(to: out.appendingPathComponent(name)) }
+                @MainActor func item(_ words: String) -> MemoryPage.Item? { model.items.first { $0.note.body.contains(words) } }
+                @MainActor func press(_ key: String) {
+                    let parts = (env[key] ?? "").split(separator: ",").compactMap { Double($0) }
+                    guard parts.count == 2, let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }) else { return }
+                    let h = sheet.contentView?.bounds.height ?? 0
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: parts[0], y: h - parts[1]), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: sheet.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                            NSApp.sendEvent(e)
+                        }
+                    }
+                }
+                @MainActor func open(_ words: String, typing: String) async {
+                    await model.reload(page)
+                    if let i = item(words) { model.edit(i); model.editing?.wording = typing }
+                    await wait(1.2)
+                }
+                await shot("slow-list.png")
+                // Cancel while it checks: the box closes and the note stays as it was.
+                await open("Mother", typing: "Mother is fine with some index funds now")
+                captureSheet(to: out.appendingPathComponent("slow-box.png"))
+                press("SLOW_SAVE"); await wait(0.6)
+                captureSheet(to: out.appendingPathComponent("slow-checking.png"))
+                press("SLOW_CANCEL")
+                await wait(delay + 1.5); await shot("slow-cancelled.png")
+                // The close button, the same way.
+                await open("Mother", typing: "Mother is fine with index funds")
+                press("SLOW_SAVE"); await wait(0.6); press("SLOW_CLOSE")
+                await wait(delay + 1.5); await shot("slow-closed.png")
+                // Another note's box opened while the first one was still checking keeps what is typed in it.
+                await open("Mother", typing: "Mother is fine with some index funds now")
+                press("SLOW_SAVE"); await wait(0.6); press("SLOW_CLOSE"); await wait(0.8)
+                await open("Gurugram", typing: "The family moved to Gurugram in June")
+                await wait(delay + 1.5)
+                captureSheet(to: out.appendingPathComponent("slow-other-box.png"))
+                await shot("slow-other-list.png")
+                // A normal save, through the slow check.
+                press("SLOW_SAVE"); await wait(delay + 1.5); await shot("slow-saved.png")
+                // A box left open would hold up quitting.
+                model.cancelEdit(); await wait(0.8)
+                NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_ASK"] == "1" {
                 // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
                 // the chat at a full and a narrow width, for everyone and for one person.

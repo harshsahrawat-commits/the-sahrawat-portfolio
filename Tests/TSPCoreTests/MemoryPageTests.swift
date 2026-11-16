@@ -25,6 +25,10 @@ final class MemoryPageTests: XCTestCase {
         return Setup(engine: engine, memory: try XCTUnwrap(engine.memory), call: call, page: page, arjun: arjun, riya: riya)
     }
 
+    static let cleanAnswer = StreamCollector.Answer(text: clean, usage: TokenUsage(input: 300, output: 20), model: "claude-haiku-5-5", stopReason: "end_turn")
+    static let moneyAnswer = StreamCollector.Answer(text: #"{"has_money_amount": true, "has_secret": false, "field": "wording"}"#,
+                                                    usage: TokenUsage(input: 300, output: 20), model: "claude-haiku-5-5", stopReason: "end_turn")
+
     func saved(_ r: RememberResult) throws -> Int {
         guard case .saved(let id) = r else { throw XCTSkip("not saved") }
         return id
@@ -64,6 +68,78 @@ final class MemoryPageTests: XCTestCase {
         XCTAssertEqual(pune.map(\.id), [plan])
         let nothing = try await s.page.items(.person(s.riya), words: "Pune")
         XCTAssertTrue(nothing.isEmpty)
+    }
+
+    // MARK: The edit box (review of #68)
+
+    /// Cancel or the close button while the box says "Checking…" stops the save: the note stays as it was, for an edit
+    /// and for a fix, even though the check's answer comes in after.
+    @MainActor func testCancelWhileCheckingLeavesTheNoteUnchanged() async throws {
+        for fixing in [false, true] {
+            let gate = Gate()
+            let s = try await make(.gated(gate, Self.cleanAnswer))
+            let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                             source: "chat", by: .agent, on: "2026-01-01"))
+            let model = MemoryPageModel()
+            await model.reload(s.page)
+            model.edit(try XCTUnwrap(model.items.first))
+            model.editing?.fixing = fixing
+            model.editing?.wording = "Riya likes her SIP on the 10th"
+            let saving = Task { await model.save(s.page) {} }
+            try await gate.untilHeld()
+            model.cancelEdit()
+            XCTAssertNil(model.editing)
+            gate.release()
+            await saving.value
+            let history = try await s.memory.history(sip)
+            XCTAssertEqual(history.versions.map(\.body), ["Riya likes her SIP on the 5th"], "fixing: \(fixing)")
+            let fixed = try await s.memory.versionsYouCorrected()
+            XCTAssertTrue(fixed.isEmpty, "fixing: \(fixing)")
+            XCTAssertNil(model.editing)
+        }
+    }
+
+    /// A save that ends, saved or refused, leaves alone a box opened since for another note, and what was typed in it.
+    @MainActor func testAnEndingSaveLeavesAnotherNotesBoxAlone() async throws {
+        for answer in [Self.cleanAnswer, Self.moneyAnswer] {
+            let gate = Gate()
+            let s = try await make(.gated(gate, answer))
+            let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                             source: "chat", by: .agent, on: "2026-01-01"))
+            let home = try saved(try await s.memory.remember(person: nil, kind: .fact, body: "The family moved to Gurugram",
+                                                              source: "chat", by: .agent, on: "2026-02-01"))
+            let model = MemoryPageModel()
+            await model.reload(s.page)
+            model.edit(try XCTUnwrap(model.items.first { $0.id == sip }))
+            model.editing?.wording = "Riya likes her SIP on the 10th"
+            let saving = Task { await model.save(s.page) {} }
+            try await gate.untilHeld()
+            // Another note's box is open, with Harsh typing in it, when the first save ends.
+            model.edit(try XCTUnwrap(model.items.first { $0.id == home }))
+            model.editing?.wording = "The family moved to Gurugram in June"
+            gate.release()
+            await saving.value
+            XCTAssertEqual(model.editing?.id, home)
+            XCTAssertEqual(model.editing?.wording, "The family moved to Gurugram in June")
+            XCTAssertEqual(model.editing?.saving, false)
+            XCTAssertNil(model.editing?.error)
+        }
+    }
+
+    /// A save from the box still saves, closes the box and lists the new wording.
+    @MainActor func testASaveFromTheBoxStillSaves() async throws {
+        let s = try await make()
+        let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                         source: "chat", by: .agent, on: "2026-01-01"))
+        let model = MemoryPageModel()
+        await model.reload(s.page)
+        model.edit(try XCTUnwrap(model.items.first))
+        model.editing?.wording = "Riya likes her SIP on the 10th"
+        var after = false
+        await model.save(s.page) { after = true }
+        XCTAssertNil(model.editing)
+        XCTAssertTrue(after)
+        XCTAssertEqual(model.items.first { $0.id == sip }?.note.body, "Riya likes her SIP on the 10th")
     }
 
     /// An edit keeps the old wording as history and starts Harsh's; fixing a mistake replaces the wording and keeps the

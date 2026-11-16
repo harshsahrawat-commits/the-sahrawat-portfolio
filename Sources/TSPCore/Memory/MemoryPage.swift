@@ -81,6 +81,8 @@ public struct MemoryPage: Sendable {
         // Nothing would change (an empty why keeps the old one): no new version, and no check paid.
         if let now = try await current(memory, noteId), now.body == text, why == nil || why == now.why, whyNot == nil || whyNot == now.whyNot { return }
         try await check.check(wording: text, why: why, whyNot: whyNot, origin: .page)
+        // Cancelled while it was checked (Cancel or the close button on the edit box): nothing is written.
+        try Task.checkCancellation()
         try await memory.change(noteId, to: text, details: NoteDetails(why: why, whyNot: whyNot), source: "page", by: .you, on: today())
     }
 
@@ -92,6 +94,7 @@ public struct MemoryPage: Sendable {
         // The same wording is no fix: nothing is written, and the note doesn't become Harsh's.
         if let now = try await current(memory, noteId), now.body == text { return }
         try await check.check(wording: text, origin: .page)
+        try Task.checkCancellation()
         try await memory.correct(noteId, to: text, on: today())
     }
 
