@@ -156,7 +156,7 @@ enum Snapshots {
                 }
                 press("SLOW_SWITCH"); await wait(0.6)
                 captureSheet(to: out.appendingPathComponent("slow-frozen-box.png"))
-                FileHandle.standardError.write(Data("slow: while checking the box reads \"\(model.editing?.wording ?? "-")\", fixing \(model.editing?.fixing == true)\n".utf8))
+                FileHandle.standardError.write(Data("slow: while checking, the wording is as at Save: \(model.editing?.wording == "Mother is fine with index funds now"), fixing \(model.editing?.fixing == true)\n".utf8))
                 await wait(delay + 1.5); await shot("slow-frozen-saved.png")
                 // The assistant changes a note while its box is open: Save is refused with the reason, and the typing stays.
                 await open("spare key", typing: "The spare key is with the neighbour upstairs")
@@ -166,7 +166,21 @@ enum Snapshots {
                 press("SLOW_SAVE"); await wait(delay + 1.5)
                 captureSheet(to: out.appendingPathComponent("slow-changed-meanwhile.png"))
                 model.cancelEdit(); await wait(0.8); await shot("slow-changed-list.png")
-                // A box left open would hold up quitting.
+                // A refused save, then typing: the typing goes into the box again.
+                await open("Gurugram", typing: "The family pays ₹5,000 rent in Gurugram")
+                press("SLOW_SAVE"); await wait(1.2)
+                let refusedWording = model.editing?.wording
+                if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }) {
+                    for type in [NSEvent.EventType.keyDown, .keyUp] {
+                        if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: sheet.windowNumber, context: nil, characters: "z", charactersIgnoringModifiers: "z",
+                                                    isARepeat: false, keyCode: 6) { NSApp.sendEvent(e) }
+                    }
+                }
+                await wait(0.6)
+                captureSheet(to: out.appendingPathComponent("slow-refused-typing.png"))
+                FileHandle.standardError.write(Data("slow: refused \(model.editing?.error != nil), typing after it reached the box: \(model.editing?.wording != refusedWording)\n".utf8))
+                // Closed, so no box holds up quitting.
                 model.cancelEdit(); await wait(0.8)
                 NSApp.terminate(nil)
                 return

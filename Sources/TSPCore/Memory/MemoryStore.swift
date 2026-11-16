@@ -140,11 +140,12 @@ public final class MemoryStore: @unchecked Sendable {
             let d = try await self.checked(details)
             if by == .agent, try await self.wordingYouChanged(body) != nil { throw MemoryError.youChangedThis }
             try await self.db.transaction { tx in
-                try await Self.lock(noteId, tx)
+                try await Self.lock(noteId, tx, expected: expected)
                 let found = try await tx.jsonText("select (select \(Self.noteJSON)::text from memory_notes v where v.note_id = $1 and v.valid_during @> $2::date)",
                                                   [.int(noteId), .text(day)])
+                if found == "null", expected != nil { throw MemoryError.changedMeanwhile }
                 guard found != "null", let old = try? DB.decoder.decode(MemoryNote.self, from: Data(found.utf8)) else {
-                    throw expected == nil ? MemoryError.notTrueThatDay : MemoryError.changedMeanwhile
+                    throw MemoryError.notTrueThatDay
                 }
                 if let expected, old != expected { throw MemoryError.changedMeanwhile }
                 if by == .agent && old.validFrom == day {
@@ -224,13 +225,14 @@ public final class MemoryStore: @unchecked Sendable {
         let body = try Self.checked(newBody), day = try Self.checkedDay(day)
         try await guarded {
             try await self.db.transaction { tx in
-                try await Self.lock(noteId, tx)
+                try await Self.lock(noteId, tx, expected: expected)
                 let found = try await tx.jsonText("""
                     select (select \(Self.noteJSON)::text from memory_notes v where v.note_id = $1
                             order by (v.valid_during @> $2::date) desc, lower(v.valid_during) desc limit 1)
                     """, [.int(noteId), .text(day)])
+                if found == "null", expected != nil { throw MemoryError.changedMeanwhile }
                 guard found != "null", let old = try? DB.decoder.decode(MemoryNote.self, from: Data(found.utf8)) else {
-                    throw expected == nil ? MemoryError.notFound : MemoryError.changedMeanwhile
+                    throw MemoryError.notFound
                 }
                 if let expected, old != expected { throw MemoryError.changedMeanwhile }
                 try await tx.execute("update memory_notes set body = $3 where note_id = $1 and lower(valid_during) = $2::date",
@@ -444,9 +446,11 @@ public final class MemoryStore: @unchecked Sendable {
     }
     private static let plainDecoder = JSONDecoder()
 
-    static func lock(_ noteId: Int, _ tx: Tx) async throws {
+    /// Locks the note's rows for the transaction. A note that isn't there is `notFound`, or, when the caller last saw it
+    /// (`expected`), one removed meanwhile.
+    static func lock(_ noteId: Int, _ tx: Tx, expected: MemoryNote? = nil) async throws {
         let rows = try await tx.jsonText("select count(*)::text from (select 1 from memory_notes where note_id = $1 for update) x", [.int(noteId)])
-        guard rows != "0" else { throw MemoryError.notFound }
+        guard rows != "0" else { throw expected == nil ? MemoryError.notFound : MemoryError.changedMeanwhile }
     }
 
     /// The details as they will be saved: why and why not are checked like the wording; a linked holding, account or

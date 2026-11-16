@@ -126,6 +126,9 @@ struct MemoryView: View {
 struct NoteEditor: View {
     @EnvironmentObject var app: AppState
     @ObservedObject var model: MemoryModel
+    /// Where the typing was, so it goes back there when a check ends with the box still open (a refused save).
+    @FocusState private var focus: MemoryModel.Field?
+    @State private var focusBeforeSaving: MemoryModel.Field?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -168,6 +171,9 @@ struct NoteEditor: View {
         .padding(24)
         .frame(width: 560)
         .background(Color.paper)
+        .onChange(of: saving) { _, now in
+            if now { focusBeforeSaving = focus } else { focus = focusBeforeSaving ?? .wording }
+        }
     }
 
     var fixing: Bool { model.editing?.fixing == true }
@@ -175,6 +181,7 @@ struct NoteEditor: View {
 
     func box(_ field: MemoryModel.Field, _ key: KeyPath<MemoryModel.Draft, String>, lines: ClosedRange<Int>) -> some View {
         TextField("", text: Binding(get: { model.editing?[keyPath: key] ?? "" }, set: { model.set(field, $0) }), axis: .vertical)
+            .focused($focus, equals: field)
             .lineLimit(lines)
             .textFieldStyle(.plain)
             .font(.tsp(14, 600))

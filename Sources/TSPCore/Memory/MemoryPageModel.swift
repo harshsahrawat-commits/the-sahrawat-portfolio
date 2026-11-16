@@ -104,11 +104,13 @@ public final class MemoryPageModel: ObservableObject {
             } catch {
                 // Stopped by Cancel or the close button: the box is already gone, and nothing was written.
                 if Task.isCancelled || error is CancellationError { return }
-                // Only the error and the button change: whatever was typed, also while the check ran, stays.
+                // Only the error and the button change: whatever was typed stays.
                 if self.editing?.box == draft.box {
                     self.editing?.saving = false
                     self.editing?.error = error.localizedDescription
                 }
+                // The note changed meanwhile: the list shows it as it is now, so opening it again, as the message says, works.
+                if case MemoryError.changedMeanwhile = error { await self.reload(page) }
                 return
             }
             if self.editing?.box == draft.box { self.editing = nil }

@@ -200,6 +200,42 @@ final class MemoryPageTests: XCTestCase {
             XCTAssertEqual(after, before, label)
             let fixed = try await s.memory.versionsYouCorrected()
             XCTAssertTrue(fixed.isEmpty, label)
+            // The list shows the note as it is now, so closing the box and opening it again, as the message says, works.
+            let listed = model.items.first { $0.id == sip }
+            if meanwhile == "changed" {
+                XCTAssertEqual(listed?.note.body, "Riya likes her SIP on the 12th", label)
+                model.cancelEdit()
+                model.edit(try XCTUnwrap(listed))
+                model.set(.wording, "Riya likes her SIP on the 15th")
+                await model.save(s.page) {}
+                XCTAssertNil(model.editing?.error, label)
+                XCTAssertNil(model.editing, label)
+            } else {
+                XCTAssertNil(listed, label)
+            }
+        }
+    }
+
+    /// The note deleted while its save is being checked: refused with the same plain reason, nothing written.
+    @MainActor func testANoteDeletedDuringTheCheckIsNotSavedOver() async throws {
+        for fixing in [false, true] {
+            let gate = Gate()
+            let s = try await make(.gated(gate, Self.cleanAnswer))
+            let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                             source: "chat", by: .agent, on: "2026-01-01"))
+            let model = MemoryPageModel()
+            await model.reload(s.page)
+            model.edit(try XCTUnwrap(model.items.first))
+            model.setFixing(fixing)
+            model.set(.wording, "Riya likes her SIP on the 10th")
+            let saving = Task { await model.save(s.page) {} }
+            try await gate.untilHeld()
+            try await s.memory.forget(sip)
+            gate.release()
+            await saving.value
+            XCTAssertEqual(model.editing?.error, MemoryError.changedMeanwhile.errorDescription, "fixing: \(fixing)")
+            let versions = try await s.memory.history(sip).versions
+            XCTAssertTrue(versions.isEmpty, "fixing: \(fixing)")
         }
     }
 
