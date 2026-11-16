@@ -8,7 +8,8 @@ public final class MemoryPageModel: ObservableObject {
     @Published public var items: [MemoryPage.Item] = []
     @Published public var filter: MemoryPage.Filter = .everyone
     @Published public var words = ""
-    @Published public var editing: Draft?
+    /// The open edit box. Changed only through `edit`, `set`, `setFixing`, `save` and `cancelEdit`.
+    @Published public internal(set) var editing: Draft?
     @Published public var removing: MemoryPage.Item?
     @Published public var off = false
     @Published public var loaded = false
@@ -21,12 +22,12 @@ public final class MemoryPageModel: ObservableObject {
     /// What Harsh is typing in the edit box. A refused save keeps it, with the reason.
     public struct Draft: Identifiable {
         public let item: MemoryPage.Item
-        public var wording: String
-        public var why: String
-        public var whyNot: String
-        public var fixing = false
-        public var error: String?
-        public var saving = false
+        public internal(set) var wording: String
+        public internal(set) var why: String
+        public internal(set) var whyNot: String
+        public internal(set) var fixing = false
+        public internal(set) var error: String?
+        public internal(set) var saving = false
         public var id: Int { item.id }
         /// This opening of the box: a save that ends changes the box only while it is still this one.
         public let box = UUID()
@@ -55,6 +56,27 @@ public final class MemoryPageModel: ObservableObject {
         loaded = true
     }
 
+    /// A box in the edit box.
+    public enum Field: Sendable { case wording, why, whyNot }
+
+    /// What Harsh types in the edit box. Refused while its save runs, so what is saved is exactly what the box showed
+    /// when Save was pressed, and nothing typed meanwhile is dropped unseen.
+    public func set(_ field: Field, _ text: String) {
+        guard editing?.saving == false else { return }
+        switch field {
+        case .wording: editing?.wording = text
+        case .why: editing?.why = text
+        case .whyNot: editing?.whyNot = text
+        }
+    }
+
+    /// The "Fixing a mistake" switch. A fix changes only the wording, so turning it on puts Why and Why not back as they are.
+    public func setFixing(_ on: Bool) {
+        guard editing?.saving == false else { return }
+        editing?.fixing = on
+        if on, let note = editing?.item.note { editing?.why = note.why ?? ""; editing?.whyNot = note.whyNot ?? "" }
+    }
+
     public func edit(_ item: MemoryPage.Item) {
         editing = Draft(item: item, wording: item.note.body, why: item.note.why ?? "", whyNot: item.note.whyNot ?? "")
     }
@@ -72,11 +94,12 @@ public final class MemoryPageModel: ObservableObject {
         let draft = d
         let task = Task { @MainActor in
             do {
+                // The note as the box opened on it: if it changed, ended or went meanwhile, the save is refused.
                 if draft.fixing {
-                    try await page.fix(draft.item.id, wording: draft.wording)
+                    try await page.fix(draft.item.id, wording: draft.wording, expected: note)
                 } else {
                     try await page.edit(draft.item.id, wording: draft.wording, why: draft.why == (note.why ?? "") ? nil : draft.why,
-                                        whyNot: draft.whyNot == (note.whyNot ?? "") ? nil : draft.whyNot)
+                                        whyNot: draft.whyNot == (note.whyNot ?? "") ? nil : draft.whyNot, expected: note)
                 }
             } catch {
                 // Stopped by Cancel or the close button: the box is already gone, and nothing was written.

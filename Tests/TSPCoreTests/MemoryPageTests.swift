@@ -142,6 +142,106 @@ final class MemoryPageTests: XCTestCase {
         XCTAssertEqual(model.items.first { $0.id == sip }?.note.body, "Riya likes her SIP on the 10th")
     }
 
+    // MARK: The edit box (review of #68, round 2)
+
+    /// While the box checks, what Harsh types and the "Fixing a mistake" switch are refused, so what is saved is exactly
+    /// what the box showed when he pressed Save, and nothing he did meanwhile is dropped unseen.
+    @MainActor func testNothingChangesInTheBoxWhileItChecks() async throws {
+        let gate = Gate()
+        let s = try await make(.gated(gate, Self.cleanAnswer))
+        let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                         details: NoteDetails(why: "Her salary comes on the 1st"), source: "chat", by: .agent, on: "2026-01-01"))
+        let model = MemoryPageModel()
+        await model.reload(s.page)
+        model.edit(try XCTUnwrap(model.items.first))
+        model.set(.wording, "Riya likes her SIP on the 10th")
+        let saving = Task { await model.save(s.page) {} }
+        try await gate.untilHeld()
+        model.set(.wording, "Riya likes her SIP on the 10th, from next month")
+        model.set(.why, "Her salary moved")
+        model.set(.whyNot, "Not the 1st")
+        model.setFixing(true)
+        XCTAssertEqual(model.editing?.wording, "Riya likes her SIP on the 10th")
+        XCTAssertEqual(model.editing?.why, "Her salary comes on the 1st")
+        XCTAssertEqual(model.editing?.whyNot, "")
+        XCTAssertEqual(model.editing?.fixing, false)
+        gate.release()
+        await saving.value
+        let history = try await s.memory.history(sip)
+        XCTAssertEqual(history.versions.map(\.body), ["Riya likes her SIP on the 5th", "Riya likes her SIP on the 10th"])
+        XCTAssertEqual(history.versions.last?.why, "Her salary comes on the 1st")
+        XCTAssertNil(model.editing)
+    }
+
+    /// The assistant changes, ends or deletes the note while its box is open (a question still being answered): Harsh's
+    /// save is refused with the reason, his typing stays, and nothing is written over the newer state. Edits and fixes.
+    @MainActor func testANoteChangedMeanwhileIsNotSavedOver() async throws {
+        for (meanwhile, fixing) in [("changed", false), ("changed", true), ("ended", false), ("ended", true), ("deleted", false), ("deleted", true)] {
+            let s = try await make()
+            let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                             source: "chat", by: .agent, on: "2026-01-01"))
+            let model = MemoryPageModel()
+            await model.reload(s.page)
+            model.edit(try XCTUnwrap(model.items.first))
+            model.setFixing(fixing)
+            model.set(.wording, "Riya likes her SIP on the 10th")
+            switch meanwhile {
+            case "changed": try await s.memory.change(sip, to: "Riya likes her SIP on the 12th", source: "chat", by: .agent, on: "2026-11-15")
+            case "ended": try await s.memory.end(sip, on: "2026-11-15", by: .agent)
+            default: try await s.memory.forget(sip)
+            }
+            let before = try await s.memory.history(sip).versions
+            await model.save(s.page) {}
+            let label = "\(meanwhile), fixing: \(fixing)"
+            XCTAssertEqual(model.editing?.error, MemoryError.changedMeanwhile.errorDescription, label)
+            XCTAssertEqual(model.editing?.wording, "Riya likes her SIP on the 10th", label)
+            XCTAssertEqual(model.editing?.saving, false, label)
+            let after = try await s.memory.history(sip).versions
+            XCTAssertEqual(after, before, label)
+            let fixed = try await s.memory.versionsYouCorrected()
+            XCTAssertTrue(fixed.isEmpty, label)
+        }
+    }
+
+    /// Return and a double click send Save twice: one check and one new version.
+    @MainActor func testTwoSavePressesSaveOnce() async throws {
+        let gate = Gate()
+        let s = try await make(.gated(gate, Self.cleanAnswer))
+        let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                         source: "chat", by: .agent, on: "2026-01-01"))
+        let model = MemoryPageModel()
+        await model.reload(s.page)
+        model.edit(try XCTUnwrap(model.items.first))
+        model.set(.wording, "Riya likes her SIP on the 10th")
+        let first = Task { await model.save(s.page) {} }
+        let second = Task { await model.save(s.page) {} }
+        try await gate.untilHeld()
+        gate.release()
+        await first.value
+        await second.value
+        XCTAssertEqual(s.call.bodies.count, 1)
+        let versions = try await s.memory.history(sip).versions
+        XCTAssertEqual(versions.map(\.body), ["Riya likes her SIP on the 5th", "Riya likes her SIP on the 10th"])
+    }
+
+    /// A refused save keeps the box; more typing and Save again saves the new wording.
+    @MainActor func testARefusedSaveCanBeFixedAndSavedAgain() async throws {
+        let s = try await make()
+        let sip = try saved(try await s.memory.remember(person: s.riya, kind: .preference, body: "Riya likes her SIP on the 5th",
+                                                         source: "chat", by: .agent, on: "2026-01-01"))
+        let model = MemoryPageModel()
+        await model.reload(s.page)
+        model.edit(try XCTUnwrap(model.items.first))
+        model.set(.wording, "Riya puts ₹5,000 in her SIP on the 10th")
+        await model.save(s.page) {}
+        XCTAssertEqual(model.editing?.error, MemoryError.holdsAmount.errorDescription)
+        model.set(.wording, "Riya likes her SIP on the 10th")
+        await model.save(s.page) {}
+        XCTAssertNil(model.editing)
+        let versions = try await s.memory.history(sip).versions
+        XCTAssertEqual(versions.last?.body, "Riya likes her SIP on the 10th")
+    }
+
     /// An edit keeps the old wording as history and starts Harsh's; fixing a mistake replaces the wording and keeps the
     /// wrong one in the list of fixes. Either way the agent can't save the old wording again.
     func testEditAndFixAMistake() async throws {

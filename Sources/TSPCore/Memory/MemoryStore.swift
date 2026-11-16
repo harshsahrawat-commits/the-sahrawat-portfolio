@@ -48,7 +48,7 @@ public enum RememberResult: Equatable, Sendable {
 /// Errors never carry a note's text.
 public enum MemoryError: Error, LocalizedError, Equatable {
     case empty, tooLong, holdsAmount, badDay, badSource, notFound, notTrueThatDay, useForget, youChangedThis, linkNotFound, unreadableForgottenList
-    case couldNotCheck, beingRestored, holdsSecret
+    case couldNotCheck, beingRestored, holdsSecret, changedMeanwhile
     case database(String?)
     public var errorDescription: String? {
         switch self {
@@ -65,6 +65,7 @@ public enum MemoryError: Error, LocalizedError, Equatable {
         case .holdsSecret: return "Notes can't hold passwords, PINs, one-time codes or keys."
         case .beingRestored: return "Memory is being restored. Try again in a moment."
         case .couldNotCheck: return "The note couldn't be checked for money amounts just now, so it wasn't saved. Try again in a moment."
+        case .changedMeanwhile: return "This note was changed, ended or removed while the box was open, so your edit wasn't saved. Close the box and open the note again to see it as it is now."
         case .unreadableForgottenList: return "The list of forgotten notes couldn't be read."
         case .database(let code): return "The note couldn't be saved or read" + (code.map { " (database code \($0))." } ?? ".")
         }
@@ -130,8 +131,10 @@ public final class MemoryStore: @unchecked Sendable {
     /// From `day` on, the note says `newBody`: the version true that day is closed and a new one opens. If that
     /// version started the same day, it is replaced in place instead (a range of no days isn't allowed). The agent
     /// can't put back wording Harsh changed away from or corrected, nor replace a version he wrote or corrected that same day.
+    /// `expected`, when given, is the version the caller last saw (the memory page's edit box): if the version true that
+    /// day is not exactly it, because it changed, ended or went meanwhile, nothing is written. Checked under the note's lock.
     public func change(_ noteId: Int, to newBody: String, kind: MemoryKind? = nil, details: NoteDetails = .init(), source: String,
-                       by: MemoryAuthor, on day: String? = nil) async throws {
+                       by: MemoryAuthor, on day: String? = nil, expected: MemoryNote? = nil) async throws {
         let body = try Self.checked(newBody), day = try Self.checkedDay(day), source = try Self.checkedSource(source)
         try await guarded {
             let d = try await self.checked(details)
@@ -141,8 +144,9 @@ public final class MemoryStore: @unchecked Sendable {
                 let found = try await tx.jsonText("select (select \(Self.noteJSON)::text from memory_notes v where v.note_id = $1 and v.valid_during @> $2::date)",
                                                   [.int(noteId), .text(day)])
                 guard found != "null", let old = try? DB.decoder.decode(MemoryNote.self, from: Data(found.utf8)) else {
-                    throw MemoryError.notTrueThatDay
+                    throw expected == nil ? MemoryError.notTrueThatDay : MemoryError.changedMeanwhile
                 }
+                if let expected, old != expected { throw MemoryError.changedMeanwhile }
                 if by == .agent && old.validFrom == day {
                     // A version Harsh wrote, or corrected, is his: the agent can't replace it in place.
                     let corrected = try await tx.scalarInt(
@@ -215,7 +219,8 @@ public final class MemoryStore: @unchecked Sendable {
 
     /// Harsh fixing a mistake on the page: the wording of the version true on `day` (or else the latest one) is
     /// replaced in place, with no new version. The edit list keeps the old wording.
-    public func correct(_ noteId: Int, to newBody: String, on day: String? = nil) async throws {
+    /// `expected` works as in `change`: the version to be corrected must be exactly the one the caller last saw.
+    public func correct(_ noteId: Int, to newBody: String, on day: String? = nil, expected: MemoryNote? = nil) async throws {
         let body = try Self.checked(newBody), day = try Self.checkedDay(day)
         try await guarded {
             try await self.db.transaction { tx in
@@ -225,8 +230,9 @@ public final class MemoryStore: @unchecked Sendable {
                             order by (v.valid_during @> $2::date) desc, lower(v.valid_during) desc limit 1)
                     """, [.int(noteId), .text(day)])
                 guard found != "null", let old = try? DB.decoder.decode(MemoryNote.self, from: Data(found.utf8)) else {
-                    throw MemoryError.notFound
+                    throw expected == nil ? MemoryError.notFound : MemoryError.changedMeanwhile
                 }
+                if let expected, old != expected { throw MemoryError.changedMeanwhile }
                 try await tx.execute("update memory_notes set body = $3 where note_id = $1 and lower(valid_during) = $2::date",
                                      [.int(noteId), .text(old.validFrom), .text(body)])
                 try await tx.execute("""

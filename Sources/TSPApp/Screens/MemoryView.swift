@@ -38,7 +38,7 @@ struct MemoryView: View {
                 .font(.small).foregroundStyle(Color.muted)
         }
         // However the box is closed, it goes through cancelEdit, which stops a save still being checked.
-        .sheet(item: Binding(get: { model.editing }, set: { if $0 == nil { model.cancelEdit() } else { model.editing = $0 } })) { _ in
+        .sheet(item: Binding(get: { model.editing }, set: { if $0 == nil { model.cancelEdit() } })) { _ in
             NoteEditor(model: model).environmentObject(app)
         }
         .confirmationDialog("Remove for good?", isPresented: Binding(get: { model.removing != nil }, set: { if !$0 { model.removing = nil } }),
@@ -134,15 +134,13 @@ struct NoteEditor: View {
                 Spacer()
                 Button { model.cancelEdit() } label: { Icon(name: "close", size: 16) }.buttonStyle(.smallPlain)
             }
-            FieldRow(label: "What") { box(\.wording, lines: 2...5) }
-            FieldRow(label: "Why") { box(\.why, lines: 1...3) }.opacity(fixing ? 0.4 : 1).disabled(fixing)
-            FieldRow(label: "Why not") { box(\.whyNot, lines: 1...3) }.opacity(fixing ? 0.4 : 1).disabled(fixing)
+            // While it checks, nothing in the box can change (the model refuses it too), so what is saved is what was shown.
+            FieldRow(label: "What") { box(.wording, \.wording, lines: 2...5) }.disabled(saving)
+            FieldRow(label: "Why") { box(.why, \.why, lines: 1...3) }.opacity(fixing ? 0.4 : 1).disabled(fixing || saving)
+            FieldRow(label: "Why not") { box(.whyNot, \.whyNot, lines: 1...3) }.opacity(fixing ? 0.4 : 1).disabled(fixing || saving)
             // A fix changes only the wording: turning it on puts Why and Why not back as they are, so no edit to them is
             // lost unseen.
-            Toggle(isOn: Binding(get: { fixing }, set: { on in
-                model.editing?.fixing = on
-                if on, let note = model.editing?.item.note { model.editing?.why = note.why ?? ""; model.editing?.whyNot = note.whyNot ?? "" }
-            })) {
+            Toggle(isOn: Binding(get: { fixing }, set: { model.setFixing($0) })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Fixing a mistake").font(.bodyStrong)
                     Text("Replaces the wording instead of keeping the old one as history. The wrong wording is kept in this note's list of fixes, so the assistant never saves it again.")
@@ -150,6 +148,7 @@ struct NoteEditor: View {
                 }
             }
             .toggleStyle(.switch)
+            .disabled(saving)
             if !fixing {
                 Text("Your wording starts today, marked \"edited by you on the page\"; the old one is kept as history. An empty Why or Why not keeps the old one.")
                     .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
@@ -160,10 +159,10 @@ struct NoteEditor: View {
             HStack {
                 Spacer()
                 Button("Cancel") { model.cancelEdit() }.buttonStyle(.plainButton)
-                Button(model.editing?.saving == true ? "Checking…" : "Save") {
+                Button(saving ? "Checking…" : "Save") {
                     Task { await model.save(app.memoryPage) { await app.afterChange() } }
                 }
-                .buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(model.editing?.saving == true)
+                .buttonStyle(.primary).keyboardShortcut(.defaultAction).disabled(saving)
             }
         }
         .padding(24)
@@ -172,9 +171,10 @@ struct NoteEditor: View {
     }
 
     var fixing: Bool { model.editing?.fixing == true }
+    var saving: Bool { model.editing?.saving == true }
 
-    func box(_ key: WritableKeyPath<MemoryModel.Draft, String>, lines: ClosedRange<Int>) -> some View {
-        TextField("", text: Binding(get: { model.editing?[keyPath: key] ?? "" }, set: { model.editing?[keyPath: key] = $0 }), axis: .vertical)
+    func box(_ field: MemoryModel.Field, _ key: KeyPath<MemoryModel.Draft, String>, lines: ClosedRange<Int>) -> some View {
+        TextField("", text: Binding(get: { model.editing?[keyPath: key] ?? "" }, set: { model.set(field, $0) }), axis: .vertical)
             .lineLimit(lines)
             .textFieldStyle(.plain)
             .font(.tsp(14, 600))
