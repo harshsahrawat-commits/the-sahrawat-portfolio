@@ -219,9 +219,9 @@ final class DailyNewsTests: XCTestCase {
         let briefs = try await engine.db.scalarInt("select count(*)::int from daily_briefs")
         XCTAssertEqual(briefs, 0)
 
-        // Yesterday's brief was written after these items came in, so today's brief doesn't repeat them.
+        // Yesterday's brief offered these items, so today's brief doesn't repeat them.
         _ = try await run(engine, StandIn()).run()
-        try await engine.db.execute("update daily_briefs set day = '2026-11-15', created_at = now()")
+        try await engine.db.execute("update daily_briefs set day = '2026-11-15'")
         let call = StandIn()
         let again = try await run(engine, call).run()
         XCTAssertEqual(again.brief?.headline, "Nothing important today")
@@ -256,6 +256,32 @@ final class DailyNewsTests: XCTestCase {
         let results = await [first, second]
         XCTAssertEqual(results.filter { $0 == .ran }.count, 1, "\(results)")
         XCTAssertEqual(results.filter { $0 == .notDue }.count, 1)
+        await engine.stop()
+    }
+
+    /// From review round 1: news sorted a day late still reaches the next brief (the brief goes by what it has offered,
+    /// not by when an item came in), and a spending pause downloads nothing either.
+    func testLateNewsAndAPausedDayWithNoDownloads() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        // An item that came in earlier and was left unsorted (Haiku left it out), with yesterday's brief written since.
+        try await engine.db.execute("""
+        insert into news_items(source, url, title, holding_id, fetched_at) values ('bse', 'https://example.com/late', 'Example Share Ltd - Late notice',
+        (select id from holdings limit 1), now() - interval '2 days')
+        """)
+        try await engine.db.execute("insert into daily_briefs(day, text, created_at) values ('2026-11-15', '{\"headline\":\"x\",\"lines\":[],\"missed\":[]}', now() - interval '1 day')")
+        let call = StandIn()
+        let outcome = try await run(engine, call).run()
+        let told = outcome.brief?.lines.flatMap { $0.items.map(\.title) } ?? []
+        XCTAssertTrue(told.contains("Example Share Ltd - Late notice"), "\(told)")
+
+        // Paused: no feed, no Google News, no Claude.
+        let fetcher = NewsFeedsTests.StandIn(answers: NewsFeedsTests.copies)
+        let paused = DailyNews(db: engine.db, call: StandIn(), feeds: NewsFeeds(db: engine.db, fetcher: fetcher, pause: 0, now: now),
+                               guardCheck: { throw Spending.Paused.month(spent: 16, limit: 15) }, now: { ISO8601DateFormatter().date(from: "2026-11-17T08:00:00+05:30")! })
+        let attempt = await paused.runIfDue()
+        XCTAssertEqual(attempt, .paused)
+        XCTAssertTrue(fetcher.requests.isEmpty, "\(fetcher.requests)")
         await engine.stop()
     }
 }
