@@ -177,10 +177,6 @@ enum Snapshots {
                     }
                 }
                 @MainActor func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.sheetParent == nil } }
-                // Windows put up here are taken down again, or they would hold up quitting.
-                @MainActor func closeSheets() {
-                    for sheet in NSApp.windows where sheet.sheetParent != nil { sheet.sheetParent?.endSheet(sheet) }
-                }
                 // A click at a point measured from the top left, in the window's content, as on its screenshot.
                 @MainActor func click(_ w: NSWindow, _ x: CGFloat, _ y: CGFloat) {
                     let h = w.contentView?.bounds.height ?? 0
@@ -214,60 +210,92 @@ enum Snapshots {
                 window()?.setContentSize(NSSize(width: 1440, height: 900))
                 app.openProperty = props.dropFirst().first?.id
                 await wait(); capture(to: out.appendingPathComponent("why-property-none.png"))
-                // A fund's window, as its row opens it (made-up clicks don't reach SwiftUI's row taps, so the same window is
-                // put up here), then its link pressed with a click.
+                // A fund's window, put up as the Mutual funds page does it: SwiftUI's own sheet holding the same window,
+                // here opened by a button in a small window of its own, since made-up clicks and the accessibility press
+                // don't reach SwiftUI's row taps. Then the link, and "Leave without saving?" answered both ways, with clicks.
                 app.openProperty = nil
+                app.person = ids.dropFirst().first
                 app.screen = .funds
                 await wait(); capture(to: out.appendingPathComponent("why-funds.png"))
-                if let w = window(), let fund {
-                    let editor = RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: fund.id, values: EditValues.from(fund)).environmentObject(app)
-                    w.contentViewController?.presentAsSheet(NSHostingController(rootView: editor))
-                    await wait(); captureSheet(to: out.appendingPathComponent("why-holding.png"))
-                    // Something typed, then the link: the window asks before anything is lost.
-                    if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }), let q = point("WHY_HOLDING_LINK") {
-                        sheet.makeKey()
-                        for type in [NSEvent.EventType.keyDown, .keyUp] {
-                            if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                        windowNumber: sheet.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x",
-                                                        isARepeat: false, keyCode: 7) { NSApp.sendEvent(e) }
-                        }
-                        await wait(0.6)
-                        captureSheet(to: out.appendingPathComponent("why-holding-typed.png"))
-                        click(sheet, q.0, q.1)
-                        await wait()
-                        if let ask = NSApp.windows.first(where: { $0.sheetParent == sheet }), let v = ask.contentView {
-                            save(v, out.appendingPathComponent("why-holding-ask.png"))
-                            sheet.endSheet(ask)
-                        }
-                        await wait(0.6)
+                @MainActor func log(_ text: String) { FileHandle.standardError.write(Data("why: \(text)\n".utf8)) }
+                @MainActor func sheet(on parent: NSWindow) -> NSWindow? { NSApp.windows.first { $0.sheetParent == parent && $0.isVisible } }
+                @MainActor func type(_ text: String, in window: NSWindow) {
+                    for type in [NSEvent.EventType.keyDown, .keyUp] {
+                        if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                                    isARepeat: false, keyCode: 7) { NSApp.sendEvent(e) }
                     }
-                    closeSheets(); await wait()
-                    w.contentViewController?.presentAsSheet(NSHostingController(rootView: RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: fund.id,
-                                                                                                        values: EditValues.from(fund)).environmentObject(app)))
+                }
+                // Clicks an AppKit button in a window by its title, at its middle.
+                @MainActor func press(_ title: String, in window: NSWindow) -> Bool {
+                    func find(_ v: NSView) -> NSButton? {
+                        if let b = v as? NSButton, b.title == title { return b }
+                        for s in v.subviews { if let b = find(s) { return b } }
+                        return nil
+                    }
+                    guard let root = window.contentView, let b = find(root) else { return false }
+                    let r = b.convert(b.bounds, to: nil)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: r.midX, y: r.midY), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                            NSApp.sendEvent(e)
+                        }
+                    }
+                    return true
+                }
+                if let fund, let q = point("WHY_HOLDING_LINK") {
+                    let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 780), styleMask: [.titled], backing: .buffered, defer: false)
+                    host.isReleasedWhenClosed = false
+                    host.contentView = NSHostingView(rootView: WhyHost(fund: fund).environmentObject(app))
+                    host.makeKeyAndOrderFront(nil)
                     await wait()
-                    if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }), let q = point("WHY_HOLDING_LINK") {
-                        click(sheet, q.0, q.1)
-                        await wait(2)
+                    // 1. Nothing typed: the link closes the window and opens the memory page on everyone's notes.
+                    click(host, 360, 390); await wait()
+                    if let s1 = sheet(on: host) {
+                        captureSheet(to: out.appendingPathComponent("why-holding.png"))
+                        click(s1, q.0, q.1); await wait(2)
+                        log("nothing typed: window \(sheet(on: host) == nil ? "closed" : "still open"), page \(app.screen.rawValue), filter \(AppState.memoryModel.filter == .everyone ? "everyone" : "a person")")
                         capture(to: out.appendingPathComponent("why-holding-opened.png"))
-                        // A window put up from here isn't SwiftUI's own sheet, so SwiftUI's dismiss can't close it: its own
-                        // Cancel, which calls the same dismiss, shows whether that is all that kept it open.
-                        if let still = NSApp.windows.first(where: { $0.sheetParent != nil }) {
-                            captureSheet(to: out.appendingPathComponent("why-holding-still-open.png"))
-                            if let q = point("WHY_HOLDING_CANCEL") { click(still, q.0, q.1); await wait() }
-                            FileHandle.standardError.write(Data("why: after Cancel the window is \(NSApp.windows.contains { $0.sheetParent != nil } ? "still open" : "closed")\n".utf8))
-                        }
+                    } else { log("the window didn't open") }
+                    // 2. Typed, then the link, then "Keep editing": the window and the typing stay.
+                    app.screen = .funds; await wait()
+                    click(host, 360, 390); await wait()
+                    if let s2 = sheet(on: host) {
+                        s2.makeKey(); type("x", in: s2); await wait(0.6)
+                        click(s2, q.0, q.1); await wait()
+                        if let ask = sheet(on: s2) {
+                            if let v = ask.contentView { save(v, out.appendingPathComponent("why-holding-ask.png")) }
+                            log("keep editing pressed: \(press("Keep editing", in: ask))"); await wait()
+                        } else { log("no question was asked") }
+                        log("after keep editing: window \(sheet(on: host) == nil ? "closed" : "still open"), question \(sheet(on: s2) == nil ? "gone" : "still up"), page \(app.screen.rawValue)")
+                        captureSheet(to: out.appendingPathComponent("why-holding-kept.png"))
+                        // 3. The link again, then "Leave without saving": it leaves.
+                        click(s2, q.0, q.1); await wait()
+                        if let ask = sheet(on: s2) {
+                            log("question windows on the window: \(NSApp.windows.filter { $0.sheetParent == s2 }.count), visible \(NSApp.windows.filter { $0.sheetParent == s2 && $0.isVisible }.count)")
+                            log("leave pressed: \(press("Leave without saving", in: ask))"); await wait(1)
+                            log("question after the click: \(ask.isVisible ? "still up" : "gone")")
+                            if ask.isVisible {
+                                func find(_ v: NSView) -> [NSButton] { (v as? NSButton).map { [$0] } ?? v.subviews.flatMap(find) }
+                                let buttons = ask.contentView.map(find) ?? []
+                                log("buttons: \(buttons.map { "\($0.title) \(Int($0.convert($0.bounds, to: nil).midX)),\(Int($0.convert($0.bounds, to: nil).midY))" })")
+                                buttons.first { $0.title == "Leave without saving" }?.performClick(nil)
+                            }
+                            await wait(2)
+                        } else { log("no question the second time") }
+                        log("after leave: window \(sheet(on: host) == nil ? "closed" : "still open"), page \(app.screen.rawValue), filter \(AppState.memoryModel.filter == .everyone ? "everyone" : "a person")")
+                        capture(to: out.appendingPathComponent("why-holding-left.png"))
                     }
-                    closeSheets()
+                    // 4. A fund with no notes: its window has no box.
+                    if let other = try? await app.store.holdings(kinds: Portfolio.fundKinds, person: nil).dropFirst().first {
+                        host.contentView = NSHostingView(rootView: WhyHost(fund: other).environmentObject(app)); await wait()
+                        click(host, 360, 390); await wait()
+                        captureSheet(to: out.appendingPathComponent("why-holding-none.png"))
+                        if let s4 = sheet(on: host) { _ = press("Cancel", in: s4); host.endSheet(s4) }
+                    }
+                    host.close()
                 }
-                // A fund with no notes: its window has no box.
-                if let w = window(), let other = try? await app.store.holdings(kinds: Portfolio.fundKinds, person: nil).dropFirst().first {
-                    app.screen = .funds
-                    await wait()
-                    w.contentViewController?.presentAsSheet(NSHostingController(rootView: RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: other.id,
-                                                                                                        values: EditValues.from(other)).environmentObject(app)))
-                    await wait(); captureSheet(to: out.appendingPathComponent("why-holding-none.png"))
-                    closeSheets()
-                }
+                app.person = nil
                 await wait(0.8)
                 NSApp.terminate(nil)
                 return
@@ -401,6 +429,20 @@ enum Snapshots {
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+/// Debug only: a button that opens a holding's window as the Mutual funds page does, in SwiftUI's own sheet.
+struct WhyHost: View {
+    @EnvironmentObject var app: AppState
+    let fund: Holding
+    @State private var editing: EditTarget?
+
+    var body: some View {
+        Button("Open the fund's window") { editing = EditTarget(recordId: fund.id, values: EditValues.from(fund)) }
+            .frame(width: 720, height: 780)
+            .background(Color.paper)
+            .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: t.recordId, values: t.values).environmentObject(app) }
     }
 }
 #endif
