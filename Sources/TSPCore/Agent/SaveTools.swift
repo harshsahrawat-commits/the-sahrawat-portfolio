@@ -199,8 +199,9 @@ public enum SaveTools {
     }
 
     /// Adds or edits one record of a form. Fields that belong to another form are refused rather than dropped.
+    /// `adding` is how many records an add writes (a property with its owner is two).
     static func addOrEdit(_ tool: String, _ form: Form, _ input: ToolInput, _ ctx: AgentContext, others: Set<String> = [], alsoAllowed: Set<String> = [],
-                          afterAdding: ((Tx, Int) async throws -> Void)? = nil) async throws -> JSONValue {
+                          adding: Int = 1, afterAdding: ((Tx, Int) async throws -> Void)? = nil) async throws -> JSONValue {
         let mine = Set(form.fields.map(\.key))
         if let stray = others.subtracting(mine).sorted().first(where: { input.raw[$0] != nil && input.raw[$0] != .null }) {
             throw ToolError.badInput("\(stray) isn't a field of a \(form.words).")
@@ -219,8 +220,11 @@ public enum SaveTools {
             // A US share is in dollars unless said otherwise, as statement reading saves it.
             if form.table == "holdings", values["kind"] == "stock_us", values["currency"] == nil { values["currency"] = "USD" }
             let name = values[form.nameColumn]?.string ?? form.words
-            if let ask = try await ChangeTools.pastLimit(tool, input, ctx, what: { "Add the \(form.words) \"\(name.prefix(60))\"" }) { return ask }
-            let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
+            if let ask = try await ChangeTools.pastLimit(tool, input, ctx, records: adding, what: {
+                "Add the \(form.words) \"\(name.prefix(60))\" (\(try await changeWords(form, values, ctx, editing: false)))"
+            }) { return ask }
+            let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table,
+                                                    records: adding) { tx in
                 let id = try await tx.insert(form.table, values)
                 try await afterAdding?(tx, id)
                 return id
@@ -231,7 +235,9 @@ public enum SaveTools {
         let values = try await values(form, input, ctx, adding: false)
         guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
         if let ask = try await ChangeTools.pastLimit(tool, input, ctx, what: {
-            "Change \(try await ChangeTools.describe(Self.kinds[form.table] ?? "", id: id, ctx: ctx) ?? "the \(form.words) \"\(name.prefix(60))\"")"
+            let kind = ChangeTools.deletable.first { $0.value.table == form.table }?.key ?? ""
+            let which = try await ChangeTools.describe(kind, id: id, ctx: ctx) ?? "the \(form.words) \"\(name.prefix(60))\""
+            return "Change \(which): \(try await changeWords(form, values, ctx, editing: true))"
         }) { return ask }
         let made = try await ChangeTools.change(ctx, "Edit \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
             try await tx.update(form.table, id: id, values)
@@ -246,9 +252,44 @@ public enum SaveTools {
         }
     }
 
-    /// Each form's table as `ChangeTools.describe` names it, so a held edit reads as the record itself.
-    static let kinds = ["fixed_deposits": "deposit", "holdings": "holding", "accounts": "account", "loans": "loan",
-                        "insurance_policies": "insurance", "properties": "property"]
+    /// What a change sets, in plain words for the app's question, so Harsh's Yes approves what he can see: "put in
+    /// ₹1,000, rate 7%", or for an edit "rate to 7%". At most six fields, then "and more".
+    static func changeWords(_ form: Form, _ values: [String: JSONValue], _ ctx: AgentContext, editing: Bool) async throws -> String {
+        let names = try await ReadTools.names(ctx)
+        // Up to four decimals with no trailing zeros, never turned into a whole number.
+        func plain(_ v: Double) -> String {
+            var t = String(format: "%.4f", v)
+            while t.hasSuffix("0") { t.removeLast() }
+            if t.hasSuffix(".") { t.removeLast() }
+            return t
+        }
+        var parts: [String] = []
+        // An add's name is already in the question.
+        for f in form.fields where editing || f.column != form.nameColumn {
+            guard let v = values[f.column] else { continue }
+            let label = f.key.replacingOccurrences(of: "_", with: " ")
+            var shown: String
+            if v == .null {
+                shown = "empty"
+            } else {
+                switch f.kind {
+                case .money: shown = v.double.map { Money.full($0, paise: $0 != $0.rounded()) } ?? "?"
+                case .rate: shown = v.double.map { "\(plain($0))%" } ?? "?"
+                case .number: shown = v.double.map(plain) ?? "?"
+                case .day: shown = v.double.map { "day \(plain($0))" } ?? "?"
+                case .date: shown = v.string.map(Dates.long) ?? "?"
+                case .bool: shown = v == .bool(true) ? "yes" : "no"
+                case .person: shown = v.double.flatMap { names[Int($0)] } ?? "the family"
+                case .property:
+                    if let n = v.double, let words = try await ChangeTools.describe("property", id: Int(n), ctx: ctx) { shown = words } else { shown = "a property" }
+                case .text, .choice: shown = "\"\((v.string ?? "").prefix(40))\""
+                }
+            }
+            parts.append(editing ? "\(label) to \(shown)" : "\(label) \(shown)")
+        }
+        if parts.count > 6 { parts = Array(parts.prefix(6)) + ["and more"] }
+        return parts.isEmpty ? "no details" : parts.joined(separator: ", ")
+    }
 
     // MARK: The tools
 
@@ -286,7 +327,7 @@ public enum SaveTools {
             throw ToolError.badInput("owner must be one person in the family.")
         }
         // The property and its owner go in as one change.
-        return try await addOrEdit("save_property", property, input, ctx, alsoAllowed: ["owner"]) { tx, id in
+        return try await addOrEdit("save_property", property, input, ctx, alsoAllowed: ["owner"], adding: 2) { tx, id in
             _ = try await tx.insert("property_owners", ["property_id": .number(Double(id)), "person_id": .number(Double(owner)), "share": 100])
         }
     }
@@ -326,12 +367,14 @@ public enum SaveTools {
         guard let balance = try input.number("balance") else { throw ToolError.badInput("balance is needed.") }
         guard abs(balance) < tooBig else { throw ToolError.badInput("balance is far too large to be right.") }
         guard let day = try input.date("on") else { throw ToolError.badInput("on is needed: the date of the balance.") }
+        // Read before the limit check, so a change that is held can be carried out when Harsh says yes.
+        let why = try ChangeTools.reason(input)
+        let notSure = try input.string("not_sure")
         if let ask = try await ChangeTools.pastLimit("save_account_or_balance", input, ctx, what: {
             let which = try await ChangeTools.describe("account", id: accountId, ctx: ctx) ?? "the account at \"\(bank.prefix(60))\""
             return "Record \(Money.full(balance, paise: balance != balance.rounded())) as the balance of \(which) on \(Dates.long(day))"
         }) { return ask }
-        let made = try await ChangeTools.change(ctx, "Balance for \(bank) on \(day)", reason: try ChangeTools.reason(input),
-                                                notSure: try input.string("not_sure"), table: "balances") { tx in
+        let made = try await ChangeTools.change(ctx, "Balance for \(bank) on \(day)", reason: why, notSure: notSure, table: "balances") { tx in
             let existing = try await tx.scalarInt("select id from balances where account_id = $1 and as_of = $2::date", [.int(accountId), .text(day)])
             if let existing {
                 try await tx.update("balances", id: existing, ["amount": .number(balance)])
@@ -381,12 +424,16 @@ public enum SaveTools {
         // Count every transaction the change would touch, similar ones included, before changing anything. Changes made
         // earlier in the same question count too, so a big change split into small steps is still asked about.
         let counted = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: ctx.store.db).count
-        var allowed = manyAtOnce - ctx.tally.records
+        // A remembered place is a record too: one category rule each.
+        let rules = remember ? Set(rows.map { Categorizer.merchantKey($0.description) }.filter { !$0.isEmpty }).count : 0
+        let done = ctx.tally.records
+        var allowed = manyAtOnce - done
         // Carrying out a Yes always goes by the count its question named: the question may have been asked because of
         // changes made earlier in that question, which a Yes, run on its own, doesn't see.
-        if counted > allowed || ctx.releasing != nil {
+        if counted + rules > allowed || ctx.releasing != nil {
             // Held, with the count the question names kept by the app, so Yes changes no more than that.
-            let question = "Set \(counted) transactions to \(category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?"
+            let earlier = done > 0 ? " The assistant has already changed \(done) record\(done == 1 ? "" : "s") for this question." : ""
+            let question = "Set \(counted) transactions to \(category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?\(earlier)"
             if let ask = try await ChangeTools.hold("set_category", input, ctx, question: question, detail: ["counted": .number(Double(counted))]) {
                 return ask
             }
@@ -403,7 +450,7 @@ public enum SaveTools {
             changed = try await Engine.applyCategory(rows, category: category, rememberSimilar: remember, targets: now, in: tx)
             return rows.count == 1 ? rows[0].id : nil
         }
-        ctx.tally.add(changed)
+        ctx.tally.add(changed + rules)
         return ChangeTools.done(made, "Set \(changed) transaction\(changed == 1 ? "" : "s") to \(category).")
     }
 }

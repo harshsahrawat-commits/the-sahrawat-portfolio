@@ -27,7 +27,7 @@ final class CountAllChangesTests: XCTestCase {
         let eleventh = await runner.run("save_deposit", input: ["action": "add", "bank": "Made Up Bank 11", "put_in": 1000, "reason": "x"], context: question)
         let id = try XCTUnwrap(held(eleventh), eleventh.content)
         let ask = try await engine.db.scalarText("select ask from held_changes where id = $1", [.int(id)])
-        XCTAssertEqual(ask, "Add the fixed deposit \"Made Up Bank 11\"? The assistant has already changed 10 records for this question.")
+        XCTAssertEqual(ask, "Add the fixed deposit \"Made Up Bank 11\" (put in ₹1,000)? The assistant has already changed 10 records for this question.")
         var count = try await engine.db.scalarInt("select count(*)::int from fixed_deposits")
         XCTAssertEqual(count, 10, "nothing more until Harsh says yes")
 
@@ -78,12 +78,65 @@ final class CountAllChangesTests: XCTestCase {
         r = await runner.run("save_deposit", input: ["action": "edit", "id": .number(Double(fd)), "rate": 7, "reason": "x"], context: question)
         let editAsk = try await engine.db.scalarText("select ask from held_changes where id = $1", [.int(try XCTUnwrap(held(r), r.content))])
         XCTAssertTrue(editAsk?.hasPrefix("Change the fixed deposit at \"Made Up Bank\"") == true, editAsk ?? "")
+        XCTAssertTrue(editAsk?.contains(": rate to 7%?") == true, "the question says what changes: \(editAsk ?? "")")
         r = await runner.run("change_watchlist", input: ["action": "add", "kind": "share", "name": "Made Up Share 5", "reason": "x"], context: question)
         XCTAssertNotNil(held(r), r.content)
+        let watchAsk = try await engine.db.scalarText("select ask from held_changes where id = $1", [.int(try XCTUnwrap(held(r)))])
+        XCTAssertEqual(watchAsk, "Add \"Made Up Share 5\" to the watchlist (kind Share)? The assistant has already changed 10 records for this question.")
         let rate = try await engine.db.scalarDouble("select rate::float8 from fixed_deposits where id = $1", [.int(fd)])
         XCTAssertNil(rate, "nothing past 10 changed")
         let open = try await engine.db.scalarText("select status from review_items where id = $1", [.int(review)])
         XCTAssertEqual(open, "open")
+        await engine.stop()
+    }
+
+    /// From the self-check: a balance missing its reason is refused, not held; an item already settled is reported,
+    /// not asked about; remembered places and a property's owner count as records; a held category fix says why.
+    func testSelfCheckFixes() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let bank = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "currency": "INR"], label: "made up")
+        let fd = try await store.add("fixed_deposits", ["bank": "Made Up Bank", "principal": 5000], label: "made up")
+        let review = try await store.add("review_items", ["entity_table": "fixed_deposits", "entity_id": .number(Double(fd)),
+                                                          "message": "Check this: made up", "status": "ok"], label: "made up")
+        let full = AgentContext(engine: engine, today: "2026-11-16", tally: ChangeTally())
+        full.tally.add(10)
+        var r = await runner.run("save_account_or_balance", input: ["action": "record_balance", "account_id": .number(Double(bank)), "balance": 100,
+                                                                   "on": "2026-11-10"], context: full)
+        XCTAssertTrue(r.isError, "no reason: refused, never held: \(r.content)")
+        r = await runner.run("settle_needs_you", input: ["review_id": .number(Double(review)), "outcome": "ok", "reason": "x"], context: full)
+        XCTAssertTrue(r.isError && r.content.contains("already settled"), r.content)
+        let heldCount = try await engine.db.scalarInt("select count(*)::int from held_changes")
+        XCTAssertEqual(heldCount, 0)
+
+        // A property with its owner is two records.
+        _ = try await store.add("people", ["name": "Made Up One", "label": "Me"], label: "made up")
+        let question = AgentContext(engine: engine, today: "2026-11-16", tally: ChangeTally())
+        r = await runner.run("save_property", input: ["action": "add", "name": "Made Up Flat", "kind": "flat", "owner": "Me", "reason": "x"], context: question)
+        XCTAssertTrue(r.content.contains("\"changed\":true"), r.content)
+        XCTAssertEqual(question.tally.records, 2, "the property and its owner")
+
+        // Remembered places count: 3 spends at 3 shops, remembered, is 6 records.
+        var spends: [Int] = []
+        for (i, shop) in ["ALPHA", "BETA", "GAMMA"].enumerated() {
+            spends.append(try await store.add("transactions", ["account_id": .number(Double(bank)), "date": "2026-11-05",
+                                                               "description": .string("UPI/MADE UP \(shop) STORE/\(i)"), "amount": 10, "direction": "out",
+                                                               "dedup_key": .string("made-up-rule-\(i)")], label: "made up"))
+        }
+        let fresh = AgentContext(engine: engine, today: "2026-11-16", tally: ChangeTally())
+        r = await runner.run("set_category", input: ["transaction_ids": .array(spends.map { .number(Double($0)) }), "category": "Shopping",
+                                                     "remember_similar": true, "reason": "x"], context: fresh)
+        XCTAssertTrue(r.content.contains("\"changed\":true"), r.content)
+        XCTAssertEqual(fresh.tally.records, 6, "3 transactions and 3 remembered places")
+
+        // Held because of earlier changes: the question says so.
+        let busy = AgentContext(engine: engine, today: "2026-11-16", tally: ChangeTally())
+        busy.tally.add(9)
+        r = await runner.run("set_category", input: ["transaction_ids": .array(spends.map { .number(Double($0)) }), "category": "Groceries",
+                                                     "reason": "x"], context: busy)
+        let ask = try await engine.db.scalarText("select ask from held_changes where id = $1", [.int(try XCTUnwrap(held(r), r.content))])
+        XCTAssertEqual(ask, "Set 3 transactions to Groceries? The assistant has already changed 9 records for this question.")
         await engine.stop()
     }
 }

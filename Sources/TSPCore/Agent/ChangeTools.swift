@@ -206,7 +206,9 @@ public enum ChangeTools {
             var values = try await watchValues(input, ctx)
             values["name"] = .string(name)
             if values["kind"] == nil { throw ToolError.badInput("kind is needed to add an item: \(WatchItem.kinds.map(\.key).joined(separator: ", ")).") }
-            if let ask = try await pastLimit("change_watchlist", input, ctx, what: { "Add \"\(name.prefix(60))\" to the watchlist" }) { return ask }
+            if let ask = try await pastLimit("change_watchlist", input, ctx, what: {
+                "Add \"\(name.prefix(60))\" to the watchlist (\(try await watchWords(values, ctx, editing: false)))"
+            }) { return ask }
             let made = try await change(ctx, "Add to watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await tx.insert("watchlist", values)
             }
@@ -217,7 +219,7 @@ public enum ChangeTools {
             if let newName = try input.string("name") { values["name"] = .string(newName) }
             guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
             if let ask = try await pastLimit("change_watchlist", input, ctx, what: {
-                "Change \(try await describe("watchlist", id: id, ctx: ctx) ?? "\"\(name.prefix(60))\"") on the watchlist"
+                "Change \(try await describe("watchlist", id: id, ctx: ctx) ?? "\"\(name.prefix(60))\"") on the watchlist: \(try await watchWords(values, ctx, editing: true))"
             }) { return ask }
             let made = try await change(ctx, "Edit watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await tx.update("watchlist", id: id, values)
@@ -234,6 +236,30 @@ public enum ChangeTools {
             }
             return done(made, "Removed \(name) from the watchlist.")
         }
+    }
+
+    /// What a watchlist change sets, in plain words for the app's question.
+    static func watchWords(_ values: [String: JSONValue], _ ctx: AgentContext, editing: Bool) async throws -> String {
+        let names = try await ReadTools.names(ctx)
+        let labels: [(String, String)] = [("name", "name"), ("kind", "kind"), ("code", "code"), ("locality", "locality"), ("city", "city"),
+                                          ("note", "why"), ("person_id", "for"), ("target_price", "buy at"), ("bought_on", "bought on"),
+                                          ("active", "still watching")]
+        var parts: [String] = []
+        // An add's name is already in the question.
+        for (column, label) in labels where editing || column != "name" {
+            guard let v = values[column] else { continue }
+            let shown: String
+            switch column {
+            case "target_price": shown = v.double.map { Money.full($0, paise: $0 != $0.rounded()) } ?? "?"
+            case "bought_on": shown = v.string.map(Dates.long) ?? "?"
+            case "person_id": shown = v.double.flatMap { names[Int($0)] } ?? "the family"
+            case "active": shown = v == .bool(true) ? "yes" : "no"
+            case "kind": shown = WatchItem.kinds.first { $0.key == v.string }?.label ?? (v.string ?? "?")
+            default: shown = "\"\((v.string ?? "").prefix(40))\""
+            }
+            parts.append(editing ? "\(label) to \(shown)" : "\(label) \(shown)")
+        }
+        return parts.isEmpty ? "no details" : parts.joined(separator: ", ")
     }
 
     /// The watchlist fields given, checked, as the table's columns.
@@ -269,6 +295,10 @@ public enum ChangeTools {
         let (id, message) = try await existing(input, key: "review_id", table: "review_items", column: "message", ctx: ctx)
         guard let outcome = try input.choice("outcome", ["ok", "fixed", "dismissed"]) else { throw ToolError.badInput("outcome is needed: ok, fixed or dismissed.") }
         let why = try reason(input)
+        // Checked before the limit too, so Harsh is never asked about an item that is already settled.
+        guard try await ctx.store.db.scalarInt("select count(*)::int from review_items where id = $1 and status = 'open'", [.int(id)]) == 1 else {
+            throw ToolError.badInput("That item is already settled.")
+        }
         if let ask = try await pastLimit("settle_needs_you", input, ctx, what: {
             let how = ["ok": "checked and right", "fixed": "fixed", "dismissed": "not needing anything"][outcome] ?? outcome
             return "Mark the Needs you item \"\(message.prefix(60))\" as \(how)"
