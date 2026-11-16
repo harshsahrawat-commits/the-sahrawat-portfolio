@@ -26,11 +26,12 @@ public enum Money {
         return Int(min(max(value.rounded(), -wholeLimit), wholeLimit))
     }
 
-    /// An owner's share as it is shown and typed: up to four decimals, with no trailing zeros ("50", "12.5", "33.3333"),
-    /// never rounded to a whole number, so a share saved again unchanged stays exactly as it was.
-    public static func shareText(_ value: Double) -> String {
+    /// An owner's share as it is typed: up to four decimals, with no trailing zeros ("50", "12.5", "33.3333"), never
+    /// rounded to a whole number, so a share saved again unchanged stays exactly as it was. Labels pass `digits: 2`.
+    public static func shareText(_ value: Double, digits: Int = 4) -> String {
         guard value.isFinite else { return "" }
-        var s = String(format: "%.4f", value)
+        var s = String(format: "%.\(max(0, min(digits, 6)))f", value)
+        guard s.contains(".") else { return s == "-0" ? "0" : s }
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         return s == "-0" ? "0" : s
