@@ -3,7 +3,7 @@ import LocalAuthentication
 import TSPCore
 
 enum Screen: String, CaseIterable, Identifiable {
-    case home, holdings, stocks, funds, banks, deposits, ppf, metals, insurance, properties, loans, watchlist, income, spending, upload
+    case home, holdings, stocks, funds, banks, deposits, ppf, metals, insurance, properties, loans, watchlist, memory, income, spending, upload
     var id: String { rawValue }
 
     /// One word under the icon in the side menu.
@@ -11,7 +11,7 @@ enum Screen: String, CaseIterable, Identifiable {
         switch self {
         case .home: "Home"; case .holdings: "Holdings"; case .stocks: "Stocks"; case .funds: "Funds"
         case .banks: "Banks"; case .deposits: "FDs"; case .ppf: "PPF"; case .metals: "Gold"
-        case .insurance: "Insurance"; case .properties: "Property"; case .loans: "Loans"; case .watchlist: "Watch"; case .income: "Income"
+        case .insurance: "Insurance"; case .properties: "Property"; case .loans: "Loans"; case .watchlist: "Watch"; case .memory: "Memory"; case .income: "Income"
         case .spending: "Spending"; case .upload: "Upload"
         }
     }
@@ -21,7 +21,7 @@ enum Screen: String, CaseIterable, Identifiable {
         switch self {
         case .home: "Home"; case .holdings: "Holdings"; case .stocks: "Stocks"; case .funds: "Mutual funds"
         case .banks: "Bank accounts"; case .deposits: "Fixed deposits"; case .ppf: "PPF"; case .metals: "Gold and silver"
-        case .insurance: "Insurance"; case .properties: "Properties"; case .loans: "Loans"; case .watchlist: "Watchlist"; case .income: "Income"
+        case .insurance: "Insurance"; case .properties: "Properties"; case .loans: "Loans"; case .watchlist: "Watchlist"; case .memory: "Memory"; case .income: "Income"
         case .spending: "Spending"; case .upload: "Upload"
         }
     }
@@ -30,7 +30,7 @@ enum Screen: String, CaseIterable, Identifiable {
         switch self {
         case .home: "home"; case .holdings: "hold"; case .stocks: "chartUp"; case .funds: "funds"; case .banks: "bank"
         case .deposits: "fd"; case .ppf: "ppf"; case .metals: "gold"; case .insurance: "shield"; case .properties: "prop"
-        case .loans: "loan"; case .watchlist: "eye"; case .income: "moneyIn"; case .spending: "moneyOut"; case .upload: "up"
+        case .loans: "loan"; case .watchlist: "eye"; case .memory: "file"; case .income: "moneyIn"; case .spending: "moneyOut"; case .upload: "up"
         }
     }
 }
@@ -135,6 +135,7 @@ final class AppState: ObservableObject {
         // A chat belongs to the data it was asked about, so the Ask tab starts afresh on the other side.
         Self.askModel.reset()
         Self.chatsModel.reset()
+        Self.memoryModel.reset()
         chatScreen = false
         engine = outcome.engine
         sampleMode = outcome.sample
@@ -195,6 +196,23 @@ final class AppState: ObservableObject {
     static let askModel = AskModel()
     /// The Your Chats screen's chat, apart from the Ask tab's, which keeps its own until its "New chat".
     static let chatsModel = AskModel()
+    /// The memory page's list, filter and open edit, kept while pages change.
+    static let memoryModel = MemoryModel()
+
+    /// The memory page for the data being shown. Its edits are checked as the assistant's saves are; the sample family's
+    /// money check is a stand-in that never leaves the Mac.
+    var memoryPage: MemoryPage {
+        MemoryPage(engine: engine, check: sampleMode ? DemoAssistant.moneyCheck(db: engine.db, delay: Self.slowCheck) : MoneyCheck(secrets: engine.secrets, db: engine.db))
+    }
+
+    /// Debug runs only: TSP_SLOW_CHECK=seconds slows the sample family's stand-in check, to try the edit box while it checks.
+    static let slowCheck: Double = {
+        #if DEBUG
+        return Double(ProcessInfo.processInfo.environment["TSP_SLOW_CHECK"] ?? "") ?? 0
+        #else
+        return 0
+        #endif
+    }()
 
     /// The Your Chats screen is showing in place of the page. Clicking any page in the side menu goes back to it.
     @Published var chatScreen = false
