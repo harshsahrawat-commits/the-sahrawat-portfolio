@@ -86,29 +86,35 @@ public struct MemoryPage: Sendable {
 
     /// Harsh's new wording for a note, from today: the old wording is kept as history and his starts, marked "edited by
     /// you on the page". An empty why or why-not keeps the old one. Checked first, as the agent's saves are; a refusal
-    /// changes nothing and says why.
-    public func edit(_ noteId: Int, wording: String, why: String? = nil, whyNot: String? = nil) async throws {
+    /// changes nothing and says why. `expected` is the note as the edit box opened on it: if it has changed, ended or gone
+    /// since (the assistant still answering a question), nothing is written over it.
+    public func edit(_ noteId: Int, wording: String, why: String? = nil, whyNot: String? = nil, expected: MemoryNote? = nil) async throws {
         let memory = try memory()
         let text = try MemoryStore.checked(wording)
         let why = try Self.blankAsNil(why).map(MemoryStore.checked), whyNot = try Self.blankAsNil(whyNot).map(MemoryStore.checked)
+        let now = try await current(memory, noteId)
+        // Checked here so no check is paid for, and again by the store as it writes.
+        if let expected, now != expected { throw MemoryError.changedMeanwhile }
         // Nothing would change (an empty why keeps the old one): no new version, and no check paid.
-        if let now = try await current(memory, noteId), now.body == text, why == nil || why == now.why, whyNot == nil || whyNot == now.whyNot { return }
+        if let now, now.body == text, why == nil || why == now.why, whyNot == nil || whyNot == now.whyNot { return }
         try await check.check(wording: text, why: why, whyNot: whyNot, origin: .page)
         // Cancelled while it was checked (Cancel or the close button on the edit box): nothing is written.
         try Task.checkCancellation()
-        try await memory.change(noteId, to: text, details: NoteDetails(why: why, whyNot: whyNot), source: "page", by: .you, on: today())
+        try await memory.change(noteId, to: text, details: NoteDetails(why: why, whyNot: whyNot), source: "page", by: .you, on: today(), expected: expected)
     }
 
     /// Harsh fixing a mistake: the wording is replaced, not closed, so it never shows as something once true. The wrong
     /// wording stays in the note's list of fixes, with who and when, so the agent never saves it again.
-    public func fix(_ noteId: Int, wording: String) async throws {
+    public func fix(_ noteId: Int, wording: String, expected: MemoryNote? = nil) async throws {
         let memory = try memory()
         let text = try MemoryStore.checked(wording)
+        let now = try await current(memory, noteId)
+        if let expected, now != expected { throw MemoryError.changedMeanwhile }
         // The same wording is no fix: nothing is written, and the note doesn't become Harsh's.
-        if let now = try await current(memory, noteId), now.body == text { return }
+        if let now, now.body == text { return }
         try await check.check(wording: text, origin: .page)
         try Task.checkCancellation()
-        try await memory.correct(noteId, to: text, on: today())
+        try await memory.correct(noteId, to: text, on: today(), expected: expected)
     }
 
     /// The version true today, or else the latest.

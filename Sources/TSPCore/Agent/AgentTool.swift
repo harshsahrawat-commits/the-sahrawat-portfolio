@@ -99,6 +99,12 @@ public struct ToolInput: Sendable {
         if case .object(let o) = value { raw = o } else { raw = [:] }
     }
 
+    /// The key was given with no value: null, or text that is only spaces or line breaks. On an edit that empties a field.
+    public func isBlank(_ key: String) -> Bool {
+        guard let v = raw[key] else { return false }
+        return v == .null || v.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+    }
+
     public func string(_ key: String) throws -> String? {
         guard let v = raw[key], v != .null else { return nil }
         guard case .string(let s) = v else { throw ToolError.badInput("\(key) must be text") }

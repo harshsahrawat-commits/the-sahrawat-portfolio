@@ -51,20 +51,20 @@ enum Snapshots {
                 // The page reloads on its own when the words change; wait for it to settle on the whole list.
                 model.words = ""; try? await Task.sleep(nanoseconds: 1_500_000_000); await model.reload(page)
                 if let m = item("Mother prefers") {
-                    model.edit(m); model.editing?.wording = "Mother is fine with some index funds now"
+                    model.edit(m); model.set(.wording, "Mother is fine with some index funds now")
                     try? await Task.sleep(nanoseconds: 1_200_000_000); captureSheet(to: out.appendingPathComponent("memory-edit.png"))
                     await model.save(page) {}; await shot("memory-edited.png")
                 }
                 if let k = item("Kabir plans") {
-                    model.edit(k); model.editing?.fixing = true; model.editing?.wording = "Kabir plans to sell the flat next year"
+                    model.edit(k); model.setFixing(true); model.set(.wording, "Kabir plans to sell the flat next year")
                     try? await Task.sleep(nanoseconds: 1_200_000_000); captureSheet(to: out.appendingPathComponent("memory-fix.png"))
                     await model.save(page) {}; await shot("memory-fixed.png")
                 }
                 if let sis = item("Sister keeps") {
-                    model.edit(sis); model.editing?.wording = "Sister's UPI PIN is in her diary"
+                    model.edit(sis); model.set(.wording, "Sister's UPI PIN is in her diary")
                     await model.save(page) {}
                     try? await Task.sleep(nanoseconds: 1_200_000_000); captureSheet(to: out.appendingPathComponent("memory-refused.png"))
-                    model.editing = nil
+                    model.cancelEdit()
                 }
                 if let key = item("spare key") {
                     model.removing = key
@@ -80,7 +80,7 @@ enum Snapshots {
                     """, [])
                 await app.afterChange()
                 if let g = item("Gurugram") {
-                    model.edit(g); model.editing?.wording = "The family moved to Gurugram in June"
+                    model.edit(g); model.set(.wording, "The family moved to Gurugram in June")
                     await model.save(page) { await app.afterChange() }; await shot("memory-paused-edit.png")
                 }
                 if let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) { w.setContentSize(NSSize(width: 1100, height: 820)) }
@@ -101,6 +101,7 @@ enum Snapshots {
                 if let memory = app.engine.memory, ids.count >= 2 {
                     _ = try? await memory.remember(person: nil, kind: .fact, body: "The family moved to Gurugram", source: "chat", by: .agent, on: "2026-06-01")
                     _ = try? await memory.remember(person: ids[1], kind: .preference, body: "Mother prefers fixed deposits over shares", source: "chat", by: .agent, on: "2026-10-02")
+                    _ = try? await memory.remember(person: nil, kind: .fact, body: "The spare key is with the neighbour", source: "chat", by: .agent, on: "2026-05-01")
                 }
                 func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
                 @MainActor func shot(_ name: String) async { await model.reload(page); await wait(1.2); capture(to: out.appendingPathComponent(name)) }
@@ -118,7 +119,7 @@ enum Snapshots {
                 }
                 @MainActor func open(_ words: String, typing: String) async {
                     await model.reload(page)
-                    if let i = item(words) { model.edit(i); model.editing?.wording = typing }
+                    if let i = item(words) { model.edit(i); model.set(.wording, typing) }
                     await wait(1.2)
                 }
                 await shot("slow-list.png")
@@ -142,7 +143,44 @@ enum Snapshots {
                 await shot("slow-other-list.png")
                 // A normal save, through the slow check.
                 press("SLOW_SAVE"); await wait(delay + 1.5); await shot("slow-saved.png")
-                // A box left open would hold up quitting.
+                // Typing and the "Fixing a mistake" switch while it checks: nothing in the box changes, and what was shown
+                // at Save is what is saved.
+                await open("Mother", typing: "Mother is fine with index funds now")
+                press("SLOW_SAVE"); await wait(0.6)
+                if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }) {
+                    for type in [NSEvent.EventType.keyDown, .keyUp] {
+                        if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: sheet.windowNumber, context: nil, characters: "z", charactersIgnoringModifiers: "z",
+                                                    isARepeat: false, keyCode: 6) { NSApp.sendEvent(e) }
+                    }
+                }
+                press("SLOW_SWITCH"); await wait(0.6)
+                captureSheet(to: out.appendingPathComponent("slow-frozen-box.png"))
+                FileHandle.standardError.write(Data("slow: while checking, the wording is as at Save: \(model.editing?.wording == "Mother is fine with index funds now"), fixing \(model.editing?.fixing == true)\n".utf8))
+                await wait(delay + 1.5); await shot("slow-frozen-saved.png")
+                // The assistant changes a note while its box is open: Save is refused with the reason, and the typing stays.
+                await open("spare key", typing: "The spare key is with the neighbour upstairs")
+                if let memory = app.engine.memory, let id = model.editing?.id {
+                    try? await memory.change(id, to: "The spare key is with Kabir now", source: "chat", by: .agent)
+                }
+                press("SLOW_SAVE"); await wait(delay + 1.5)
+                captureSheet(to: out.appendingPathComponent("slow-changed-meanwhile.png"))
+                model.cancelEdit(); await wait(0.8); await shot("slow-changed-list.png")
+                // A refused save, then typing: the typing goes into the box again.
+                await open("Gurugram", typing: "The family pays ₹5,000 rent in Gurugram")
+                press("SLOW_SAVE"); await wait(1.2)
+                let refusedWording = model.editing?.wording
+                if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }) {
+                    for type in [NSEvent.EventType.keyDown, .keyUp] {
+                        if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: sheet.windowNumber, context: nil, characters: "z", charactersIgnoringModifiers: "z",
+                                                    isARepeat: false, keyCode: 6) { NSApp.sendEvent(e) }
+                    }
+                }
+                await wait(0.6)
+                captureSheet(to: out.appendingPathComponent("slow-refused-typing.png"))
+                FileHandle.standardError.write(Data("slow: refused \(model.editing?.error != nil), typing after it reached the box: \(model.editing?.wording != refusedWording)\n".utf8))
+                // Closed, so no box holds up quitting.
                 model.cancelEdit(); await wait(0.8)
                 NSApp.terminate(nil)
                 return
