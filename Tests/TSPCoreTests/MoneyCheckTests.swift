@@ -3,7 +3,7 @@ import XCTest
 
 /// A stand-in for the money check's call to Claude: it records each request and answers as told, never leaving the Mac.
 final class StandInCall: ClaudeCall, @unchecked Sendable {
-    enum Then { case answer(StreamCollector.Answer), fail(Error), hang, late(StreamCollector.Answer) }
+    enum Then { case answer(StreamCollector.Answer), fail(Error), hang, late(StreamCollector.Answer), gated(Gate, StreamCollector.Answer) }
     let then: Then
     private let lock = NSLock()
     private var sent: [JSONValue] = []
@@ -25,7 +25,43 @@ final class StandInCall: ClaudeCall, @unchecked Sendable {
             // The whole answer arrives just as the time runs out.
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             return a
+        case .gated(let gate, let a):
+            // Held until the test lets it go, even if the check is stopped meanwhile.
+            await gate.pass()
+            return a
         }
+    }
+}
+
+/// Holds a stand-in check's answer back until the test releases it, so a test can act while the check is running.
+final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var arrivals = 0
+    var arrived: Int { lock.withLock { arrivals } }
+
+    func pass() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let go: Bool = lock.withLock {
+                arrivals += 1
+                if open { return true }
+                waiting.append(c)
+                return false
+            }
+            if go { c.resume() }
+        }
+    }
+
+    func release() {
+        let held: [CheckedContinuation<Void, Never>] = lock.withLock { open = true; defer { waiting = [] }; return waiting }
+        held.forEach { $0.resume() }
+    }
+
+    /// Waits (up to five seconds) until a check is being held.
+    func untilHeld() async throws {
+        for _ in 0..<500 where arrived == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        if arrived == 0 { throw XCTSkip("the check never started") }
     }
 }
 

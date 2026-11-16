@@ -172,6 +172,7 @@ struct MainLayout: View {
             case .properties: PropertiesView()
             case .loans: LoansView()
             case .watchlist: WatchlistView()
+            case .memory: MemoryView()
             case .income: FlowView(direction: "in")
             case .spending: FlowView(direction: "out")
             case .upload: UploadView()
