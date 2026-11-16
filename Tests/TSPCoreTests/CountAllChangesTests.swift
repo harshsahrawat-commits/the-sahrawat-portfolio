@@ -139,4 +139,41 @@ final class CountAllChangesTests: XCTestCase {
         XCTAssertEqual(ask, "Set 3 transactions to Groceries? The assistant has already changed 9 records for this question.")
         await engine.stop()
     }
+
+    /// From review round 1: the question is in plain words. Stored keys ("stock_us", "half_yearly") read as words, a
+    /// US share's money is in dollars, and an emptied person is the family.
+    func testQuestionsAreInPlainWords() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let full = AgentContext(engine: engine, today: "2026-11-16", tally: ChangeTally())
+        full.tally.add(10)
+        func ask(_ tool: String, _ input: JSONValue) async throws -> String {
+            let r = await runner.run(tool, input: input, context: full)
+            let id = try XCTUnwrap(held(r), r.content)
+            return try await engine.db.scalarText("select ask from held_changes where id = $1", [.int(id)]) ?? ""
+        }
+        let tail = "? The assistant has already changed 10 records for this question."
+        var q = try await ask("save_holding", ["action": "add", "name": "Example US Share", "kind": "stock_us", "units": 10, "avg_price": 150,
+                                               "total_paid": 1500, "reason": "x"])
+        XCTAssertEqual(q, "Add the holding \"Example US Share\" (US share, units 10, average price $150.00, total paid $1,500.00, in US dollars)" + tail)
+        q = try await ask("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Made Up Bank", "kind": "home", "still_owed": 100000,
+                                                  "emi_day": 5, "reason": "x"])
+        XCTAssertEqual(q, "Add the loan \"Made Up Bank\" (home loan, still owed ₹1,00,000, paid on day 5 of the month)" + tail)
+        q = try await ask("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Made Up Insurer", "kind": "term",
+                                                  "how_often": "half_yearly", "reason": "x"])
+        XCTAssertEqual(q, "Add the insurance policy \"Made Up Insurer\" (term life policy, premium paid every six months)" + tail)
+        q = try await ask("save_property", ["action": "add", "name": "Made Up Plot", "kind": "plot", "area": 200, "area_unit": "gaj", "reason": "x"])
+        XCTAssertEqual(q, "Add the property \"Made Up Plot\" (plot, area 200, area in gaj)" + tail)
+
+        // Edits: a US share's price in dollars from the holding itself, and an emptied person is the family.
+        let us = try await store.add("holdings", ["kind": "stock_us", "name": "Example US Share", "units": 10, "currency": "USD"], label: "made up")
+        q = try await ask("save_holding", ["action": "edit", "id": .number(Double(us)), "avg_price": 160, "reason": "x"])
+        XCTAssertTrue(q.hasSuffix(": average price to $160.00" + tail), q)
+        let fd = try await store.add("fixed_deposits", ["bank": "Made Up Bank", "principal": 5000], label: "made up")
+        q = try await ask("save_deposit", ["action": "edit", "id": .number(Double(fd)), "person": .null, "interest_paid": "cumulative", "reason": "x"])
+        XCTAssertTrue(q.hasSuffix(": interest paid at the end, for the family" + tail), q)
+        for word in ["stock_us", "half_yearly", "emi day", "_"] { XCTAssertFalse(q.contains(word), q) }
+        await engine.stop()
+    }
 }
