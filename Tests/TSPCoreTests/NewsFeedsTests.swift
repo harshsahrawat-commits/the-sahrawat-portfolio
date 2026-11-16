@@ -98,35 +98,56 @@ final class NewsFeedsTests: XCTestCase {
         await quiet.stop()
     }
 
-    /// The outgoing check refuses made-up personal details and amounts, and lets names of shares, funds and areas pass.
+    /// The outgoing check by kind of text, each case both as written and in the real Google News address. A security's
+    /// name meets the personal rules only, a place is sent only with sector, phase, stage or ordinal numbers, and other
+    /// text meets every rule.
     func testTheOutgoingCheck() throws {
         let check = OutgoingCheck(people: ["Kabira Testname", "Lata Q"])
-        let refused: [(String, OutgoingCheck.Refused)] = [
-            ("ABCDE1234F", .pan), ("call 9876543210", .phone), ("+91 98765 43210", .phone), ("made.up@example.com", .email),
-            ("123456789012", .number), ("4111 1111 1111 1111", .number), ("12345/67", .number), ("₹5,00,000", .amount),
-            ("Rs. 450", .amount), ("5 lakh", .amount), ("2.5 crore", .amount), ("1,00,000", .amount), ("$1200", .amount),
-            ("1450.50", .amount), ("Plot 45, Sector 150, Noida", .houseNumber), ("H.No 12 Model Town", .houseNumber),
-            ("Flat 3B-1201", .houseNumber), ("pincode 201301", .number), ("Testname Traders", .familyName), ("kabira", .familyName),
-            ("B-12, Green Park Extension", .houseNumber), ("12 Model Town", .houseNumber), ("C45, Sector 15", .houseNumber),
-            ("SB0012345678", .number), ("US0012345678", .number),
-            // From review round 1: shapes that passed before.
-            ("ABCDE 1234 F", .pan), ("XXXX XXXX XXXX 1234", .number), ("**** 1234", .number), ("Tower B 1203", .houseNumber),
-            ("made.up@okaxis", .email), ("45L", .amount), ("1.5Cr", .amount), ("12 Model Town, Delhi", .houseNumber),
-            ("C45, Sector 15, Noida", .houseNumber), ("B12, Green Park", .houseNumber),
-        ]
-        // Each is refused as written and in the real address it would go out in, the quoted Google News search.
-        for (text, kind) in refused {
-            XCTAssertThrowsError(try check.check(text), text) { XCTAssertEqual($0 as? OutgoingCheck.Refused, kind, text) }
-            XCTAssertThrowsError(try check.check(NewsFeeds.googleNewsURL(text)), "in the address: \(text)") {
-                XCTAssertEqual($0 as? OutgoingCheck.Refused, kind, text)
+        func refuses(_ text: String, as kind: OutgoingCheck.Kind, _ expected: OutgoingCheck.Refused? = nil, line: UInt = #line) {
+            for given in [{ try check.check(text, as: kind) }, { try check.check(NewsFeeds.googleNewsURL(text), as: kind) }] {
+                XCTAssertThrowsError(try given(), "\(text) as \(kind)", line: line) { error in
+                    if let expected { XCTAssertEqual(error as? OutgoingCheck.Refused, expected, text, line: line) }
+                }
             }
         }
-        for feed in NewsFeeds.feeds { XCTAssertNoThrow(try check.check(feed.url), feed.name) }
-        for fine in ["Infosys", "HDFC Bank", "Sector 150, Noida", "Nifty 50", "INF209K01VA7", "INE009A01021", "US0378331005", "Example Share Limited",
-                     "Made Up Flexi Cap Fund - Direct Plan - Growth", "Q2 results"] {
-            XCTAssertNoThrow(try check.check(fine), fine)
-            XCTAssertNoThrow(try check.check(NewsFeeds.googleNewsURL(fine)), "in the address: \(fine)")
+        func sends(_ text: String, as kind: OutgoingCheck.Kind, line: UInt = #line) {
+            XCTAssertNoThrow(try check.check(text, as: kind), "\(text) as \(kind)", line: line)
+            XCTAssertNoThrow(try check.check(NewsFeeds.googleNewsURL(text), as: kind), "in the address: \(text)", line: line)
         }
+        // Personal details and amounts, refused whatever the text is.
+        let personal: [(String, OutgoingCheck.Refused)] = [
+            ("ABCDE1234F", .pan), ("ABCDE 1234 F", .pan), ("call 9876543210", .phone), ("+91 98765 43210", .phone),
+            ("made.up@example.com", .email), ("made.up@okaxis", .email), ("123456789012", .number), ("4111 1111 1111 1111", .number),
+            ("XXXX XXXX XXXX 1234", .number), ("**** 1234", .number), ("SB0012345678", .number), ("US0012345678", .number),
+            ("₹5,00,000", .amount), ("Rs. 450", .amount), ("5 lakh", .amount), ("2.5 crore", .amount), ("1,00,000", .amount),
+            ("$1200", .amount), ("1450.50", .amount), ("45L", .amount), ("1.5Cr", .amount),
+            ("Testname Traders", .familyName), ("kabira", .familyName),
+        ]
+        for (text, kind) in personal {
+            for asked in [OutgoingCheck.Kind.security, .place, .any] { refuses(text, as: asked, kind) }
+        }
+        // Security names, numbers and all.
+        for name in ["3M India Limited", "3i Infotech Limited", "20 Microns Limited", "360 ONE WAM Limited", "63 Moons Technologies Limited",
+                     "Sovereign Gold Bond 2023-24 Series IV", "SGB 2023-24", "7.26% GOI 2033", "Infosys", "HDFC Bank", "INF209K01VA7",
+                     "INE009A01021", "US0378331005", "Example Share Limited", "Made Up Flexi Cap Fund - Direct Plan - Growth", "Q2 results", "Nifty 50"] {
+            sends(name, as: .security)
+        }
+        // Places: the reviewer's house-number forms from both rounds are refused; sectors, phases and ordinals are sent.
+        for place in ["#12, 3rd Cross", "No. 12, 3rd Cross", "A/302", "302-A", "12-B, Model Town", "D 12, Saket", "Sy. No. 45", "Kh. No. 45",
+                      "Tower-B 1203", "Tower B 1203", "Our flat at 12 Model Town", "12 Model Town, Delhi", "C45, Sector 15, Noida",
+                      "B12, Green Park", "B-12, Green Park Extension", "Plot 45, Sector 150, Noida", "Flat 3B-1201", "pincode 201301"] {
+            refuses(place, as: .place, .houseNumber)
+        }
+        for place in ["Sector 150, Noida", "Sector 62A, Noida", "DLF Phase 3, Gurugram", "5th Block, Koramangala, Bengaluru",
+                      "Indiranagar, Bengaluru", "HSR Layout Sector 2, Bengaluru", "Model Town, Delhi"] {
+            sends(place, as: .place)
+        }
+        // Other text meets every rule.
+        for (text, kind) in [("12 Model Town", OutgoingCheck.Refused.houseNumber), ("C45, Sector 15", .houseNumber), ("12345/67", .number),
+                             ("H.No 12 Model Town", .houseNumber)] {
+            refuses(text, as: .any, kind)
+        }
+        for feed in NewsFeeds.feeds { XCTAssertNoThrow(try check.check(feed.url), feed.name) }
         XCTAssertEqual(OutgoingCheck.Refused.pan.localizedDescription, "Not sent: it looked like it held a PAN.")
         // The feeds' own date formats, RBI's without a zone included.
         let india = ISO8601DateFormatter().date(from: "2026-11-16T19:25:00+05:30")
@@ -136,45 +157,55 @@ final class NewsFeedsTests: XCTestCase {
         XCTAssertEqual(FeedParser.date("2026-11-16T19:25:00+05:30"), india)
     }
 
-    /// Every address the news layer asks for is recorded: the feed addresses carry nothing, Google News gets one name at a
-    /// time, and a name holding a plot number or a family name is never asked about. Made-up details elsewhere in the
-    /// records never appear in any request.
+    /// Every address the news layer asks for, recorded through the real refresh(): the feed addresses carry nothing;
+    /// security names with numbers are looked up; a property area goes as its locality and city only when its numbers
+    /// are sectors, phases or ordinals; an "other" item is never asked about; and each refusal names the item plainly.
     func testNothingPersonalLeaves() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let store = engine.store!
-        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Plot 45, Sector 150, Noida", "locality": "Plot 45, Sector 150",
-                                              "city": "Noida", "active": true, "note": "Made up: call 9876543210, PAN ABCDE1234F"], label: "made up")
-        // A property area is asked about by its locality and city only, whatever its name holds.
+        let numbered = ["3M India Limited", "3i Infotech Limited", "20 Microns Limited", "360 ONE WAM Limited", "63 Moons Technologies Limited",
+                        "Sovereign Gold Bond 2023-24 Series IV"]
+        for name in numbered {
+            _ = try await store.add("holdings", ["kind": name.hasPrefix("Sovereign") ? "gold_bond" : "stock_in", "name": .string(name), "units": 1,
+                                                 "currency": "INR"], label: "made up")
+        }
+        _ = try await store.add("holdings", ["kind": "stock_in", "name": "Testname Traders", "units": 5, "currency": "INR"], label: "made up")
+        let houses = ["#12, 3rd Cross", "No. 12, 3rd Cross", "A/302", "302-A", "12-B, Model Town", "D 12, Saket", "Sy. No. 45", "Kh. No. 45",
+                      "Tower-B 1203", "Our flat at 12 Model Town", "12 Model Town", "C45, Sector 15", "Plot 45, Sector 150"]
+        for (i, locality) in houses.enumerated() {
+            _ = try await store.add("watchlist", ["kind": "property_area", "name": .string("Made up area \(i)"), "locality": .string(locality),
+                                                  "city": "Made Up City", "active": true, "note": "Made up: call 9876543210, PAN ABCDE1234F"], label: "made up")
+        }
         _ = try await store.add("watchlist", ["kind": "property_area", "name": "Our plot, B-12 Green Park", "locality": "Sector 150",
                                               "city": "Noida", "active": true], label: "made up")
-        _ = try await store.add("holdings", ["kind": "stock_in", "name": "Testname Traders", "units": 5, "currency": "INR"], label: "made up")
-        // From review round 1: addresses whose number starts the name or locality, through the real request.
-        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Made up area one", "locality": "12 Model Town", "city": "Delhi",
-                                              "active": true], label: "made up")
-        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Made up area two", "locality": "C45, Sector 15", "city": "Noida",
-                                              "active": true], label: "made up")
         _ = try await store.add("watchlist", ["kind": "other", "name": "B12, Green Park", "active": true], label: "made up")
         _ = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "number": "123456789012", "currency": "INR"], label: "made up")
         let standIn = StandIn(answers: Self.copies)
         let r = await NewsFeeds(db: engine.db, fetcher: standIn, pause: 0, now: now).refresh()
-        XCTAssertEqual(r.problems.filter { $0.hasPrefix("No Google News look-up") }.count, 5, r.problems.joined(separator: "; "))
         let asked = standIn.requests.map { $0.absoluteString.removingPercentEncoding ?? $0.absoluteString }
         let fixed = Set(NewsFeeds.feeds.filter(\.on).map(\.url.absoluteString))
         for url in asked {
-            for secret in ["Plot 45", "Testname", "9876543210", "ABCDE1234F", "123456789012", "Kabira", "Made Up Bank", "Sold Out",
-                           "Model Town", "C45", "B12"] {
+            for secret in ["Testname", "9876543210", "ABCDE1234F", "123456789012", "Kabira", "Made Up Bank", "Sold Out", "Green Park", "Made Up City",
+                           "#12", "302", "Model Town", "Saket", "Sy. No", "Kh. No", "1203", "C45", "B12", "Plot 45"] {
                 XCTAssertFalse(url.contains(secret), "\(secret) in \(url)")
             }
             XCTAssertTrue(fixed.contains(url) || url.hasPrefix("https://news.google.com/rss/search?q="), url)
         }
         let googled = asked.filter { $0.contains("news.google.com") }
-        XCTAssertEqual(googled.count, 4, "one name at a time: the share, the fund, the watched share and one area")
-        XCTAssertTrue(googled.contains { $0.contains("q=\"Sector 150, Noida\"") }, googled.joined(separator: "\n"))
-        XCTAssertFalse(googled.contains { $0.contains("Green Park") })
+        for name in numbered + ["Example Share Limited", "Made Up Flexi Cap Fund - Direct Plan - Growth", "Example Motors", "Sector 150, Noida"] {
+            XCTAssertTrue(googled.contains { $0.contains("q=\"\(name)\"") }, "looked up: \(name)")
+        }
+        XCTAssertEqual(googled.count, numbered.count + 4, googled.joined(separator: "\n"))
+        // Each refusal names the item, on the Mac, and says why; the "other" item is simply never asked about.
+        let refusals = r.problems.filter { $0.hasPrefix("No Google News look-up") }
+        XCTAssertEqual(refusals.count, houses.count + 1, refusals.joined(separator: "\n"))
+        XCTAssertTrue(refusals.contains("No Google News look-up for \"Made up area 0\": its locality and city may hold a house or plot number, so it isn't sent."),
+                      refusals.joined(separator: "\n"))
+        XCTAssertTrue(refusals.contains("No Google News look-up for \"Testname Traders\": its name may hold a family member's name, so it isn't sent."))
+        XCTAssertFalse(refusals.contains { $0.contains("B12, Green Park") })
         await engine.stop()
     }
-
     /// From the self-check: a headline is read the same way as a name, so "State Bank of India" and "Mid-Cap" are
     /// found; a ticker that is an ordinary word finds only exchange titles in capitals; escaped HTML comes out as text;
     /// a name held twice is looked up once.

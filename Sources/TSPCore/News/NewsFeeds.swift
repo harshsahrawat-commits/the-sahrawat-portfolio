@@ -79,8 +79,13 @@ public final class NewsFeeds: @unchecked Sendable {
         let phrase: NSRegularExpression?
         /// The ticker, matched in capitals and only in the exchanges' own feeds, so "COST" never finds "input cost".
         let ticker: NSRegularExpression?
-        /// What Google News is asked: the name, or for a property area its locality and city only.
+        /// What Google News is asked: a security's name, or for a property area its locality and city only. An "other"
+        /// watchlist item is free text, so it is never asked about.
         let query: String?
+        /// What the query is, for the outgoing check: a security's name or a place.
+        var kind: OutgoingCheck.Kind = .security
+        /// The item's own name, for the app's plain words when a look-up isn't sent. It stays on the Mac.
+        var label: String = ""
     }
 
     public func refresh(googleNews: Bool = true) async -> Result {
@@ -120,12 +125,14 @@ public final class NewsFeeds: @unchecked Sendable {
             if i > 0, pause > 0 { try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
             let url = Self.googleNewsURL(query)
             do {
-                // The bare name first, then the address as it will go.
-                try check.check(query)
-                try check.check(url)
+                // The bare words first, then the address as it will go.
+                try check.check(query, as: target.kind)
+                try check.check(url, as: target.kind)
             } catch {
-                // The name itself holds something that must not go out (a plot number, say): it is never asked about.
-                result.problems.append("No Google News look-up for one item: \(error.localizedDescription)")
+                // When unsure, nothing is sent, and the app says which item and why.
+                let what = (error as? OutgoingCheck.Refused)?.what ?? "something that must stay on the Mac"
+                let part = target.kind == .place ? "its locality and city" : "its name"
+                result.problems.append("No Google News look-up for \"\(target.label)\": \(part) may hold \(what), so it isn't sent.")
                 continue
             }
             guard let data = try? await fetcher.get(url) else {
@@ -149,20 +156,24 @@ public final class NewsFeeds: @unchecked Sendable {
     // MARK: Matching
 
     func targets() async throws -> [Target] {
-        struct Row: Decodable { let id: Int; let name: String; let code: String?; let watch: Bool; let area: Bool; let locality: String?; let city: String? }
+        struct Row: Decodable { let id: Int; let name: String; let code: String?; let watch: Bool; let kind: String; let locality: String?; let city: String? }
         let rows = try await db.rows(Row.self, """
-        select id, name, coalesce(symbol, isin) as code, false as watch, false as area, null as locality, null as city from holdings where units > 0
+        select id, name, coalesce(symbol, isin) as code, false as watch, kind, null as locality, null as city from holdings where units > 0
         union all
-        select id, name, code, true as watch, kind = 'property_area' as area, locality, city from watchlist where active
+        select id, name, code, true as watch, kind, locality, city from watchlist where active
         order by watch, id
         """)
         return rows.map { r in
+            let area = r.watch && r.kind == "property_area"
+            // Free text with no fixed shape: it finds news in the feeds by its name, but is never sent to Google News.
+            let freeText = r.watch && r.kind == "other"
             // A property area is asked about by its locality and city only, never by whatever its name holds.
             let place = [r.locality, r.city].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
             return Target(holding: r.watch ? nil : r.id, watch: r.watch ? r.id : nil,
-                          phrase: r.area ? nil : Self.phrase(r.name).map(Self.wordPattern),
-                          ticker: r.area ? nil : Self.ticker(r.code).map { try! NSRegularExpression(pattern: "(?<![A-Z0-9])" + NSRegularExpression.escapedPattern(for: $0) + "(?![A-Z0-9])") },
-                          query: r.area ? (place.isEmpty ? nil : place) : r.name)
+                          phrase: area ? nil : Self.phrase(r.name).map(Self.wordPattern),
+                          ticker: area ? nil : Self.ticker(r.code).map { try! NSRegularExpression(pattern: "(?<![A-Z0-9])" + NSRegularExpression.escapedPattern(for: $0) + "(?![A-Z0-9])") },
+                          query: area ? (place.isEmpty ? nil : place) : freeText ? nil : r.name,
+                          kind: area ? .place : .security, label: r.name)
         }
     }
 
