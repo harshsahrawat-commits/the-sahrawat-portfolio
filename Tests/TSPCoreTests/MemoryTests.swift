@@ -558,7 +558,7 @@ final class MemoryTests: XCTestCase {
         // The read's own time in the database (issue #60): the fastest of five EXPLAIN ANALYZE readings of the very query
         // current() runs, without per-step timing, is held to 0.1 s. It leaves out sending and decoding the notes, which a
         // busy Mac slows most, so it is far less sensitive to the Mac's load, though not immune to it (it is still elapsed
-        // time). The fastest whole read, with the app's own decoding, is held to 0.5 s as a backstop.
+        // time). The fastest whole read, with the app's own decoding, is held to 0.25 s as a backstop.
         let warm = try await m.current(on: "2026-11-14")
         XCTAssertEqual(warm.count, 10000)
         var database: [Double] = [], times: [TimeInterval] = []
@@ -580,7 +580,7 @@ final class MemoryTests: XCTestCase {
               + times.map { String(format: "%.0f", $0 * 1000) }.joined(separator: ", ")
               + String(format: " ms (fastest %.0f ms); forget() %.0f ms", (times.min() ?? 0) * 1000, forgetTime * 1000))
         XCTAssertLessThanOrEqual(database.min() ?? .infinity, 0.1, "the database's own time for the read")
-        XCTAssertLessThan(times.min() ?? .infinity, 0.5, "the whole read, as a backstop")
+        XCTAssertLessThan(times.min() ?? .infinity, 0.25, "the whole read, as a backstop")
         XCTAssertLessThan(forgetTime, 3)
         let left = try await t.db.scalarInt("select count(*) from memory_notes")
         XCTAssertEqual(left, 9999)

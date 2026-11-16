@@ -185,6 +185,161 @@ enum Snapshots {
                 NSApp.terminate(nil)
                 return
             }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_WHY"] == "1" {
+                // The "Why" box (memory step 3b) with the sample family and made-up notes: on a property page, for everyone
+                // and one person, narrow, on a property with no notes, and in a fund's window; each link pressed with a
+                // click in the app's own window.
+                app.locked = false
+                if !app.sampleMode { await app.showSample() }
+                let env = ProcessInfo.processInfo.environment
+                let props = (try? await app.store.properties()) ?? []
+                let fund = try? await app.store.holdings(kinds: Portfolio.fundKinds, person: nil).first
+                let ids = app.people.map(\.id)
+                if let memory = app.engine.memory, let flat = props.first, let fund, ids.count >= 3 {
+                    _ = try? await memory.remember(person: ids[0], kind: .plan, body: "Kabir plans to sell the house after the tenant leaves",
+                                                   details: NoteDetails(why: "He is moving to Gurugram", whyNot: "Not before the lease ends", link: NoteLink(.property, flat.id)),
+                                                   source: "chat", by: .agent, on: "2026-09-10")
+                    _ = try? await memory.remember(person: nil, kind: .fact, body: "The house needs a new roof before the rains",
+                                                   details: NoteDetails(link: NoteLink(.property, flat.id)), source: "page", by: .you, on: "2026-10-01")
+                    let old = try? await memory.remember(person: nil, kind: .plan, body: "Paint the house this winter",
+                                                         details: NoteDetails(link: NoteLink(.property, flat.id)), source: "chat", by: .agent, on: "2025-01-01")
+                    if case .saved(let id)? = old { try? await memory.end(id, on: "2026-01-01", by: .agent) }
+                    _ = try? await memory.remember(person: ids[1], kind: .decision, body: "Mother keeps this fund for her pension years",
+                                                   details: NoteDetails(why: "It has done steadily", link: NoteLink(.holding, fund.id)),
+                                                   source: "chat", by: .agent, on: "2026-08-01")
+                    // More notes on the fund than its window shows.
+                    for (day, words) in [("2026-08-10", "The fund's plan is direct, not regular"), ("2026-08-20", "Kabir looks at this fund once a year"),
+                                         ("2026-09-01", "The family adds to this fund after each bonus")] {
+                        _ = try? await memory.remember(person: nil, kind: .fact, body: words, details: NoteDetails(link: NoteLink(.holding, fund.id)),
+                                                       source: "chat", by: .agent, on: day)
+                    }
+                }
+                @MainActor func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.sheetParent == nil } }
+                // A click at a point measured from the top left, in the window's content, as on its screenshot.
+                @MainActor func click(_ w: NSWindow, _ x: CGFloat, _ y: CGFloat) {
+                    let h = w.contentView?.bounds.height ?? 0
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: h - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                            NSApp.sendEvent(e)
+                        }
+                    }
+                }
+                @MainActor func point(_ key: String) -> (CGFloat, CGFloat)? {
+                    let parts = (env[key] ?? "").split(separator: ",").compactMap { Double($0) }
+                    return parts.count == 2 ? (CGFloat(parts[0]), CGFloat(parts[1])) : nil
+                }
+                func wait(_ s: Double = 1.6) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+                app.screen = .properties
+                app.openProperty = props.first?.id
+                await wait(); capture(to: out.appendingPathComponent("why-property.png"))
+                app.person = ids.dropFirst().first
+                await wait(); capture(to: out.appendingPathComponent("why-property-person.png"))
+                // The box's link, clicked: the memory page opens on everyone's notes, though the top bar shows one person.
+                if let w = window(), let p = point("WHY_PROPERTY_LINK") {
+                    NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); click(w, p.0, p.1)
+                    await wait(); capture(to: out.appendingPathComponent("why-property-opened.png"))
+                }
+                app.person = nil
+                app.screen = .properties
+                app.openProperty = props.first?.id
+                window()?.setContentSize(NSSize(width: 1100, height: 820))
+                await wait(); capture(to: out.appendingPathComponent("why-property-narrow.png"))
+                window()?.setContentSize(NSSize(width: 1440, height: 900))
+                app.openProperty = props.dropFirst().first?.id
+                await wait(); capture(to: out.appendingPathComponent("why-property-none.png"))
+                // A fund's window, put up as the Mutual funds page does it: SwiftUI's own sheet holding the same window,
+                // here opened by a button in a small window of its own, since made-up clicks and the accessibility press
+                // don't reach SwiftUI's row taps. Then the link, and "Leave without saving?" answered both ways, with clicks.
+                app.openProperty = nil
+                app.person = ids.dropFirst().first
+                app.screen = .funds
+                await wait(); capture(to: out.appendingPathComponent("why-funds.png"))
+                @MainActor func log(_ text: String) { FileHandle.standardError.write(Data("why: \(text)\n".utf8)) }
+                @MainActor func sheet(on parent: NSWindow) -> NSWindow? { NSApp.windows.first { $0.sheetParent == parent && $0.isVisible } }
+                @MainActor func type(_ text: String, in window: NSWindow) {
+                    for type in [NSEvent.EventType.keyDown, .keyUp] {
+                        if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                                    isARepeat: false, keyCode: 7) { NSApp.sendEvent(e) }
+                    }
+                }
+                // Clicks an AppKit button in a window by its title, at its middle.
+                @MainActor func press(_ title: String, in window: NSWindow) -> Bool {
+                    func find(_ v: NSView) -> NSButton? {
+                        if let b = v as? NSButton, b.title == title { return b }
+                        for s in v.subviews { if let b = find(s) { return b } }
+                        return nil
+                    }
+                    guard let root = window.contentView, let b = find(root) else { return false }
+                    let r = b.convert(b.bounds, to: nil)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: r.midX, y: r.midY), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                            NSApp.sendEvent(e)
+                        }
+                    }
+                    return true
+                }
+                if let fund, let q = point("WHY_HOLDING_LINK") {
+                    let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 780), styleMask: [.titled], backing: .buffered, defer: false)
+                    host.isReleasedWhenClosed = false
+                    host.contentView = NSHostingView(rootView: WhyHost(fund: fund).environmentObject(app))
+                    host.makeKeyAndOrderFront(nil)
+                    await wait()
+                    // 1. Nothing typed: the link closes the window and opens the memory page on everyone's notes.
+                    click(host, 360, 390); await wait()
+                    if let s1 = sheet(on: host) {
+                        captureSheet(to: out.appendingPathComponent("why-holding.png"))
+                        click(s1, q.0, q.1); await wait(2)
+                        log("nothing typed: window \(sheet(on: host) == nil ? "closed" : "still open"), page \(app.screen.rawValue), filter \(AppState.memoryModel.filter == .everyone ? "everyone" : "a person")")
+                        capture(to: out.appendingPathComponent("why-holding-opened.png"))
+                    } else { log("the window didn't open") }
+                    // 2. Typed, then the link, then "Keep editing": the window and the typing stay.
+                    app.screen = .funds; await wait()
+                    click(host, 360, 390); await wait()
+                    if let s2 = sheet(on: host) {
+                        s2.makeKey(); type("x", in: s2); await wait(0.6)
+                        click(s2, q.0, q.1); await wait()
+                        if let ask = sheet(on: s2) {
+                            if let v = ask.contentView { save(v, out.appendingPathComponent("why-holding-ask.png")) }
+                            log("keep editing pressed: \(press("Keep editing", in: ask))"); await wait()
+                        } else { log("no question was asked") }
+                        log("after keep editing: window \(sheet(on: host) == nil ? "closed" : "still open"), question \(sheet(on: s2) == nil ? "gone" : "still up"), page \(app.screen.rawValue)")
+                        // After the question's closing animation, so the window draws in full.
+                        await wait(1.5)
+                        if let v = sheet(on: host)?.contentView { save(v, out.appendingPathComponent("why-holding-kept.png")) }
+                        // 3. The link again, then "Leave without saving": it leaves.
+                        click(s2, q.0, q.1); await wait()
+                        if let ask = sheet(on: s2) {
+                            log("question windows on the window: \(NSApp.windows.filter { $0.sheetParent == s2 }.count), visible \(NSApp.windows.filter { $0.sheetParent == s2 && $0.isVisible }.count)")
+                            log("leave pressed: \(press("Leave without saving", in: ask))"); await wait(1)
+                            log("question after the click: \(ask.isVisible ? "still up" : "gone")")
+                            if ask.isVisible {
+                                func find(_ v: NSView) -> [NSButton] { (v as? NSButton).map { [$0] } ?? v.subviews.flatMap(find) }
+                                let buttons = ask.contentView.map(find) ?? []
+                                log("buttons: \(buttons.map { "\($0.title) \(Int($0.convert($0.bounds, to: nil).midX)),\(Int($0.convert($0.bounds, to: nil).midY))" })")
+                                buttons.first { $0.title == "Leave without saving" }?.performClick(nil)
+                            }
+                            await wait(2)
+                        } else { log("no question the second time") }
+                        log("after leave: window \(sheet(on: host) == nil ? "closed" : "still open"), page \(app.screen.rawValue), filter \(AppState.memoryModel.filter == .everyone ? "everyone" : "a person")")
+                        capture(to: out.appendingPathComponent("why-holding-left.png"))
+                    }
+                    // 4. A fund with no notes: its window has no box.
+                    if let other = try? await app.store.holdings(kinds: Portfolio.fundKinds, person: nil).dropFirst().first {
+                        host.contentView = NSHostingView(rootView: WhyHost(fund: other).environmentObject(app)); await wait()
+                        click(host, 360, 390); await wait()
+                        captureSheet(to: out.appendingPathComponent("why-holding-none.png"))
+                        if let s4 = sheet(on: host) { _ = press("Cancel", in: s4); host.endSheet(s4) }
+                    }
+                    host.close()
+                }
+                app.person = nil
+                await wait(0.8)
+                NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_ASK"] == "1" {
                 // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
                 // the chat at a full and a narrow width, for everyone and for one person.
@@ -314,6 +469,20 @@ enum Snapshots {
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+}
+
+/// Debug only: a button that opens a holding's window as the Mutual funds page does, in SwiftUI's own sheet.
+struct WhyHost: View {
+    @EnvironmentObject var app: AppState
+    let fund: Holding
+    @State private var editing: EditTarget?
+
+    var body: some View {
+        Button("Open the fund's window") { editing = EditTarget(recordId: fund.id, values: EditValues.from(fund)) }
+            .frame(width: 720, height: 780)
+            .background(Color.paper)
+            .sheet(item: $editing) { t in RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: t.recordId, values: t.values).environmentObject(app) }
     }
 }
 #endif

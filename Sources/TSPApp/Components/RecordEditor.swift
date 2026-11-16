@@ -29,11 +29,17 @@ struct RecordEditor: View {
     @State var values: [String: String]
     @State private var error: String?
     @State private var confirmDelete = false
+    /// An existing holding's notes, for its "Why" box (memory step 3b).
+    @State private var why: [MemoryPage.Item] = []
+    @State private var confirmLeave = false
+    /// The values the window opened with, to tell whether anything typed would be lost.
+    private let opened: [String: String]
 
     init(spec: RecordSpec, id: Int? = nil, values: [String: String] = [:]) {
         self.spec = spec
         self.id = id
         _values = State(initialValue: values)
+        opened = values
     }
 
     var body: some View {
@@ -44,6 +50,11 @@ struct RecordEditor: View {
                 Button { dismiss() } label: { Icon(name: "close", size: 16) }.buttonStyle(.smallPlain)
             }
             ScrollView {
+                // An existing holding's notes, at the top of its window (memory step 3b). Its link closes the window,
+                // asking first when something typed would be lost.
+                if !why.isEmpty {
+                    WhyBox(items: why, limit: 3, open: { if values == opened { leaveForMemory() } else { confirmLeave = true } }).padding(4)
+                }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], alignment: .leading, spacing: 14) {
                     ForEach(spec.fields) { f in field(f) }
                 }
@@ -66,6 +77,16 @@ struct RecordEditor: View {
         .padding(24)
         .frame(width: 640, height: min(CGFloat(220 + (spec.fields.count + 1) / 2 * 72), 680))
         .background(Color.paper)
+        .task { if spec.table == "holdings", let id { why = await WhyBox.notes(app, NoteLink(.holding, id)) } }
+        .confirmationDialog("Leave without saving?", isPresented: $confirmLeave) {
+            Button("Leave without saving", role: .destructive) { leaveForMemory() }
+            Button("Keep editing", role: .cancel) {}
+        } message: { Text("Your changes to this \(spec.title.lowercased()) aren't saved yet.") }
+    }
+
+    func leaveForMemory() {
+        dismiss()
+        app.openMemory()
     }
 
     @ViewBuilder func field(_ f: FieldSpec) -> some View {

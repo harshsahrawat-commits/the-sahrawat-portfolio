@@ -214,6 +214,15 @@ final class AppState: ObservableObject {
         #endif
     }()
 
+    /// Opens "What the agent remembers" from a "Why" box, on everyone's notes with no words, so every note the box
+    /// showed is listed there.
+    func openMemory() {
+        Self.memoryModel.showEveryone()
+        screen = .memory
+        openProperty = nil
+        chatScreen = false
+    }
+
     /// The Your Chats screen is showing in place of the page. Clicking any page in the side menu goes back to it.
     @Published var chatScreen = false
     /// Bumped when a chat is saved, renamed or deleted, so the list in the side menu reloads.

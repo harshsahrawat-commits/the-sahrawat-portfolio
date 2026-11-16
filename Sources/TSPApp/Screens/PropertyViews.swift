@@ -113,6 +113,7 @@ struct PropertyDetailView: View {
     @State private var editing: EditTarget?
     @State private var editingOwners = false
     @State private var importing = false
+    @State private var why: [MemoryPage.Item] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -148,6 +149,7 @@ struct PropertyDetailView: View {
                     .tile()
                     .frame(width: 300)
                 }
+                if !why.isEmpty { WhyBox(items: why) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 20)], spacing: 20) {
                     detail("Kind", p.kind.capitalized, "prop")
                     detail("City", p.city ?? "—", "globe")
@@ -208,10 +210,18 @@ struct PropertyDetailView: View {
                 }
             }
         }
-        .task(id: app.refresh) {
-            property = (try? await app.store.properties())?.first { $0.id == propertyId }
-            papers = (try? await app.store.papers(property: propertyId)) ?? []
-            loans = ((try? await app.store.loans(person: nil)) ?? []).filter { $0.propertyId == propertyId }
+        // Also when the page moves straight to another property. Everything is shown together once it has all loaded, and
+        // a load overtaken by a newer one shows nothing, so one property's notes never show under another's name.
+        .task(id: "\(app.refresh)-\(propertyId)") {
+            let found = (try? await app.store.properties())?.first { $0.id == propertyId }
+            let paperList = (try? await app.store.papers(property: propertyId)) ?? []
+            let loanList = ((try? await app.store.loans(person: nil)) ?? []).filter { $0.propertyId == propertyId }
+            let notes = await WhyBox.notes(app, NoteLink(.property, propertyId))
+            guard !Task.isCancelled else { return }
+            property = found
+            papers = paperList
+            loans = loanList
+            why = notes
         }
     }
 
