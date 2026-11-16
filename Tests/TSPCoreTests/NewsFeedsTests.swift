@@ -107,11 +107,13 @@ final class NewsFeedsTests: XCTestCase {
             ("Rs. 450", .amount), ("5 lakh", .amount), ("2.5 crore", .amount), ("1,00,000", .amount), ("$1200", .amount),
             ("1450.50", .amount), ("Plot 45, Sector 150, Noida", .houseNumber), ("H.No 12 Model Town", .houseNumber),
             ("Flat 3B-1201", .houseNumber), ("pincode 201301", .number), ("Testname Traders", .familyName), ("kabira", .familyName),
+            ("B-12, Green Park Extension", .houseNumber), ("12 Model Town", .houseNumber), ("C45, Sector 15", .houseNumber),
+            ("SB0012345678", .number), ("US0012345678", .number),
         ]
         for (text, kind) in refused {
             XCTAssertThrowsError(try check.check(text), text) { XCTAssertEqual($0 as? OutgoingCheck.Refused, kind, text) }
         }
-        for fine in ["Infosys", "HDFC Bank", "Sector 150, Noida", "Nifty 50", "INF209K01VA7", "INE009A01021", "Example Share Limited",
+        for fine in ["Infosys", "HDFC Bank", "Sector 150, Noida", "Nifty 50", "INF209K01VA7", "INE009A01021", "US0378331005", "Example Share Limited",
                      "Made Up Flexi Cap Fund - Direct Plan - Growth", "Q2 results"] {
             XCTAssertNoThrow(try check.check(fine), fine)
         }
@@ -131,8 +133,11 @@ final class NewsFeedsTests: XCTestCase {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let store = engine.store!
-        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Plot 45, Sector 150, Noida", "active": true,
-                                              "note": "Made up: call 9876543210, PAN ABCDE1234F"], label: "made up")
+        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Plot 45, Sector 150, Noida", "locality": "Plot 45, Sector 150",
+                                              "city": "Noida", "active": true, "note": "Made up: call 9876543210, PAN ABCDE1234F"], label: "made up")
+        // A property area is asked about by its locality and city only, whatever its name holds.
+        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Our plot, B-12 Green Park", "locality": "Sector 150",
+                                              "city": "Noida", "active": true], label: "made up")
         _ = try await store.add("holdings", ["kind": "stock_in", "name": "Testname Traders", "units": 5, "currency": "INR"], label: "made up")
         _ = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "number": "123456789012", "currency": "INR"], label: "made up")
         let standIn = StandIn(answers: Self.copies)
@@ -147,7 +152,38 @@ final class NewsFeedsTests: XCTestCase {
             XCTAssertTrue(fixed.contains(url) || url.hasPrefix("https://news.google.com/rss/search?q="), url)
         }
         let googled = asked.filter { $0.contains("news.google.com") }
-        XCTAssertEqual(googled.count, 3, "one name at a time: the share, the fund and the watched share")
+        XCTAssertEqual(googled.count, 4, "one name at a time: the share, the fund, the watched share and one area")
+        XCTAssertTrue(googled.contains { $0.contains("q=\"Sector 150, Noida\"") }, googled.joined(separator: "\n"))
+        XCTAssertFalse(googled.contains { $0.contains("Green Park") })
+        await engine.stop()
+    }
+
+    /// From the self-check: a headline is read the same way as a name, so "State Bank of India" and "Mid-Cap" are
+    /// found; a ticker that is an ordinary word finds only exchange titles in capitals; escaped HTML comes out as text;
+    /// a name held twice is looked up once.
+    func testMatchingReadsHeadlinesLikeNames() async throws {
+        func target(_ name: String, _ code: String?) -> NewsFeeds.Target {
+            NewsFeeds.Target(holding: 1, watch: nil, phrase: NewsFeeds.phrase(name).map(NewsFeeds.wordPattern),
+                             ticker: NewsFeeds.ticker(code).map { try! NSRegularExpression(pattern: "(?<![A-Z0-9])" + $0 + "(?![A-Z0-9])") }, query: name)
+        }
+        func item(_ title: String) -> FeedItem { FeedItem(title: title, link: "https://example.com/x", published: nil, summary: "") }
+        XCTAssertTrue(NewsFeeds.matches(item("State Bank of India - 599996 - Board Meeting"), target("State Bank of India", "SBIN.NS"), exchange: true))
+        XCTAssertTrue(NewsFeeds.matches(item("Made Up Mid-Cap Opportunities posts a made-up return"),
+                                        target("Made Up Mid-Cap Opportunities Fund - Direct Plan - Growth", nil), exchange: false))
+        let costly = target("Made Up Costco Wholesale Corp", "COST")
+        XCTAssertFalse(NewsFeeds.matches(item("Rising input cost squeezes margins"), costly, exchange: false))
+        XCTAssertFalse(NewsFeeds.matches(item("Rising input cost squeezes margins"), costly, exchange: true), "capitals only")
+        XCTAssertTrue(NewsFeeds.matches(item("COST - Interim Dividend"), costly, exchange: true))
+        XCTAssertFalse(NewsFeeds.matches(item("COST - Interim Dividend"), costly, exchange: false), "tickers only in exchange feeds")
+        XCTAssertEqual(FeedParser.plain("&lt;a href=&quot;x&quot;&gt;Story&lt;/a&gt; &amp;amp; more", limit: 100), "Story &amp; more")
+
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store!.add("holdings", ["kind": "stock_in", "name": "Example Share Limited", "symbol": "EXMPL.NS", "units": 3,
+                                                     "currency": "INR"], label: "made up: the same share in a second account")
+        let standIn = StandIn(answers: Self.copies)
+        _ = await NewsFeeds(db: engine.db, fetcher: standIn, pause: 0, now: now).refresh()
+        XCTAssertEqual(standIn.requests.filter { $0.absoluteString.contains("Example%20Share%20Limited") }.count, 1)
         await engine.stop()
     }
 

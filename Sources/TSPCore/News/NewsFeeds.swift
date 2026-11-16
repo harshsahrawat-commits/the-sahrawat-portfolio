@@ -71,12 +71,16 @@ public final class NewsFeeds: @unchecked Sendable {
         public var problems: [String] = []
     }
 
-    /// Something the family owns or watches, and the words that find it in a headline.
+    /// Something the family owns or watches, the words that find it in a headline, and what Google News is asked.
     struct Target {
         let holding: Int?
         let watch: Int?
-        let name: String
-        let needles: [String]
+        /// The name without legal and plan words, matched against a headline read the same way.
+        let phrase: NSRegularExpression?
+        /// The ticker, matched in capitals and only in the exchanges' own feeds, so "COST" never finds "input cost".
+        let ticker: NSRegularExpression?
+        /// What Google News is asked: the name, or for a property area its locality and city only.
+        let query: String?
     }
 
     public func refresh(googleNews: Bool = true) async -> Result {
@@ -99,17 +103,22 @@ public final class NewsFeeds: @unchecked Sendable {
                 result.problems.append("\(feed.name)'s feed couldn't be read.")
                 continue
             }
+            let exchange = feed.source == "bse" || feed.source == "nse"
             for item in FeedParser.parse(data) {
-                let target = targets.first { Self.matches(item, $0) }
+                let target = targets.first { Self.matches(item, $0, exchange: exchange) }
                 guard target != nil || feed.everything else { continue }
                 await save(item, source: feed.source, target: target, into: &result)
             }
         }
         guard googleNews else { return result }
         let since = now().addingTimeInterval(-2 * 86_400)
-        for (i, target) in targets.enumerated() {
+        // One look-up per name, however many rows hold it.
+        var asked = Set<String>()
+        let toAsk = targets.filter { t in t.query.map { asked.insert($0.lowercased()).inserted } ?? false }
+        for (i, target) in toAsk.enumerated() {
+            guard let query = target.query else { continue }
             if i > 0, pause > 0 { try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
-            let url = Self.googleNewsURL(target.name)
+            let url = Self.googleNewsURL(query)
             do {
                 try check.check(url)
             } catch {
@@ -138,15 +147,20 @@ public final class NewsFeeds: @unchecked Sendable {
     // MARK: Matching
 
     func targets() async throws -> [Target] {
-        struct Row: Decodable { let id: Int; let name: String; let code: String?; let watch: Bool }
+        struct Row: Decodable { let id: Int; let name: String; let code: String?; let watch: Bool; let area: Bool; let locality: String?; let city: String? }
         let rows = try await db.rows(Row.self, """
-        select id, name, coalesce(symbol, isin) as code, false as watch from holdings where units > 0
+        select id, name, coalesce(symbol, isin) as code, false as watch, false as area, null as locality, null as city from holdings where units > 0
         union all
-        select id, name, code, true as watch from watchlist where active
+        select id, name, code, true as watch, kind = 'property_area' as area, locality, city from watchlist where active
         order by watch, id
         """)
         return rows.map { r in
-            Target(holding: r.watch ? nil : r.id, watch: r.watch ? r.id : nil, name: r.name, needles: Self.needles(name: r.name, code: r.code))
+            // A property area is asked about by its locality and city only, never by whatever its name holds.
+            let place = [r.locality, r.city].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
+            return Target(holding: r.watch ? nil : r.id, watch: r.watch ? r.id : nil,
+                          phrase: r.area ? nil : Self.phrase(r.name).map(Self.wordPattern),
+                          ticker: r.area ? nil : Self.ticker(r.code).map { try! NSRegularExpression(pattern: "(?<![A-Z0-9])" + NSRegularExpression.escapedPattern(for: $0) + "(?![A-Z0-9])") },
+                          query: r.area ? (place.isEmpty ? nil : place) : r.name)
         }
     }
 
@@ -156,38 +170,51 @@ public final class NewsFeeds: @unchecked Sendable {
     static let generic: Set<String> = ["india", "indian", "bank", "gold", "silver", "bond", "bonds", "etf", "share", "shares", "nifty", "sensex",
                                        "other", "new", "flexi", "cap", "large", "mid", "small", "index", "equity", "debt", "hybrid", "liquid"]
 
-    /// The name without legal and plan words ("HDFC Bank Limited" is found as "hdfc bank"), and its ticker without the
-    /// exchange (INFY.NS as "infy"). A name of only generic words ("Gold") finds nothing, so it isn't used.
-    static func needles(name: String, code: String?) -> [String] {
-        var out: [String] = []
-        let words = name.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "&") }.map(String.init).filter { !boilerplate.contains($0) }
-        if words.contains(where: { !generic.contains($0) }), words.joined().count >= 3 { out.append(words.joined(separator: " ")) }
-        if let code = code?.uppercased().replacingOccurrences(of: ".NS", with: "").replacingOccurrences(of: ".BO", with: ""),
-           code.count >= 3, code.count <= 12, !code.contains(where: \.isNumber) || code.count == 12, !generic.contains(code.lowercased()) {
-            out.append(code.lowercased())
-        }
-        return out
+    /// Text read as words, without legal and plan words: "State Bank of India" and "HDFC Mid-Cap Fund - Direct" become
+    /// "state bank india" and "hdfc mid cap", whether in a name or in a headline.
+    static func words(_ text: String) -> String {
+        text.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "&") }.map(String.init).filter { !boilerplate.contains($0) }.joined(separator: " ")
     }
 
-    static func matches(_ item: FeedItem, _ target: Target) -> Bool {
-        let text = (item.title + " " + item.summary).lowercased()
-        return target.needles.contains { needle in
-            let pattern = "(?<![a-z0-9])" + NSRegularExpression.escapedPattern(for: needle) + "(?![a-z0-9])"
-            return text.range(of: pattern, options: .regularExpression) != nil
-        }
+    /// A name's words, unless they are only generic ones ("Gold"), which would find everything.
+    static func phrase(_ name: String) -> String? {
+        let w = words(name)
+        let list = w.split(separator: " ").map(String.init)
+        guard list.contains(where: { !generic.contains($0) }), w.replacingOccurrences(of: " ", with: "").count >= 3 else { return nil }
+        return w
+    }
+
+    /// A ticker without its exchange (INFY.NS as INFY), in capitals; an ISIN or a code with digits isn't one.
+    static func ticker(_ code: String?) -> String? {
+        guard let t = code?.uppercased().replacingOccurrences(of: ".NS", with: "").replacingOccurrences(of: ".BO", with: ""),
+              t.count >= 3, t.count <= 10, t.allSatisfy({ $0.isLetter || $0 == "&" || $0 == "-" }) else { return nil }
+        return t
+    }
+
+    static func wordPattern(_ phrase: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: "(?<![a-z0-9&])" + NSRegularExpression.escapedPattern(for: phrase) + "(?![a-z0-9&])")
+    }
+
+    static func matches(_ item: FeedItem, _ target: Target, exchange: Bool) -> Bool {
+        let read = words(item.title + " " + item.summary)
+        if let p = target.phrase, p.firstMatch(in: read, range: NSRange(read.startIndex..., in: read)) != nil { return true }
+        guard exchange, let t = target.ticker else { return false }
+        return t.firstMatch(in: item.title, range: NSRange(item.title.startIndex..., in: item.title)) != nil
     }
 
     // MARK: Saving
 
     func save(_ item: FeedItem, source: String, target: Target?, into result: inout Result) async {
         do {
-            // The same story from two feeds (BSE and NSE, or a feed and Google News) is kept once.
-            let repeat_ = try await db.scalarInt("""
-            select count(*)::int from news_items where url = $1
-               or (trim(regexp_replace(lower(title), '[^a-z0-9]+', ' ', 'g')) = trim(regexp_replace(lower($2), '[^a-z0-9]+', ' ', 'g'))
-                   and coalesce(holding_id, 0) = $3 and coalesce(watchlist_id, 0) = $4 and fetched_at > now() - interval '3 days')
-            """, [.text(item.link), .text(item.title), .int(target?.holding ?? 0), .int(target?.watch ?? 0)]) ?? 0
-            if repeat_ > 0 { result.repeats += 1; return }
+            // The same address is a repeat (looked up by its index), and so is the same story from two feeds (BSE and NSE,
+            // or a feed and Google News) about the same item in the last three days.
+            let sameURL = try await db.scalarInt("select count(*)::int from news_items where url = $1", [.text(item.link)]) ?? 0
+            let sameStory = sameURL > 0 ? 0 : try await db.scalarInt("""
+            select count(*)::int from news_items where fetched_at > now() - interval '3 days'
+               and coalesce(holding_id, 0) = $2 and coalesce(watchlist_id, 0) = $3
+               and trim(regexp_replace(lower(title), '[^a-z0-9]+', ' ', 'g')) = trim(regexp_replace(lower($1), '[^a-z0-9]+', ' ', 'g'))
+            """, [.text(item.title), .int(target?.holding ?? 0), .int(target?.watch ?? 0)]) ?? 0
+            if sameURL + sameStory > 0 { result.repeats += 1; return }
             try await db.execute("""
             insert into news_items(source, url, title, published_at, text, holding_id, watchlist_id)
             values ($1, $2, $3, $4::timestamptz, $5, $6, $7) on conflict (url) do nothing

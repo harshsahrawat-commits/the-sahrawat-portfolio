@@ -63,10 +63,13 @@ public enum FeedParser {
 
     /// Plain text: tags and common entities taken out, spaces collapsed, cut to `limit` characters.
     static func plain(_ s: String, limit: Int) -> String {
-        var t = s.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-        for (entity, char) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " ")] {
+        // Entities first (with &amp; last, so nothing is decoded twice), then tags: HTML escaped in a feed comes out as
+        // text, never as tags.
+        var t = s
+        for (entity, char) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&nbsp;", " "), ("&amp;", "&")] {
             t = t.replacingOccurrences(of: entity, with: char)
         }
+        t = t.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
         t = t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
         return String(t.prefix(limit))
     }
@@ -75,16 +78,20 @@ public enum FeedParser {
     /// Atom's ISO 8601, and the exchanges' own "16-Nov-2026 10:00:00".
     static func date(_ s: String?) -> Date? {
         guard let s = s?.trimmingCharacters(in: .whitespaces), !s.isEmpty else { return nil }
-        if let d = ISO8601DateFormatter().date(from: s) { return d }
-        for format in ["EEE, dd MMM yyyy HH:mm:ss Z", "EEE, d MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz", "dd MMM yyyy HH:mm:ss Z",
-                       "dd-MMM-yyyy HH:mm:ss", "dd-MMM-yyyy", "yyyy-MM-dd HH:mm:ss", "EEE, dd MMM yyyy HH:mm Z",
-                       "EEE, dd MMM yyyy HH:mm:ss"] {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.timeZone = TimeZone(identifier: "Asia/Kolkata")
-            f.dateFormat = format
-            if let d = f.date(from: s) { return d }
-        }
+        if let d = iso.date(from: s) { return d }
+        for f in formatters { if let d = f.date(from: s) { return d } }
         return nil
+    }
+
+    static let iso = ISO8601DateFormatter()
+    /// Made once: a formatter is costly to make, and a feed can have a thousand items.
+    static let formatters: [DateFormatter] = ["EEE, dd MMM yyyy HH:mm:ss Z", "EEE, d MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz",
+                                              "dd MMM yyyy HH:mm:ss Z", "dd-MMM-yyyy HH:mm:ss", "dd-MMM-yyyy", "yyyy-MM-dd HH:mm:ss",
+                                              "EEE, dd MMM yyyy HH:mm Z", "EEE, dd MMM yyyy HH:mm:ss"].map { format in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Kolkata")
+        f.dateFormat = format
+        return f
     }
 }

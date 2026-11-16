@@ -50,16 +50,38 @@ public struct OutgoingCheck: Sendable {
             (.houseNumber, #"\b(?:plot|house|h\.?\s?no|flat|door|kothi|villa|apartment|apt|unit|shop|block|khasra|survey)\b\.?\s*(?:no\.?|number|#)?\s*[A-Z]?-?\d+"#),
             (.number, #"\b\d+/\d+\b"#),
             (.number, #"\d(?:[\s-]?\d){4,}"#),
+            // An address without a keyword: "B-12, Green Park", "B12, Green Park", or one that starts with its number,
+            // "12 Model Town".
+            (.houseNumber, #"\b[A-Z]{1,2}-\d{1,4}\b"#),
+            (.houseNumber, #"^\s*[A-Z]\d{1,4}\s*,"#),
+            (.houseNumber, #"^\s*\d{1,4}[A-Z]?\b[\s,]"#),
         ]
         return patterns.map { ($0.0, try! NSRegularExpression(pattern: $0.1, options: [.caseInsensitive])) }
     }()
 
-    /// An ISIN ("INF209K01VA7") is a fund or share code, not an account number: it is set aside before the number rules.
-    static let isin = try! NSRegularExpression(pattern: #"\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b"#)
+    /// An Indian or US ISIN ("INF209K01VA7") is a fund or share code, not an account number: one whose check digit is
+    /// right is set aside before the number rules. Anything else shaped like it is checked as written.
+    static let isinShape = try! NSRegularExpression(pattern: #"\b(?:IN[EF9]|US[A-Z0-9])[A-Z0-9]{8}[0-9]\b"#)
+
+    static func isISIN(_ code: String) -> Bool {
+        guard code.count == 12 else { return false }
+        // Letters become two digits (A = 10 … Z = 35), then the Luhn check runs over all the digits.
+        let digits = code.uppercased().flatMap { c -> [Int] in
+            if let d = c.wholeNumberValue { return [d] }
+            guard let a = c.asciiValue, c.isLetter else { return [] }
+            return String(Int(a) - 55).compactMap(\.wholeNumberValue)
+        }
+        var sum = 0
+        for (i, d) in digits.reversed().enumerated() { sum += i % 2 == 1 ? (d * 2 > 9 ? d * 2 - 9 : d * 2) : d }
+        return sum % 10 == 0
+    }
 
     public func check(_ text: String) throws {
-        let range = NSRange(text.startIndex..., in: text)
-        let withoutCodes = Self.isin.stringByReplacingMatches(in: text, range: range, withTemplate: "ISIN")
+        var withoutCodes = text
+        for m in Self.isinShape.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let r = Range(m.range, in: withoutCodes), Self.isISIN(String(withoutCodes[r])) else { continue }
+            withoutCodes.replaceSubrange(r, with: "ISIN")
+        }
         let all = NSRange(withoutCodes.startIndex..., in: withoutCodes)
         for (kind, rule) in Self.rules where rule.firstMatch(in: withoutCodes, range: all) != nil { throw kind }
         let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
