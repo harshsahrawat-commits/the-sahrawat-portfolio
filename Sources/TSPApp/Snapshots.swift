@@ -268,7 +268,9 @@ enum Snapshots {
                             log("keep editing pressed: \(press("Keep editing", in: ask))"); await wait()
                         } else { log("no question was asked") }
                         log("after keep editing: window \(sheet(on: host) == nil ? "closed" : "still open"), question \(sheet(on: s2) == nil ? "gone" : "still up"), page \(app.screen.rawValue)")
-                        captureSheet(to: out.appendingPathComponent("why-holding-kept.png"))
+                        // After the question's closing animation, so the window draws in full.
+                        await wait(1.5)
+                        if let v = sheet(on: host)?.contentView { save(v, out.appendingPathComponent("why-holding-kept.png")) }
                         // 3. The link again, then "Leave without saving": it leaves.
                         click(s2, q.0, q.1); await wait()
                         if let ask = sheet(on: s2) {
