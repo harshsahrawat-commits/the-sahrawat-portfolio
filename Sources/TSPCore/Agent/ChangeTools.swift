@@ -276,9 +276,16 @@ public enum ChangeTools {
     /// on an add it just means not given.
     static func watchValues(_ input: ToolInput, _ ctx: AgentContext, editing: Bool = false) async throws -> [String: JSONValue] {
         var values: [String: JSONValue] = [:]
-        func emptied(_ key: String) -> Bool {
-            guard editing, let v = input.raw[key] else { return false }
-            return v == .null || v.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+        func emptied(_ key: String) -> Bool { editing && input.isBlank(key) }
+        // A misnamed field is refused rather than dropped, so nothing reads as changed that wasn't.
+        let known: Set<String> = ["action", "id", "kind", "name", "code", "locality", "city", "person", "why", "buy_at", "bought_on",
+                                  "still_watching", "reason", "not_sure"]
+        if let unknown = input.raw.keys.sorted().first(where: { !known.contains($0) }) {
+            throw ToolError.badInput("\(unknown) isn't a field of a watchlist item. The fields are: kind, name, code, locality, city, person, why, buy_at, bought_on, still_watching.")
+        }
+        // An item always has a name and a kind, and is watched or not: those can't be emptied.
+        if let kept = ["name", "kind", "still_watching"].first(where: emptied) {
+            throw ToolError.badInput("\(kept) can't be emptied: a watchlist item needs it.")
         }
         if let kind = try input.choice("kind", WatchItem.kinds.map(\.key)) { values["kind"] = .string(kind) }
         for (key, column) in [("code", "code"), ("locality", "locality"), ("city", "city"), ("why", "note")] {

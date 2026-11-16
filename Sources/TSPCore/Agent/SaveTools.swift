@@ -57,8 +57,8 @@ public enum SaveTools {
         var out: [String: JSONValue] = [:]
         for f in form.fields where input.raw[f.key] != nil {
             // Editing: an empty value clears the field (a tenant who left, a loan's property link), except a needed one.
-            let blank = input.raw[f.key] == .null || input.raw[f.key]?.string?.trimmingCharacters(in: .whitespaces).isEmpty == true
-            if blank {
+            // One rule with the watchlist: null, or text that is only spaces or line breaks.
+            if input.isBlank(f.key) {
                 guard !adding else { continue }
                 guard !form.needed.contains(f.key), !Self.alwaysKept.contains(f.key) else {
                     throw ToolError.badInput("\(f.key) can't be emptied: a \(form.words) needs it.")
