@@ -202,6 +202,52 @@ public struct PropertyOwner: Codable, Hashable, Sendable {
     public var personId: Int
     public var share: Double
     public init(personId: Int, share: Double) { self.personId = personId; self.share = share }
+
+    /// The "Who owns" sheet's boxes, one per person: each saved share written out exactly ("12.5", not "13").
+    public static func boxes(for owners: [PropertyOwner]) -> [Int: String] {
+        Dictionary(owners.map { ($0.personId, Money.shareText($0.share)) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The owners the sheet's boxes say, or nil when they say what is already saved, so nothing is written. A box left
+    /// as it was shown keeps its saved share to the last decimal; an empty box, or 0, means that person doesn't own it;
+    /// a "%" typed after the number is fine. A box that isn't a number, or new shares that don't add up to 100, are
+    /// refused with the reason, so no owner is ever dropped or miscounted without a word.
+    public static func owners(from boxes: [Int: String], saved: [PropertyOwner]) throws -> [PropertyOwner]? {
+        let before = Dictionary(saved.map { ($0.personId, $0.share) }, uniquingKeysWith: { a, _ in a })
+        var owners: [PropertyOwner] = []
+        for (k, v) in boxes {
+            var typed = v.trimmingCharacters(in: .whitespaces)
+            if typed.hasSuffix("%") { typed = String(typed.dropLast()).trimmingCharacters(in: .whitespaces) }
+            if typed.isEmpty { continue }
+            if let kept = before[k], kept > 0, Money.shareText(kept) != "0", typed == Money.shareText(kept) {
+                owners.append(PropertyOwner(personId: k, share: kept))
+                continue
+            }
+            guard let share = Double(typed), share.isFinite, share >= 0 else { throw OwnerBoxError.unreadable(v.trimmingCharacters(in: .whitespaces)) }
+            if share > 0 { owners.append(PropertyOwner(personId: k, share: share)) }
+        }
+        owners.sort { $0.personId < $1.personId }
+        let after = Dictionary(owners.map { ($0.personId, $0.share) }, uniquingKeysWith: { a, _ in a })
+        if after == before.filter({ $0.value > 0 }) { return nil }
+        let total = owners.reduce(0) { $0 + $1.share }
+        // Compared in whole hundredths, a hundredth either way, so equal thirds typed as 33.33 (99.99) or 33.3333 still
+        // fit; comparing the raw sum would miss 99.99 by a speck of floating point.
+        if !owners.isEmpty, abs((total * 100).rounded() - 10_000) > 1 { throw OwnerBoxError.notHundred(total) }
+        return owners
+    }
+}
+
+/// Why the "Who owns" sheet can't save what its boxes say.
+public enum OwnerBoxError: Error, LocalizedError, Equatable {
+    case unreadable(String)
+    case notHundred(Double)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unreadable(let text): return "\"\(text)\" isn't a share. Type a number such as 50 or 12.5."
+        case .notHundred(let total): return "The shares add up to \(Money.shareText(total, digits: 2))%. Make them add up to 100."
+        }
+    }
 }
 
 public struct Property: Codable, Identifiable, Hashable, Sendable {

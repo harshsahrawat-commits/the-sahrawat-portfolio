@@ -90,7 +90,7 @@ struct PropertiesView: View {
             }
             HStack(spacing: 6) {
                 ForEach(p.owners ?? [], id: \.personId) { o in
-                    Text("\(app.label(for: o.personId)) \(Money.whole(o.share))%").font(.tsp(11, 700)).foregroundStyle(Color.muted)
+                    Text("\(app.label(for: o.personId)) \(Money.shareText(o.share, digits: 2))%").font(.tsp(11, 700)).foregroundStyle(Color.muted)
                         .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(Color.line, lineWidth: 1.5))
                 }
                 Spacer()
@@ -142,7 +142,7 @@ struct PropertyDetailView: View {
                         }
                         if (p.owners ?? []).isEmpty { Text("Not set yet").font(.small).foregroundStyle(Color.muted) }
                         ForEach(p.owners ?? [], id: \.personId) { o in
-                            HStack { Text(app.label(for: o.personId)).font(.bodyStrong); Spacer(); Text("\(Money.whole(o.share))%").font(.tsp(14, 800)) }
+                            HStack { Text(app.label(for: o.personId)).font(.bodyStrong); Spacer(); Text("\(Money.shareText(o.share, digits: 2))%").font(.tsp(14, 800)) }
                         }
                     }
                     .tile()
@@ -240,6 +240,7 @@ struct OwnersSheet: View {
     @Environment(\.dismiss) private var dismiss
     let property: Property
     @State private var shares: [Int: String] = [:]
+    @State private var problem: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -252,22 +253,30 @@ struct OwnersSheet: View {
                     Text("%").font(.bodyStrong)
                 }
             }
+            if let problem { Text(problem).font(.small).padding(8).outlined(10, fill: .coral) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.plainButton)
                 Button("Save") {
-                    let owners: [PropertyOwner] = shares.compactMap { (k: Int, v: String) -> PropertyOwner? in
-                        guard let share = Double(v), share > 0 else { return nil }
-                        return PropertyOwner(personId: k, share: share)
+                    do {
+                        // Nothing changed: nothing is written, so a share stays exactly as saved and History gets no
+                        // empty "Change owners".
+                        if let owners = try PropertyOwner.owners(from: shares, saved: property.owners ?? []) {
+                            app.perform("Owners saved") { try await app.store.setPropertyOwners(property.id, owners: owners) }
+                        } else {
+                            app.show("No change to the owners")
+                        }
+                        dismiss()
+                    } catch {
+                        problem = error.localizedDescription
                     }
-                    app.perform("Owners saved") { try await app.store.setPropertyOwners(property.id, owners: owners) }
-                    dismiss()
                 }.buttonStyle(.primary)
             }
         }
         .padding(24).frame(width: 440).background(Color.paper)
         .onAppear {
-            for o in property.owners ?? [] { shares[o.personId] = String(Money.whole(o.share)) }
+            // The exact saved share (12.5, not 13), so saving unchanged moves nothing between people.
+            shares = PropertyOwner.boxes(for: property.owners ?? [])
             if property.owners?.isEmpty ?? true, app.people.count == 1 { shares[app.people[0].id] = "100" }
         }
     }
