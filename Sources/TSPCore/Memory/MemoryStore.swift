@@ -252,14 +252,18 @@ public final class MemoryStore: @unchecked Sendable {
         try await trueOn(day ?? Dates.today(), person: person)
     }
 
+    /// The notes true on a day ($1), for one person and the household, or everyone ($2 null). Named so the speed test can
+    /// time the database's own work on it (issue #60).
+    static let currentNotesSQL = """
+        select \(noteColumns) from memory_notes v
+        where v.valid_during @> $1::date and ($2::int is null or v.person_id = $2::int or v.person_id is null)
+        order by v.note_id
+        """
+
     public func trueOn(_ day: String, person: Int? = nil) async throws -> [MemoryNote] {
         let day = try Self.checkedDay(day)
         return try await guarded {
-            try await Self.notes(self.db, """
-                select \(Self.noteColumns) from memory_notes v
-                where v.valid_during @> $1::date and ($2::int is null or v.person_id = $2::int or v.person_id is null)
-                order by v.note_id
-                """, [.text(day), .opt(person)])
+            try await Self.notes(self.db, Self.currentNotesSQL, [.text(day), .opt(person)])
         }
     }
 
@@ -441,10 +445,15 @@ public final class MemoryStore: @unchecked Sendable {
     /// Reads notes. Empty fields are left out of the JSON and the keys already match MemoryNote's fields, which together
     /// cut the decoding time of a long list to about a quarter.
     static func notes(_ runner: SQLRunner, _ sql: String, _ args: [SQLValue]) async throws -> [MemoryNote] {
-        let text = try await runner.jsonText("select coalesce(json_agg(json_strip_nulls(row_to_json(q))), '[]'::json)::text from (\(sql)) q", args)
+        let text = try await runner.jsonText(asJSON(sql), args)
         return try plainDecoder.decode([MemoryNote].self, from: Data(text.utf8))
     }
     private static let plainDecoder = JSONDecoder()
+
+    /// A read of notes as one JSON list, as `notes` runs it.
+    static func asJSON(_ sql: String) -> String {
+        "select coalesce(json_agg(json_strip_nulls(row_to_json(q))), '[]'::json)::text from (\(sql)) q"
+    }
 
     /// Locks the note's rows for the transaction. A note that isn't there is `notFound`, or, when the caller last saw it
     /// (`expected`), one removed meanwhile.
