@@ -120,6 +120,8 @@ public final class NewsFeeds: @unchecked Sendable {
             if i > 0, pause > 0 { try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
             let url = Self.googleNewsURL(query)
             do {
+                // The bare name first, then the address as it will go.
+                try check.check(query)
                 try check.check(url)
             } catch {
                 // The name itself holds something that must not go out (a plot number, say): it is never asked about.

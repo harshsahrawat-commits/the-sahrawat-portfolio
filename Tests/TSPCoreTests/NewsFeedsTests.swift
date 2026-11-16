@@ -109,13 +109,23 @@ final class NewsFeedsTests: XCTestCase {
             ("Flat 3B-1201", .houseNumber), ("pincode 201301", .number), ("Testname Traders", .familyName), ("kabira", .familyName),
             ("B-12, Green Park Extension", .houseNumber), ("12 Model Town", .houseNumber), ("C45, Sector 15", .houseNumber),
             ("SB0012345678", .number), ("US0012345678", .number),
+            // From review round 1: shapes that passed before.
+            ("ABCDE 1234 F", .pan), ("XXXX XXXX XXXX 1234", .number), ("**** 1234", .number), ("Tower B 1203", .houseNumber),
+            ("made.up@okaxis", .email), ("45L", .amount), ("1.5Cr", .amount), ("12 Model Town, Delhi", .houseNumber),
+            ("C45, Sector 15, Noida", .houseNumber), ("B12, Green Park", .houseNumber),
         ]
+        // Each is refused as written and in the real address it would go out in, the quoted Google News search.
         for (text, kind) in refused {
             XCTAssertThrowsError(try check.check(text), text) { XCTAssertEqual($0 as? OutgoingCheck.Refused, kind, text) }
+            XCTAssertThrowsError(try check.check(NewsFeeds.googleNewsURL(text)), "in the address: \(text)") {
+                XCTAssertEqual($0 as? OutgoingCheck.Refused, kind, text)
+            }
         }
+        for feed in NewsFeeds.feeds { XCTAssertNoThrow(try check.check(feed.url), feed.name) }
         for fine in ["Infosys", "HDFC Bank", "Sector 150, Noida", "Nifty 50", "INF209K01VA7", "INE009A01021", "US0378331005", "Example Share Limited",
                      "Made Up Flexi Cap Fund - Direct Plan - Growth", "Q2 results"] {
             XCTAssertNoThrow(try check.check(fine), fine)
+            XCTAssertNoThrow(try check.check(NewsFeeds.googleNewsURL(fine)), "in the address: \(fine)")
         }
         XCTAssertEqual(OutgoingCheck.Refused.pan.localizedDescription, "Not sent: it looked like it held a PAN.")
         // The feeds' own date formats, RBI's without a zone included.
@@ -139,14 +149,21 @@ final class NewsFeedsTests: XCTestCase {
         _ = try await store.add("watchlist", ["kind": "property_area", "name": "Our plot, B-12 Green Park", "locality": "Sector 150",
                                               "city": "Noida", "active": true], label: "made up")
         _ = try await store.add("holdings", ["kind": "stock_in", "name": "Testname Traders", "units": 5, "currency": "INR"], label: "made up")
+        // From review round 1: addresses whose number starts the name or locality, through the real request.
+        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Made up area one", "locality": "12 Model Town", "city": "Delhi",
+                                              "active": true], label: "made up")
+        _ = try await store.add("watchlist", ["kind": "property_area", "name": "Made up area two", "locality": "C45, Sector 15", "city": "Noida",
+                                              "active": true], label: "made up")
+        _ = try await store.add("watchlist", ["kind": "other", "name": "B12, Green Park", "active": true], label: "made up")
         _ = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "number": "123456789012", "currency": "INR"], label: "made up")
         let standIn = StandIn(answers: Self.copies)
         let r = await NewsFeeds(db: engine.db, fetcher: standIn, pause: 0, now: now).refresh()
-        XCTAssertEqual(r.problems.filter { $0.hasPrefix("No Google News look-up") }.count, 2, r.problems.joined(separator: "; "))
+        XCTAssertEqual(r.problems.filter { $0.hasPrefix("No Google News look-up") }.count, 5, r.problems.joined(separator: "; "))
         let asked = standIn.requests.map { $0.absoluteString.removingPercentEncoding ?? $0.absoluteString }
         let fixed = Set(NewsFeeds.feeds.filter(\.on).map(\.url.absoluteString))
         for url in asked {
-            for secret in ["Plot 45", "Testname", "9876543210", "ABCDE1234F", "123456789012", "Kabira", "Made Up Bank", "Sold Out"] {
+            for secret in ["Plot 45", "Testname", "9876543210", "ABCDE1234F", "123456789012", "Kabira", "Made Up Bank", "Sold Out",
+                           "Model Town", "C45", "B12"] {
                 XCTAssertFalse(url.contains(secret), "\(secret) in \(url)")
             }
             XCTAssertTrue(fixed.contains(url) || url.hasPrefix("https://news.google.com/rss/search?q="), url)
