@@ -45,6 +45,8 @@ struct NeedsCard: View {
         case .people: ("people", .lime)
         case .matured: ("fd", .lime)
         case .spending: ("spark", .lime)
+        case .newsBrief, .newsItem: ("doc", .lime)
+        case .newsFailed: ("alert", .coral)
         case .pausedMonth, .pausedDay: ("spark", .coral)
         }
     }
@@ -107,6 +109,19 @@ struct NeedsCard: View {
                 app.perform("$10 more allowed this month") { try await Spending(db: app.engine.db).allowMore() }
             }.buttonStyle(.smallInk)
             Button("Settings") { app.sheet = .settings }.buttonStyle(.smallPlain)
+        case .newsBrief:
+            Button("Read") { app.sheet = .brief }.buttonStyle(.smallInk)
+            Button("Hide") {
+                app.perform { if let latest = await DailyNews.latestBrief(app.engine.db) { try await DailyNews.markRead(app.engine.db, day: latest.day) } }
+            }.buttonStyle(.smallPlain)
+        case .newsItem:
+            Button("Read") {
+                Task { if let item = await DailyNews.item(app.engine.db, id: item.refId!), let url = URL(string: item.link) { NSWorkspace.shared.open(url) } }
+            }.buttonStyle(.smallInk)
+            Button("Hide") { app.perform { try await DailyNews.hide(app.engine.db, item: item.refId!) } }.buttonStyle(.smallPlain)
+            Button("Ask about this") { app.askAbout(news: item.refId!) }.buttonStyle(.smallPlain)
+        case .newsFailed:
+            Button("Hide") { app.perform { try await DailyNews.clearFailed(app.engine.db) } }.buttonStyle(.smallPlain)
         case .pausedDay:
             Button("Carry on today") {
                 app.perform("The assistant carries on today") { try await Spending(db: app.engine.db).carryOnToday() }

@@ -81,9 +81,9 @@ final class AppState: ObservableObject {
     @Published var openMailbox: Int?
 
     enum Sheet: Identifiable {
-        case settings, history, password(Int), people
+        case settings, history, password(Int), people, brief
         var id: String {
-            switch self { case .settings: "settings"; case .history: "history"; case .password(let i): "pw\(i)"; case .people: "people" }
+            switch self { case .settings: "settings"; case .history: "history"; case .password(let i): "pw\(i)"; case .people: "people"; case .brief: "brief" }
         }
     }
 
@@ -382,11 +382,29 @@ final class AppState: ObservableObject {
         busy = force ? "Checking prices and mail" : nil
         let result = await engine.runDaily(force: force)
         busy = nil
+        // The daily news (build step 8) joins the end of the daily job, once a day after 7 AM India time. It runs only
+        // while the assistant is on: the sample family for now, offline; real data once the live check is done.
+        if assistantOn {
+            let news = sampleMode ? DailyNews.sample(db: engine.db)
+                : DailyNews(db: engine.db, secrets: engine.secrets, feeds: NewsFeeds(db: engine.db), guardCheck: Spending.guardCheck(engine.db),
+                            notes: { [engine] in (try? await engine.memory?.current()) ?? [] })
+            let attempt = await news.runIfDue()
+            if attempt == .ran || attempt == .gaveUp { await afterChange() }
+        }
         if let result {
             var bits: [String] = []
             if let p = result.prices, p.funds + p.stocks > 0 { bits.append("\(p.funds + p.stocks) prices updated") }
             if let m = result.mail, m.documents > 0 { bits.append("\(m.documents) new from mail") }
             await afterChange(bits.isEmpty ? (force ? "Everything is up to date" : nil) : bits.joined(separator: " · "))
+        }
+    }
+
+    /// "Ask about this" on a news card: the Ask tab opens with the item named in the question box, ready to finish.
+    func askAbout(news id: Int) {
+        Task {
+            guard let item = await DailyNews.item(engine.db, id: id) else { return }
+            Self.askModel.draft = "About this news from \(item.source): \"\(item.title)\". "
+            UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
 

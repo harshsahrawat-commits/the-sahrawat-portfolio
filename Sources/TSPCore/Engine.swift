@@ -2,7 +2,7 @@ import Foundation
 
 /// One item on the "Needs you" list.
 public struct NeedsYou: Identifiable, Hashable, Sendable {
-    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured, spending, pausedMonth, pausedDay }
+    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured, spending, pausedMonth, pausedDay, newsBrief, newsItem, newsFailed }
     public var id: String
     public var kind: Kind
     public var title: String
@@ -369,6 +369,9 @@ public final class Engine: @unchecked Sendable {
                                    refId: nil))
             }
         }
+        // The daily news (build step 8): today's brief until it is read, each important item until it is hidden, and a
+        // card when today's news couldn't be prepared.
+        items += await DailyNews.cards(db)
         let lastBackup = (try? await store.setting("backup.last")).flatMap(Timestamp.parse)
         let anyData = ((try? await db.scalarInt("select count(*) from documents")) ?? 0) > 0
         if anyData && !isSample && (lastBackup == nil || Date().timeIntervalSince(lastBackup!) > 30 * 86400) {
