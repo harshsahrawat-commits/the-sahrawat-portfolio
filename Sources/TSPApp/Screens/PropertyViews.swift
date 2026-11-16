@@ -113,6 +113,7 @@ struct PropertyDetailView: View {
     @State private var editing: EditTarget?
     @State private var editingOwners = false
     @State private var importing = false
+    @State private var why: [MemoryPage.Item] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -148,6 +149,7 @@ struct PropertyDetailView: View {
                     .tile()
                     .frame(width: 300)
                 }
+                if !why.isEmpty { WhyBox(items: why) }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 20)], spacing: 20) {
                     detail("Kind", p.kind.capitalized, "prop")
                     detail("City", p.city ?? "—", "globe")
@@ -208,10 +210,12 @@ struct PropertyDetailView: View {
                 }
             }
         }
-        .task(id: app.refresh) {
+        // Also when the page moves straight to another property, so its notes are never another's.
+        .task(id: "\(app.refresh)-\(propertyId)") {
             property = (try? await app.store.properties())?.first { $0.id == propertyId }
             papers = (try? await app.store.papers(property: propertyId)) ?? []
             loans = ((try? await app.store.loans(person: nil)) ?? []).filter { $0.propertyId == propertyId }
+            why = await WhyBox.notes(app, NoteLink(.property, propertyId))
         }
     }
 

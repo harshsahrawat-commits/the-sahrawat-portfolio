@@ -15,6 +15,8 @@ public final class MemoryPageModel: ObservableObject {
     @Published public var problem: String?
     /// Bumped by each reload and by a reset, so only the newest reload's list is shown.
     private var generation = 0
+    /// Set when a "Why" box opens the page: it shows everyone's notes once, instead of following the top bar's person.
+    public var everyoneOnce = false
     /// The save running, and the box it is for; Cancel and the close button stop it.
     private var running: (box: UUID, task: Task<Void, Never>)?
 
@@ -53,6 +55,13 @@ public final class MemoryPageModel: ObservableObject {
             problem = "The notes couldn't be read just now: \(error.localizedDescription)"
         }
         loaded = true
+    }
+
+    /// Opening the page from a "Why" box: everyone's notes, with no words.
+    public func showEveryone() {
+        filter = .everyone
+        words = ""
+        everyoneOnce = true
     }
 
     public func edit(_ item: MemoryPage.Item) {
@@ -120,6 +129,6 @@ public final class MemoryPageModel: ObservableObject {
         running?.task.cancel()
         running = nil
         generation += 1
-        items = []; filter = .everyone; words = ""; editing = nil; removing = nil; off = false; loaded = false; problem = nil
+        items = []; filter = .everyone; words = ""; editing = nil; removing = nil; off = false; loaded = false; problem = nil; everyoneOnce = false
     }
 }

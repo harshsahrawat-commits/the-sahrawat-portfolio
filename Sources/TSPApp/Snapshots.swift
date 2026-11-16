@@ -147,6 +147,103 @@ enum Snapshots {
                 NSApp.terminate(nil)
                 return
             }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_WHY"] == "1" {
+                // The "Why" box (memory step 3b) with the sample family and made-up notes: on a property page, for everyone
+                // and one person, narrow, on a property with no notes, and in a fund's window; each link pressed with a
+                // click in the app's own window.
+                app.locked = false
+                if !app.sampleMode { await app.showSample() }
+                let env = ProcessInfo.processInfo.environment
+                let props = (try? await app.store.properties()) ?? []
+                let fund = try? await app.store.holdings(kinds: Portfolio.fundKinds, person: nil).first
+                let ids = app.people.map(\.id)
+                if let memory = app.engine.memory, let flat = props.first, let fund, ids.count >= 3 {
+                    _ = try? await memory.remember(person: ids[0], kind: .plan, body: "Kabir plans to sell the house after the tenant leaves",
+                                                   details: NoteDetails(why: "He is moving to Gurugram", whyNot: "Not before the lease ends", link: NoteLink(.property, flat.id)),
+                                                   source: "chat", by: .agent, on: "2026-09-10")
+                    _ = try? await memory.remember(person: nil, kind: .fact, body: "The house needs a new roof before the rains",
+                                                   details: NoteDetails(link: NoteLink(.property, flat.id)), source: "page", by: .you, on: "2026-10-01")
+                    let old = try? await memory.remember(person: nil, kind: .plan, body: "Paint the house this winter",
+                                                         details: NoteDetails(link: NoteLink(.property, flat.id)), source: "chat", by: .agent, on: "2025-01-01")
+                    if case .saved(let id)? = old { try? await memory.end(id, on: "2026-01-01", by: .agent) }
+                    _ = try? await memory.remember(person: ids[1], kind: .decision, body: "Mother keeps this fund for her pension years",
+                                                   details: NoteDetails(why: "It has done steadily", link: NoteLink(.holding, fund.id)),
+                                                   source: "chat", by: .agent, on: "2026-08-01")
+                }
+                @MainActor func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.sheetParent == nil } }
+                // Windows put up here are taken down again, or they would hold up quitting.
+                @MainActor func closeSheets() {
+                    for sheet in NSApp.windows where sheet.sheetParent != nil { sheet.sheetParent?.endSheet(sheet) }
+                }
+                // A click at a point measured from the top left, in the window's content, as on its screenshot.
+                @MainActor func click(_ w: NSWindow, _ x: CGFloat, _ y: CGFloat) {
+                    let h = w.contentView?.bounds.height ?? 0
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: h - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                            NSApp.sendEvent(e)
+                        }
+                    }
+                }
+                @MainActor func point(_ key: String) -> (CGFloat, CGFloat)? {
+                    let parts = (env[key] ?? "").split(separator: ",").compactMap { Double($0) }
+                    return parts.count == 2 ? (CGFloat(parts[0]), CGFloat(parts[1])) : nil
+                }
+                func wait(_ s: Double = 1.6) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+                app.screen = .properties
+                app.openProperty = props.first?.id
+                await wait(); capture(to: out.appendingPathComponent("why-property.png"))
+                app.person = ids.dropFirst().first
+                await wait(); capture(to: out.appendingPathComponent("why-property-person.png"))
+                // The box's link, clicked: the memory page opens on everyone's notes, though the top bar shows one person.
+                if let w = window(), let p = point("WHY_PROPERTY_LINK") {
+                    NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil); click(w, p.0, p.1)
+                    await wait(); capture(to: out.appendingPathComponent("why-property-opened.png"))
+                }
+                app.person = nil
+                app.screen = .properties
+                app.openProperty = props.first?.id
+                window()?.setContentSize(NSSize(width: 1100, height: 820))
+                await wait(); capture(to: out.appendingPathComponent("why-property-narrow.png"))
+                window()?.setContentSize(NSSize(width: 1440, height: 900))
+                app.openProperty = props.dropFirst().first?.id
+                await wait(); capture(to: out.appendingPathComponent("why-property-none.png"))
+                // A fund's window, as its row opens it (made-up clicks don't reach SwiftUI's row taps, so the same window is
+                // put up here), then its link pressed with a click.
+                app.openProperty = nil
+                app.screen = .funds
+                await wait(); capture(to: out.appendingPathComponent("why-funds.png"))
+                if let w = window(), let fund {
+                    let editor = RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: fund.id, values: EditValues.from(fund)).environmentObject(app)
+                    w.contentViewController?.presentAsSheet(NSHostingController(rootView: editor))
+                    await wait(); captureSheet(to: out.appendingPathComponent("why-holding.png"))
+                    if let sheet = NSApp.windows.first(where: { $0.sheetParent != nil }), let q = point("WHY_HOLDING_LINK") {
+                        click(sheet, q.0, q.1)
+                        await wait(2)
+                        capture(to: out.appendingPathComponent("why-holding-opened.png"))
+                        // A window put up from here isn't SwiftUI's own sheet, so SwiftUI's dismiss can't close it: its own
+                        // Cancel, which calls the same dismiss, shows whether that is all that kept it open.
+                        if let still = NSApp.windows.first(where: { $0.sheetParent != nil }) {
+                            captureSheet(to: out.appendingPathComponent("why-holding-still-open.png"))
+                            if let q = point("WHY_HOLDING_CANCEL") { click(still, q.0, q.1); await wait() }
+                            FileHandle.standardError.write(Data("why: after Cancel the window is \(NSApp.windows.contains { $0.sheetParent != nil } ? "still open" : "closed")\n".utf8))
+                        }
+                    }
+                    closeSheets()
+                }
+                // A fund with no notes: its window has no box.
+                if let w = window(), let other = try? await app.store.holdings(kinds: Portfolio.fundKinds, person: nil).dropFirst().first {
+                    app.screen = .funds
+                    await wait()
+                    w.contentViewController?.presentAsSheet(NSHostingController(rootView: RecordEditor(spec: Specs.holding(kind: "mutual_fund"), id: other.id,
+                                                                                                        values: EditValues.from(other)).environmentObject(app)))
+                    await wait(); captureSheet(to: out.appendingPathComponent("why-holding-none.png"))
+                    closeSheets()
+                }
+                await wait(0.8)
+                NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_ASK"] == "1" {
                 // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
                 // the chat at a full and a narrow width, for everyone and for one person.

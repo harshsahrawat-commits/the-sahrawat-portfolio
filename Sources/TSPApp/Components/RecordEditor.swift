@@ -29,6 +29,8 @@ struct RecordEditor: View {
     @State var values: [String: String]
     @State private var error: String?
     @State private var confirmDelete = false
+    /// An existing holding's notes, for its "Why" box (memory step 3b).
+    @State private var why: [MemoryPage.Item] = []
 
     init(spec: RecordSpec, id: Int? = nil, values: [String: String] = [:]) {
         self.spec = spec
@@ -44,6 +46,8 @@ struct RecordEditor: View {
                 Button { dismiss() } label: { Icon(name: "close", size: 16) }.buttonStyle(.smallPlain)
             }
             ScrollView {
+                // An existing holding's notes, at the top of its window (memory step 3b); its link closes the window.
+                if !why.isEmpty { WhyBox(items: why, beforeOpening: { dismiss() }).padding(4) }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], alignment: .leading, spacing: 14) {
                     ForEach(spec.fields) { f in field(f) }
                 }
@@ -66,6 +70,7 @@ struct RecordEditor: View {
         .padding(24)
         .frame(width: 640, height: min(CGFloat(220 + (spec.fields.count + 1) / 2 * 72), 680))
         .background(Color.paper)
+        .task { if spec.table == "holdings", let id { why = await WhyBox.notes(app, NoteLink(.holding, id)) } }
     }
 
     @ViewBuilder func field(_ f: FieldSpec) -> some View {

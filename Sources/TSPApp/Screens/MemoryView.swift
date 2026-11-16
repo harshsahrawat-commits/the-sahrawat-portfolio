@@ -47,7 +47,9 @@ struct MemoryView: View {
             Button("Keep it", role: .cancel) { model.removing = nil }
         } message: { _ in Text("This can't be undone.") }
         .task(id: "\(app.refresh)-\(model.filter)-\(model.words)") { await model.reload(app.memoryPage) }
-        .onAppear { model.filter = app.person.map { .person($0) } ?? model.filter }
+        .onAppear {
+            if model.everyoneOnce { model.everyoneOnce = false } else { model.filter = app.person.map { .person($0) } ?? model.filter }
+        }
         .onChange(of: app.person) { _, person in model.filter = person.map { .person($0) } ?? .everyone }
     }
 

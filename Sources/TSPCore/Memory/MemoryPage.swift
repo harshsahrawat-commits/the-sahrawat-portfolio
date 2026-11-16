@@ -55,6 +55,19 @@ public struct MemoryPage: Sendable {
         case .person(let id): notes = notes.filter { $0.personId == id }
         case .household: notes = notes.filter { $0.personId == nil }
         }
+        return try await described(notes)
+    }
+
+    /// The notes true today that point at one holding, account or property, anyone's, newest first: the "Why" box on its
+    /// page (memory step 3b).
+    public func linked(to link: NoteLink) async throws -> [Item] {
+        try await described(try await memory().current(on: today()).filter { $0.link == link })
+    }
+
+    /// The notes as the page shows them, newest first by the day their wording started.
+    func described(_ notes: [MemoryNote]) async throws -> [Item] {
+        let memory = try memory()
+        var notes = notes
         notes.sort { ($0.validFrom, $0.noteId) > ($1.validFrom, $1.noteId) }
         let names = Dictionary(try await engine.store.people().map { ($0.id, $0.label) }, uniquingKeysWith: { a, _ in a })
         let corrected = try await memory.versionsYouCorrected()
