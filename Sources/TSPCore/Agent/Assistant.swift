@@ -110,6 +110,16 @@ public struct Assistant: Sendable {
             + [MemoryTools.deleteNote]
     }
 
+    /// The tools whose answers are news from the web.
+    static let webNewsTools: Set<String> = ["look_up_news", "news"]
+
+    /// A chat in which news from the web came in at some point: a look-up, or the saved feeds.
+    static func hadWebNews(_ history: [ChatMessage]) -> Bool {
+        history.contains { m in m.role == "assistant" && m.content.contains { b in
+            b["type"]?.string == "tool_use" && webNewsTools.contains(b["name"]?.string ?? "")
+        } }
+    }
+
     /// Asks a question, in a chat or in a new one when `chat` is nil. `onText` gets the answer's words as they arrive.
     ///
     /// One question at a time in a chat: a second one while the first is still being answered is refused, so the two
@@ -174,6 +184,8 @@ public struct Assistant: Sendable {
         let definitions = tools.tools.map(\.definition)
         var costs: [Cost] = []
         let tally = ChangeTally()
+        // Web news earlier in this chat is still in front of Claude, so every change in the chat waits for a Yes.
+        if Self.hadWebNews(history) { tally.sawWebNews() }
         var rounds = 0
         var dollars = 0.0
         var noted: [String] = []

@@ -65,15 +65,15 @@ public struct DemoAssistant: AssistantModel {
         if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
         }
+        if question.contains("deposit") || question.contains("fd") {
+            return Self.use("find_records", ["kind": "deposits"], round: round)
+        }
         // "Any news on Infosys?": a look-up through the research room (its sample stand-in), with the name as typed.
         if let range = typed.range(of: #"news (on|about|for) "#, options: [.regularExpression, .caseInsensitive]) {
             let name = typed[range.upperBound...].split(whereSeparator: { "?.!".contains($0) }).first.map(String.init)?
                 .replacingOccurrences(of: #"\s+(this|today|lately|recently).*$"#, with: "", options: [.regularExpression, .caseInsensitive])
                 .trimmingCharacters(in: .whitespaces) ?? ""
             return Self.use("look_up_news", ["names": [.string(name)], "question": "Any news this week?"], round: round)
-        }
-        if question.contains("deposit") || question.contains("fd") {
-            return Self.use("find_records", ["kind": "deposits"], round: round)
         }
         if question.contains("watch") {
             return Self.use("change_watchlist", ["action": "add", "kind": "share", "name": "Example Share", "code": "EXMPL.NS",

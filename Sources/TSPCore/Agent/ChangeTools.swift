@@ -27,6 +27,10 @@ public enum ChangeTools {
     /// counts its own, so it passes 0).
     static func change(_ ctx: AgentContext, _ label: String, reason: String, notSure: String? = nil, table: String, records: Int = 1,
                        _ body: (Tx) async throws -> Int?) async throws -> (batch: Int, record: Int?) {
+        // A backstop: once web news came in, a change goes ahead only as Harsh's Yes on a held change.
+        if ctx.tally.webNewsCameIn && ctx.releasing == nil {
+            throw ToolError.badInput("News from the web came in, so this change has to wait for Harsh's Yes. Ask him in your answer.")
+        }
         let (record, batch) = try await ctx.store.db.batch(label, source: "assistant") { tx -> Int? in
             let record = try await body(tx)
             try await Store.noteAssistantChange(reason: reason, label: label, held: ctx.releasing, in: tx)

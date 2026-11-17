@@ -35,7 +35,7 @@ public struct ResearchRoom: Sendable {
     }
 
     public enum Refused: Error, LocalizedError, Equatable {
-        case noName, tooManyNames, unknownName(String), neverSent(String), name(String, OutgoingCheck.Refused), emptyQuestion
+        case noName, tooManyNames, unknownName(String), neverSent(String), noPlace(String), name(String, OutgoingCheck.Refused), emptyQuestion
         case question(OutgoingCheck.Refused), declined, unreadable
 
         public var errorDescription: String? {
@@ -44,6 +44,7 @@ public struct ResearchRoom: Sendable {
             case .tooManyNames: return "Give at most 3 names in one look-up."
             case .unknownName(let n): return "\"\(n)\" isn't a holding or watchlist item. Use names exactly as the find tools show them."
             case .neverSent(let n): return "\"\(n)\" is an \"other\" item, which is never searched for on the web. Answer from the records instead."
+            case .noPlace(let n): return "\"\(n)\" is a property area with no locality or city yet, so it can't be searched. Harsh can add them on the Watchlist page."
             case .name(_, let r): return "Not sent: one of the names looked like it held \(r.what)."
             case .emptyQuestion: return "Give a short question."
             case .question(let r): return "Not sent: the question looked like it held \(r.what). Ask again without it: names and plain words only."
@@ -83,7 +84,9 @@ public struct ResearchRoom: Sendable {
         var sent: [String] = []
         for name in wanted {
             guard let target = targets.first(where: { Self.names($0, name) }) else { throw Refused.unknownName(String(name.prefix(80))) }
-            guard let query = target.query else { throw Refused.neverSent(String(name.prefix(80))) }
+            guard let query = target.query else {
+                throw target.kind == .place ? Refused.noPlace(String(name.prefix(80))) : Refused.neverSent(String(name.prefix(80)))
+            }
             do { try check.check(query, as: target.kind) } catch let r as OutgoingCheck.Refused { throw Refused.name(query, r) }
             if !sent.contains(query) { sent.append(query) }
         }
@@ -95,9 +98,11 @@ public struct ResearchRoom: Sendable {
         var cited: [Source] = []
         var found: [Source] = []
         var searched = 0
+        var container: String?
+        var cutShort = false
         for _ in 0...Self.continuations {
             try await guardCheck()
-            let answer = try await call.send(Self.body(messages))
+            let answer = try await call.send(Self.body(messages, container: container))
             searched += await record(answer, chat: chat)
             guard let content = answer["content"]?.array else { throw Refused.unreadable }
             for block in content {
@@ -115,26 +120,38 @@ public struct ResearchRoom: Sendable {
                             found.append(Source(title: String((r["title"]?.string ?? url).prefix(200)), url: url))
                         }
                     }
+                case "web_fetch_tool_result":
+                    // A page it opened: its address, and the title of the document it read.
+                    let page = block["content"]
+                    if let url = page?["url"]?.string, DailyNews.webURL(url) != nil {
+                        found.append(Source(title: String((page?["content"]?["title"]?.string ?? url).prefix(200)), url: url))
+                    }
                 default: break
                 }
             }
             switch answer["stop_reason"]?.string {
             case "pause_turn":
-                // Carried on by sending the paused answer back exactly as it came, with nothing added.
+                // Carried on by sending the paused answer back exactly as it came, with nothing added, in the same
+                // container when the answer had one (the web tools run their filtering in one).
                 messages.append(["role": "assistant", "content": .array(content)])
+                container = answer["container"]?["id"]?.string ?? container
+                cutShort = true
                 continue
             case "refusal":
                 throw Refused.declined
             default:
-                break
+                cutShort = false
             }
             break
         }
         // Each source once, the ones the answer cites first; links only to web pages.
         var seen = Set<String>()
         let sources = (cited + found).filter { seen.insert($0.url).inserted }.prefix(8)
-        let text = texts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        return Finding(answer: String((text.isEmpty ? "Nothing recent was found on the trusted sites." : text).prefix(3000)),
+        var text = texts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { text = "Nothing recent was found on the trusted sites." }
+        // Still paused after the last carry-on: say the search was cut short, so it isn't taken as the whole story.
+        if cutShort { text = String(text.prefix(2900)) + "\n(The search was cut short, so this may be incomplete.)" }
+        return Finding(answer: String(text.prefix(3000)),
                        sources: Array(sources), searches: searched, sent: sent)
     }
 
@@ -154,9 +171,9 @@ public struct ResearchRoom: Sendable {
         JSONValue.object(["names": .array(names.map(JSONValue.string)), "question": .string(question), "today": .string(today)]).encodedString()
     }
 
-    static func body(_ messages: [JSONValue]) -> JSONValue {
+    static func body(_ messages: [JSONValue], container: String? = nil) -> JSONValue {
         let sites = JSONValue.array(trustedSites.map(JSONValue.string))
-        return [
+        var body: JSONValue = [
             "model": .string(ModelMix.sonnet.id), "max_tokens": 8000, "stream": false,
             "output_config": ["effort": .string(ModelMix.sonnet.effort)],
             "system": .string(instructions),
@@ -167,6 +184,8 @@ public struct ResearchRoom: Sendable {
             ],
             "messages": .array(messages),
         ]
+        if let container, var o = body.object { o["container"] = .string(container); body = .object(o) }
+        return body
     }
 
     static let instructions = """
