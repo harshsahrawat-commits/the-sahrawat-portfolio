@@ -87,19 +87,24 @@ final class LookAgainTests: XCTestCase {
         let next = await LookAgain.cards(memory, db: engine.db, today: "2026-11-17")
         XCTAssertEqual(next.map(\.refId), Array(ids[1...5]))
 
+        // Finished cards stay finished however many come after, each kept once; a note removed for good leaves no entry.
+        let finishedCard = shown[0].id
+        try await LookAgain.done(engine.db, cardID: finishedCard)
         for n in 1...505 { try await LookAgain.done(engine.db, cardID: "look-again-\(10_000 + n):2026-11-01") }
-        let list = await LookAgain.doneList(engine.db)
-        XCTAssertEqual(list.count, 500)
-        XCTAssertEqual(list.first, "10505:2026-11-01")
+        var list = await LookAgain.doneList(engine.db)
+        XCTAssertEqual(list, ["\(ids[0]):2026-11-01"], "only notes still there, once each")
+        let stillHidden = await LookAgain.cards(memory, db: engine.db, today: "2026-11-17")
+        XCTAssertFalse(stillHidden.contains { $0.id == finishedCard })
+        try await LookAgain.done(engine.db, cardID: stillHidden[0].id)
+        try await memory.forget(ids[0])
+        try await LookAgain.done(engine.db, cardID: stillHidden[1].id)
+        list = await LookAgain.doneList(engine.db)
+        XCTAssertEqual(Set(list), Set(["\(ids[1]):2026-11-02", "\(ids[2]):2026-11-03"]), "the removed note's entry is gone")
 
         // Memory away (a restore running): no cards, nothing breaks.
         let none = await LookAgain.cards(nil, db: engine.db)
         XCTAssertTrue(none.isEmpty)
 
-        // A long note is cut at a word for the card's title.
-        let long = String(repeating: "made-up words ", count: 20)
-        XCTAssertTrue(LookAgain.cut(long).hasSuffix("…"))
-        XCTAssertLessThanOrEqual(LookAgain.cut(long).count, 161)
         await engine.stop()
     }
 }

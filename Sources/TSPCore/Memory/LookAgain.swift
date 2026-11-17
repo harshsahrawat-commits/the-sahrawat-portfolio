@@ -2,8 +2,9 @@ import Foundation
 
 /// "Look again on" dates (memory step 4): a note that is still true, whose day to look again has come (India time), is
 /// brought back as a card in "Needs you" until Done is pressed. Done changes nothing about the note: the app keeps a
-/// small list of note and day pairs it has shown and Harsh has finished with (the newest 500), so a new day set on the
-/// note later brings it back on that day. Nothing here leaves the Mac, and nothing here writes a note.
+/// small list of note and day pairs Harsh has finished with, so a new day set on the note later brings it back on that
+/// day. The list keeps only pairs of notes still there, so a note removed for good leaves no entry behind once Done is
+/// next pressed. Nothing here leaves the Mac, and nothing here writes a note.
 public enum LookAgain {
     /// At most this many cards at once, the oldest day first; Done on one lets the next show.
     static let shown = 5
@@ -13,7 +14,7 @@ public enum LookAgain {
         // Days are stored as "yyyy-MM-dd", so comparing the text compares the days.
         let due = notes.filter { ($0.lookAgainOn ?? "9999-12-31") <= today }
         guard !due.isEmpty else { return [] }
-        let finished = await doneList(db)
+        let finished = Set(await doneList(db))
         struct Person: Decodable { let id: Int; let label: String }
         let people = (try? await db.rows(Person.self, "select id, label from people")) ?? []
         let labels = Dictionary(people.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
@@ -23,12 +24,13 @@ public enum LookAgain {
             .map { note in
                 let day = note.lookAgainOn ?? today
                 let about = note.personId.map { labels[$0] ?? "Someone" } ?? "Household"
-                return NeedsYou(id: "look-again-\(key(note))", kind: .lookAgain, title: cut(note.body),
+                return NeedsYou(id: "look-again-\(key(note))", kind: .lookAgain, title: MemoryTools.shortened(note.body, to: 160),
                                 detail: "\(kindLabel(note.kind)) · \(about) · look again on \(Dates.short(day))", refId: note.noteId)
             }
     }
 
-    /// Done on a card: that note and day aren't brought back again. The note itself is untouched.
+    /// Done on a card: that note and day aren't brought back again. The note itself is untouched. Each pair is kept
+    /// once, and only while a version of that note with that day is still there.
     public static func done(_ db: SQLRunner, cardID: String) async throws {
         guard cardID.hasPrefix("look-again-") else { return }
         let entry = String(cardID.dropFirst("look-again-".count))
@@ -36,9 +38,11 @@ public enum LookAgain {
         let list = String(decoding: try JSONEncoder().encode([entry]), as: UTF8.self)
         try await db.execute("""
         insert into meta(key, value) values ('setting.look_again.done', $1) on conflict (key)
-        do update set value = (select coalesce(jsonb_agg(x order by n), '[]'::jsonb) from (
-          select x, n from jsonb_array_elements($1::jsonb || coalesce(nullif(meta.value, '')::jsonb, '[]'::jsonb)) with ordinality as e(x, n)
-          order by n limit 500) kept)::text
+        do update set value = (select coalesce(jsonb_agg(to_jsonb(x) order by n), '[]'::jsonb) from (
+          select x, min(n) as n from jsonb_array_elements_text($1::jsonb || coalesce(nullif(meta.value, '')::jsonb, '[]'::jsonb)) with ordinality as e(x, n)
+          where x ~ '^\\d+:\\d{4}-\\d{2}-\\d{2}$' and exists (select 1 from memory_notes v
+            where v.note_id = split_part(x, ':', 1)::bigint and v.look_again_on = split_part(x, ':', 2)::date)
+          group by x) kept)::text
         """, [.text(list)])
     }
 
@@ -57,12 +61,5 @@ public enum LookAgain {
         case .plan: return "Plan"
         case .fact: return "Fact"
         }
-    }
-
-    /// The note's words for a card title, cut at a word near 160 characters.
-    static func cut(_ body: String) -> String {
-        guard body.count > 160 else { return body }
-        let head = String(body.prefix(160))
-        return (head.range(of: " ", options: .backwards).map { String(head[..<$0.lowerBound]) } ?? head) + "…"
     }
 }

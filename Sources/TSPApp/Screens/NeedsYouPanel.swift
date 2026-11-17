@@ -125,7 +125,7 @@ struct NeedsCard: View {
             Button("Hide") { app.perform { try await DailyNews.clearFailed(app.engine.db) } }.buttonStyle(.smallPlain)
         case .lookAgain:
             Button("Done") { app.perform { try await LookAgain.done(app.engine.db, cardID: item.id) } }.buttonStyle(.smallInk)
-            Button("See notes") { app.screen = .memory }.buttonStyle(.smallPlain)
+            Button("See notes") { app.openMemory() }.buttonStyle(.smallPlain)
             if app.assistantOn {
                 Button("Ask about this") { app.askAbout(note: item.refId!) }.buttonStyle(.smallPlain)
             }
