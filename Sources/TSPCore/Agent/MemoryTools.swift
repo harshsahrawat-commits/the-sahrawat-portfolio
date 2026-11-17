@@ -165,8 +165,13 @@ public enum MemoryTools {
         guard words.count <= ChatSearch.maxWords else { throw ToolError.badInput("words can be at most \(ChatSearch.maxWords) characters") }
         let limit = try input.int("limit", default: 10, range: 1...ChatSearch.maxResults)
         let hits = try await ChatSearch.find(words, limit: limit, excluding: ctx.chat, in: ctx.store.db)
+        // A chat that had words from the web passes the mark on: its questions and answers may quote them.
+        let ids = "[" + hits.map { String($0.chatId) }.joined(separator: ",") + "]"
+        let marked = hits.isEmpty ? 0 : (try await ctx.store.db.scalarInt("""
+            select count(*)::int from chat_messages where $1::jsonb @> to_jsonb(chat_id) and content::text like '%' || $2 || '%'
+            """, [.text(ids), .text(WebNews.key)]) ?? 0)
         // Addresses are hidden before a snippet is shortened, so a cut can't leave part of one behind.
-        return ["words": .string(words), "count": .int(hits.count), "chats": .array(hits.map {
+        return [WebNews.key: marked > 0 ? true : false, "words": .string(words), "count": .int(hits.count), "chats": .array(hits.map {
             ["chat_id": .int($0.chatId), "title": .text($0.title.map(clean)), "day": .string($0.date), "snippet": .string(String(clean($0.snippet).prefix(240)))]
         })]
     }

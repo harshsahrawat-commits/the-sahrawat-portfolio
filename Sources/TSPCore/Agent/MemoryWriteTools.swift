@@ -9,11 +9,22 @@ import Foundation
 extension MemoryTools {
     /// Save, change and end. `check` makes the money check for a request. It has no default, so whoever registers the
     /// tools passes the spending guard in; tests pass a stand-in that never leaves the Mac.
-    /// Once news from the web has come in for a question, a note waits for Harsh: a trick in a web page must never become
-    /// a note. He can say "note that" in his next message.
-    static func askFirstAfterWebNews(_ ctx: AgentContext) throws {
-        guard ctx.tally.webNewsCameIn else { return }
-        throw ToolError.badInput("News from the web came in for this question, so no note is saved, changed or ended now. Ask Harsh in your answer whether to note it; he can say so in his next message.")
+    /// Once words from the web are in the chat, a note is held for Harsh's Yes, as a change is: a trick in a web page must
+    /// never become a note. The card's words are built by the app with any email address hidden, as every note's are on
+    /// their way to Claude. Carrying out his Yes goes ahead once `hold` has checked it is exactly that note.
+    static func askFirstAfterWebNews(_ name: String, _ input: ToolInput, _ ctx: AgentContext,
+                                     _ question: () -> String) async throws -> JSONValue? {
+        if ctx.releasing != nil { return try await ChangeTools.hold(name, input, ctx, question: "") }
+        guard ctx.tally.webNewsCameIn else { return nil }
+        return try await ChangeTools.hold(name, input, ctx, question: question() + " Words from the web are in this chat, so the assistant asks first.")
+    }
+
+    /// Carrying out Harsh's Yes on a held note: once the note is written, its card says so.
+    static func heldDone(_ ctx: AgentContext, _ result: String) async throws {
+        guard let held = ctx.releasing else { return }
+        try await ctx.store.db.execute("""
+            update held_changes set status = 'done', result = $2, decided_at = now() where id = $1 and status = 'releasing'
+            """, [.int(held), .text(result)])
     }
 
     public static func write(check: @escaping @Sendable (AgentContext) -> MoneyCheck) -> [AgentTool] {
@@ -51,7 +62,6 @@ extension MemoryTools {
             changes: true
         ) { input, ctx in
             let memory = try writable(ctx)
-            try askFirstAfterWebNews(ctx)
             guard let wording = try input.string("wording") else { throw ToolError.badInput("wording is needed: the note in one sentence") }
             guard let kind = try input.choice("kind", kinds).flatMap(MemoryKind.init(rawValue:)) else {
                 throw ToolError.badInput("kind is needed: \(kinds.joined(separator: ", "))")
@@ -60,9 +70,13 @@ extension MemoryTools {
             let details = try details(input)
             let day = try input.date("true_from") ?? ctx.today
             let text = try MemoryStore.checked(wording)
+            if let ask = try await askFirstAfterWebNews("save_note", input, ctx, { "Note this: \"\(shortened(oneLine(text), to: 120))\"?" }) {
+                return ask
+            }
             try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
             switch try await memory.remember(person: who?.id, kind: kind, body: text, details: details, source: source(ctx), by: .agent, on: day) {
             case .saved(let id):
+                try await heldDone(ctx, "The note was saved.")
                 return ["saved": .bool(true), "note_id": .int(id), "noted": .string(noted(.saved, text))]
             case .matchesWordingYouChanged(let id):
                 throw ToolError.badInput("Not saved: the user changed that wording on note \(id), so their version stays. Ask them if you aren't sure.")
@@ -92,7 +106,6 @@ extension MemoryTools {
             changes: true
         ) { input, ctx in
             let memory = try writable(ctx)
-            try askFirstAfterWebNews(ctx)
             let id = try noteId(input)
             guard let wording = try input.string("wording") else {
                 throw ToolError.badInput("wording is needed: the note's whole new wording (repeat it as it is to change only the details)")
@@ -103,8 +116,12 @@ extension MemoryTools {
             let text = try MemoryStore.checked(wording)
             // Checked before the money check, so a wrong number or day costs nothing.
             _ = try await latest(memory, id, on: day, doing: "changed")
+            if let ask = try await askFirstAfterWebNews("change_note", input, ctx, { "Change note \(id) to \"\(shortened(oneLine(text), to: 120))\"?" }) {
+                return ask
+            }
             try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
             try await memory.change(id, to: text, kind: kind, details: details, source: source(ctx), by: .agent, on: day)
+            try await heldDone(ctx, "The note was changed.")
             return ["changed": .bool(true), "note_id": .int(id), "from": .string(day),
                     "noted": .string(noted(.changed, text, from: day == ctx.today ? nil : day))]
         }
@@ -127,11 +144,14 @@ extension MemoryTools {
         changes: true
     ) { input, ctx in
         let memory = try writable(ctx)
-        try askFirstAfterWebNews(ctx)
         let id = try noteId(input)
         let day = try input.date("from") ?? ctx.today
         let note = try await latest(memory, id, on: day, doing: "ended")
+        if let ask = try await askFirstAfterWebNews("end_note", input, ctx, {
+            "Mark note \(id), \"\(shortened(oneLine(note.body), to: 80))\", as no longer true from \(Dates.short(day))?"
+        }) { return ask }
         try await memory.end(id, on: day, by: .agent)
+        try await heldDone(ctx, "The note was marked no longer true.")
         return ["ended": .bool(true), "note_id": .int(id), "no_longer_true_from": .string(day),
                 "noted": .string(noted(.ended, note.body, from: day == ctx.today ? nil : day))]
     }

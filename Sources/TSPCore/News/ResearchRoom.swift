@@ -36,7 +36,7 @@ public struct ResearchRoom: Sendable {
 
     public enum Refused: Error, LocalizedError, Equatable {
         case noName, tooManyNames, unknownName(String), neverSent(String), noPlace(String), name(String, OutgoingCheck.Refused), emptyQuestion
-        case question(OutgoingCheck.Refused), declined, unreadable
+        case question(OutgoingCheck.Refused), figure, declined, unreadable
 
         public var errorDescription: String? {
             switch self {
@@ -48,6 +48,7 @@ public struct ResearchRoom: Sendable {
             case .name(_, let r): return "Not sent: one of the names looked like it held \(r.what)."
             case .emptyQuestion: return "Give a short question."
             case .question(let r): return "Not sent: the question looked like it held \(r.what). Ask again without it: names and plain words only."
+            case .figure: return "Not sent: the question had a number or an amount word in it, and no figure ever goes to the web. Ask again with no numbers at all, such as \"any news this week?\": the names go separately, and today's date is sent with it."
             case .declined: return "The research room declined to look this up."
             case .unreadable: return "The research room's answer couldn't be read."
             }
@@ -91,6 +92,10 @@ public struct ResearchRoom: Sendable {
             if !sent.contains(query) { sent.append(query) }
         }
         let shortQuestion = String(asked.prefix(300))
+        // No figure ever goes out: no digit of any script, no currency sign, and no money or number word, so neither
+        // "my 1200 units" nor "five lakh rupees" can leave the Mac. A question like "Q3 results?" is refused too, and
+        // Claude asks again in words ("latest quarterly results?").
+        if Self.holdsFigure(asked) { throw Refused.figure }
         do { try check.check(shortQuestion, as: .any) } catch let r as OutgoingCheck.Refused { throw Refused.question(r) }
 
         var messages: [JSONValue] = [["role": "user", "content": .string(Self.content(names: sent, question: shortQuestion, today: today))]]
@@ -153,6 +158,25 @@ public struct ResearchRoom: Sendable {
         if cutShort { text = String(text.prefix(2900)) + "\n(The search was cut short, so this may be incomplete.)" }
         return Finding(answer: String(text.prefix(3000)),
                        sources: Array(sources), searches: searched, sent: sent)
+    }
+
+    /// Words that carry a figure: money and scale words, and numbers spelled out (all but "one", which is too common
+    /// to refuse and carries no family figure on its own).
+    static let figureWords: Set<String> = [
+        "rupee", "rupees", "rs", "inr", "paise", "paisa", "lakh", "lakhs", "lac", "lacs", "crore", "crores", "cr", "hundred", "hundreds",
+        "thousand", "thousands", "million", "millions", "mn", "billion", "billions", "bn", "trillion", "dollar", "dollars", "usd", "cents",
+        "euro", "euros", "pound", "pounds", "grand", "dozen", "dozens",
+        "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ]
+
+    /// A digit of any script, a currency sign, or a word that carries a figure.
+    static func holdsFigure(_ text: String) -> Bool {
+        if text.contains(where: \.isNumber) { return true }
+        if text.unicodeScalars.contains(where: { $0.properties.generalCategory == .currencySymbol }) { return true }
+        let words = text.lowercased().split { !$0.isLetter }.map(String.init)
+        return words.contains { figureWords.contains($0) }
+            // "twenty-five", "one-hundred": a spelled number joined by a hyphen splits into its words above.
     }
 
     /// A name Claude gave matches an item by its name, its search words, its ticker or its name without legal words,

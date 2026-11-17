@@ -32,8 +32,8 @@ enum ResearchTool {
             } catch let refused as ResearchRoom.Refused {
                 throw ToolError.badInput(refused.errorDescription ?? "Not sent.")
             }
-            ctx.tally.sawWebNews()
             return [
+                WebNews.key: true,
                 "answer": .string(finding.answer),
                 "sources": .array(finding.sources.map { ["title": .string($0.title), "link": .string($0.url)] }),
                 "searched_for": .array(finding.sent.map(JSONValue.string)),
