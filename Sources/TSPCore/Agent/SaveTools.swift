@@ -215,15 +215,15 @@ public enum SaveTools {
         }
         guard let action = try input.choice("action", ["add", "edit"]) else { throw ToolError.badInput("action is needed: add or edit.") }
         let why = try ChangeTools.reason(input)
-        let notSure = try input.string("not_sure")
+        let notSure = try input.string("not_sure").map { String($0.prefix(500)) }
         if action == "add" {
             var values = try await values(form, input, ctx, adding: true)
             // A US share is in dollars unless said otherwise, as statement reading saves it.
             if form.table == "holdings", values["kind"] == "stock_us", values["currency"] == nil { values["currency"] = "USD" }
             let name = values[form.nameColumn]?.string ?? form.words
-            if let ask = try await ChangeTools.pastLimit(tool, input, ctx, records: adding, what: {
+            if let ask = try await ChangeTools.pastLimit(tool, input, ctx, records: adding, notSure: notSure, what: {
                 let words = [try await changeWords(form, values, ctx, editing: false), alsoWords].compactMap { $0 }.joined(separator: ", ")
-                return "Add the \(form.words) \"\(name.prefix(60))\" (\(words))"
+                return "Add the \(form.words) \"\(name)\" (\(words))"
             }) { return ask }
             let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table,
                                                     records: adding) { tx in
@@ -236,9 +236,9 @@ public enum SaveTools {
         let (id, name) = try await ChangeTools.existing(input, table: form.table, column: form.nameColumn, ctx: ctx)
         let values = try await values(form, input, ctx, adding: false)
         guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
-        if let ask = try await ChangeTools.pastLimit(tool, input, ctx, what: {
+        if let ask = try await ChangeTools.pastLimit(tool, input, ctx, notSure: notSure, what: {
             let kind = ChangeTools.deletable.first { $0.value.table == form.table }?.key ?? ""
-            let which = try await ChangeTools.describe(kind, id: id, ctx: ctx) ?? "the \(form.words) \"\(name.prefix(60))\""
+            let which = try await ChangeTools.describe(kind, id: id, ctx: ctx) ?? "the \(form.words) \"\(name)\""
             return "Change \(which): \(try await changeWords(form, values, ctx, editing: true, id: id))"
         }) { return ask }
         let made = try await ChangeTools.change(ctx, "Edit \(form.words): \(name)", reason: why, notSure: notSure, table: form.table) { tx in
@@ -286,7 +286,8 @@ public enum SaveTools {
                 if let n = v.double, let d = try await ChangeTools.describe("property", id: Int(n), ctx: ctx) { words = d }
                 shown = words
             case .choice: shown = choiceWords(form, f.key, v.string ?? "")
-            case .text: shown = "\"\((v.string ?? "").prefix(40))\""
+            // In full: the Yes saves all of it, so the card shows all of it.
+            case .text: shown = "\"\(v.string ?? "")\""
             }
             parts.append(editing ? w.edit(shown) : w.add(shown))
         }
@@ -485,9 +486,9 @@ public enum SaveTools {
         guard let day = try input.date("on") else { throw ToolError.badInput("on is needed: the date of the balance.") }
         // Read before the limit check, so a change that is held can be carried out when Harsh says yes.
         let why = try ChangeTools.reason(input)
-        let notSure = try input.string("not_sure")
-        if let ask = try await ChangeTools.pastLimit("save_account_or_balance", input, ctx, what: {
-            let which = try await ChangeTools.describe("account", id: accountId, ctx: ctx) ?? "the account at \"\(bank.prefix(60))\""
+        let notSure = try input.string("not_sure").map { String($0.prefix(500)) }
+        if let ask = try await ChangeTools.pastLimit("save_account_or_balance", input, ctx, notSure: notSure, what: {
+            let which = try await ChangeTools.describe("account", id: accountId, ctx: ctx) ?? "the account at \"\(bank)\""
             return "Record \(Money.full(balance, paise: balance != balance.rounded())) as the balance of \(which) on \(plainDate(day))"
         }) { return ask }
         let made = try await ChangeTools.change(ctx, "Balance for \(bank) on \(day)", reason: why, notSure: notSure, table: "balances") { tx in
