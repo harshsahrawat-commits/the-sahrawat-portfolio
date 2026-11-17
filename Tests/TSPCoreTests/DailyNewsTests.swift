@@ -406,7 +406,7 @@ final class DailyNewsTests: XCTestCase {
         case (_, nil), (_, "adaptive"): return true
         case ("claude-sonnet-5-5", "between_tools"): return upToHigh && thinking?.object?.count == 1
         case ("claude-haiku-5-5", "disabled"), ("claude-opus-5", "disabled"): return upToHigh
-        case ("claude-sonnet-5", "disabled"), ("claude-opus-4-8", "disabled"), ("claude-opus-4-7", "disabled"): return true
+        case ("claude-sonnet-5", "disabled"), ("claude-opus-4-8", "disabled"): return true
         default: return false   // Sonnet 5.5, Opus 5.5 and Fable 5.2 reject "disabled"; only Sonnet 5.5 has "between_tools"
         }
     }
@@ -429,7 +429,9 @@ final class DailyNewsTests: XCTestCase {
         // Each model's lowest setting, as the guide's table gives it (review of #81): Sonnet 5 takes "disabled" at any
         // effort, Opus 5 at high or below.
         func off(_ id: String, _ effort: String) -> String? {
-            var c = (ModelMix.fallbacks + [ModelMix.haiku, ModelMix.sonnet, ModelMix.opus, ModelMix.fable]).first { $0.id == id }!
+            guard var c = (ModelMix.fallbacks + [ModelMix.haiku, ModelMix.sonnet, ModelMix.opus, ModelMix.fable]).first(where: { $0.id == id }) else {
+                XCTFail("\(id) isn't a model the app knows"); return nil
+            }
             c.effort = effort
             return c.thinkingOff?["type"]?.string
         }
@@ -443,6 +445,9 @@ final class DailyNewsTests: XCTestCase {
         XCTAssertNil(off("claude-sonnet-5-5", "xhigh"))
         XCTAssertNil(off("claude-opus-5-5", "low"))
         XCTAssertNil(off("claude-fable-5-2", "low"))
+        // A dated id counts as its model.
+        var dated = ModelMix.haiku; dated.id = "claude-haiku-5-5-20261001"
+        XCTAssertEqual(dated.thinkingOff?["type"]?.string, "disabled")
         for choice in [ModelMix.haiku, ModelMix.sonnet, ModelMix.opus, ModelMix.fable] + ModelMix.fallbacks {
             for effort in ["low", "medium", "high", "xhigh", "max"] {
                 var c = choice; c.effort = effort
