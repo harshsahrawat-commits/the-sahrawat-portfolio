@@ -398,4 +398,25 @@ final class DailyNewsTests: XCTestCase {
         await engine2.stop()
         await engine.stop()
     }
+
+    /// Each request's thinking setting is one its model accepts (Anthropic's thinking guide, checked 2026-11-17): Sonnet
+    /// 5.5 rejects "disabled" with a 400 and takes "between_tools"; Haiku 5.5 takes "disabled" at effort high or below.
+    func testEachRequestSendsAThinkingSettingItsModelAccepts() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let daily = run(engine, StandIn())
+        let brief = try await daily.briefBody([["id": 1, "source": "BSE", "title": "Made-up notice"]])
+        XCTAssertEqual(brief["model"]?.string, ModelMix.sonnet.id)
+        XCTAssertEqual(brief["thinking"]?["type"]?.string, "between_tools")
+        XCTAssertEqual(brief["thinking"]?.object?.count, 1, "between_tools takes no other field")
+        XCTAssertTrue(["low", "medium", "high"].contains(brief["output_config"]?["effort"]?.string ?? ""), "between_tools needs effort high or below")
+        let sort = DailyNews.sortBody([["id": 1, "source": "BSE", "title": "Made-up notice"]])
+        XCTAssertEqual(sort["model"]?.string, ModelMix.haiku.id)
+        XCTAssertEqual(sort["thinking"]?["type"]?.string, "disabled")
+        XCTAssertTrue(["low", "medium", "high"].contains(sort["output_config"]?["effort"]?.string ?? ""))
+        let money = MoneyCheck.body(wording: "A made-up note", why: nil, whyNot: nil)
+        XCTAssertEqual(money["model"]?.string, ModelMix.haiku.id)
+        XCTAssertEqual(money["thinking"]?["type"]?.string, "disabled")
+        await engine.stop()
+    }
 }

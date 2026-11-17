@@ -302,7 +302,9 @@ public final class DailyNews: @unchecked Sendable {
         let notes = try await checkedNotes()
         if !notes.isEmpty { content["notes"] = .array(notes.map(JSONValue.string)) }
         return [
-            "model": .string(ModelMix.sonnet.id), "max_tokens": 2048, "stream": true, "thinking": ["type": "disabled"],
+            // Sonnet 5.5 rejects "disabled" with a 400; "between_tools" is its lowest setting, and with no tools the answer
+            // is plain text, as "disabled" was on older models (Anthropic's thinking guide, checked 2026-11-17).
+            "model": .string(ModelMix.sonnet.id), "max_tokens": 2048, "stream": true, "thinking": ["type": "between_tools"],
             "output_config": ["effort": .string(ModelMix.sonnet.effort), "format": ["type": "json_schema", "schema": schema]],
             "system": .string(Self.briefInstructions),
             "messages": [["role": "user", "content": .string(JSONValue.object(content).encodedString())]],
