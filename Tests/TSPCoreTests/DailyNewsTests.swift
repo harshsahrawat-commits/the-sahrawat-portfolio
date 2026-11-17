@@ -399,24 +399,38 @@ final class DailyNewsTests: XCTestCase {
         await engine.stop()
     }
 
-    /// Each request's thinking setting is one its model accepts (Anthropic's thinking guide, checked 2026-11-17): Sonnet
-    /// 5.5 rejects "disabled" with a 400 and takes "between_tools"; Haiku 5.5 takes "disabled" at effort high or below.
+    /// Anthropic's thinking guide (checked 2026-11-17): what each model accepts as a thinking setting at an effort.
+    static func accepted(_ model: String, effort: String, thinking: JSONValue?) -> Bool {
+        let upToHigh = ["low", "medium", "high"].contains(effort)
+        switch (model, thinking?["type"]?.string) {
+        case (_, nil), (_, "adaptive"): return true
+        case ("claude-sonnet-5-5", "between_tools"): return upToHigh && thinking?.object?.count == 1
+        case ("claude-haiku-5-5", "disabled"), ("claude-sonnet-5", "disabled"), ("claude-opus-5", "disabled"): return upToHigh
+        default: return false   // Sonnet 5.5, Opus 5.5 and Fable 5.2 reject "disabled"; only Sonnet 5.5 has "between_tools"
+        }
+    }
+
+    /// Each request's thinking setting is one its model accepts: Sonnet 5.5 rejects "disabled" with a 400 and takes
+    /// "between_tools"; Haiku 5.5 takes "disabled" at effort high or below. The setting comes from the model, so a model
+    /// or effort change can't bring the 400 back: every model the app knows, at every effort, is checked too.
     func testEachRequestSendsAThinkingSettingItsModelAccepts() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
-        let daily = run(engine, StandIn())
-        let brief = try await daily.briefBody([["id": 1, "source": "BSE", "title": "Made-up notice"]])
-        XCTAssertEqual(brief["model"]?.string, ModelMix.sonnet.id)
-        XCTAssertEqual(brief["thinking"]?["type"]?.string, "between_tools")
-        XCTAssertEqual(brief["thinking"]?.object?.count, 1, "between_tools takes no other field")
-        XCTAssertTrue(["low", "medium", "high"].contains(brief["output_config"]?["effort"]?.string ?? ""), "between_tools needs effort high or below")
+        let brief = try await run(engine, StandIn()).briefBody([["id": 1, "source": "BSE", "title": "Made-up notice"]])
         let sort = DailyNews.sortBody([["id": 1, "source": "BSE", "title": "Made-up notice"]])
-        XCTAssertEqual(sort["model"]?.string, ModelMix.haiku.id)
-        XCTAssertEqual(sort["thinking"]?["type"]?.string, "disabled")
-        XCTAssertTrue(["low", "medium", "high"].contains(sort["output_config"]?["effort"]?.string ?? ""))
         let money = MoneyCheck.body(wording: "A made-up note", why: nil, whyNot: nil)
-        XCTAssertEqual(money["model"]?.string, ModelMix.haiku.id)
-        XCTAssertEqual(money["thinking"]?["type"]?.string, "disabled")
+        for (name, body) in [("brief", brief), ("sort", sort), ("money check", money)] {
+            let model = body["model"]?.string ?? "", effort = body["output_config"]?["effort"]?.string ?? ""
+            XCTAssertTrue(Self.accepted(model, effort: effort, thinking: body["thinking"]), "\(name): \(model) at \(effort) with \(body["thinking"] ?? .null)")
+            XCTAssertNotNil(body["thinking"], "\(name) asks for no thinking up front")
+        }
+        XCTAssertEqual(brief["thinking"]?["type"]?.string, "between_tools")
+        for choice in [ModelMix.haiku, ModelMix.sonnet, ModelMix.opus, ModelMix.fable] + ModelMix.fallbacks {
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                var c = choice; c.effort = effort
+                XCTAssertTrue(Self.accepted(c.id, effort: effort, thinking: c.thinkingOff), "\(c.id) at \(effort): \(c.thinkingOff ?? .null)")
+            }
+        }
         await engine.stop()
     }
 }

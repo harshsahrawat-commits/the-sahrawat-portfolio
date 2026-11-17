@@ -17,6 +17,24 @@ public struct ModelChoice: Sendable, Equatable, Hashable, Codable {
         self.outputPerMillion = outputPerMillion; self.cacheReadPerMillion = cacheReadPerMillion; self.serverFallback = serverFallback
     }
 
+    /// The lowest thinking setting for a request that wants no thinking up front, as this model takes it at this effort
+    /// (Anthropic's thinking guide, checked 2026-11-17): Sonnet 5.5 rejects "disabled" with a 400 and takes
+    /// "between_tools" at effort high or below; Haiku 5.5 and Sonnet 5 take "disabled" at effort high or below. Otherwise
+    /// (Opus 5.5 and Fable 5.2 can't turn thinking off, nor the others above high effort) nil: the field is left out.
+    public var thinkingOff: JSONValue? {
+        guard ["low", "medium", "high"].contains(effort) else { return nil }
+        if id == "claude-sonnet-5-5" { return ["type": "between_tools"] }
+        if id == "claude-haiku-5-5" || id == "claude-sonnet-5" { return ["type": "disabled"] }
+        return nil
+    }
+
+    /// A request body with this model's lowest thinking setting added, or with no thinking field where it has none.
+    public func withThinkingOff(_ body: JSONValue) -> JSONValue {
+        guard var o = body.object else { return body }
+        o["thinking"] = thinkingOff
+        return .object(o)
+    }
+
     /// The list price of one request. Price each request on its own: Haiku 5.5 charges five times more when a single
     /// request is over 100,000 input tokens.
     public func cost(_ u: TokenUsage) -> Double {

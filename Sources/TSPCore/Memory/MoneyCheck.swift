@@ -73,15 +73,14 @@ public struct MoneyCheck: Sendable {
     static func body(wording: String, why: String?, whyNot: String?) -> JSONValue {
         let fields: JSONValue = ["wording": .string(MemoryTools.clean(wording)), "why": .text(why.map(MemoryTools.clean)),
                                  "why_not": .text(whyNot.map(MemoryTools.clean))]
-        return [
+        return choice.withThinkingOff([
             "model": .string(choice.id),
             "max_tokens": 1024,
             "stream": true,
-            "thinking": ["type": "disabled"],
             "output_config": ["effort": .string(choice.effort), "format": ["type": "json_schema", "schema": schema]],
             "system": .string(instructions),
             "messages": [["role": "user", "content": .string(fields.encodedString())]],
-        ]
+        ])
     }
 
     static let schema: JSONValue = [
