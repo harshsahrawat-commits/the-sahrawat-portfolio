@@ -167,12 +167,17 @@ public enum MemoryTools {
         let hits = try await ChatSearch.find(words, limit: limit, excluding: ctx.chat, in: ctx.store.db)
         // A chat that had words from the web passes the mark on (its questions and answers may quote them), read by the
         // same rule as the chat itself (`WebNews.marked`).
-        struct Saved: Decodable { let chatId: Int; let role: String; let content: [JSONValue] }
-        let ids = "[" + hits.map { String($0.chatId) }.joined(separator: ",") + "]"
-        let saved = hits.isEmpty ? [] : try await ctx.store.db.rows(Saved.self, """
-            select chat_id as "chatId", role, content from chat_messages where $1::jsonb @> to_jsonb(chat_id) order by chat_id, seq
-            """, [.text(ids)])
-        let marked = Dictionary(grouping: saved, by: \.chatId).values.contains { WebNews.marked($0.map { ChatMessage(role: $0.role, content: $0.content) }) }
+        struct Saved: Decodable { let role: String; let content: String }
+        var marked = false
+        for chat in Set(hits.map(\.chatId)) where !marked {
+            // Each saved message's blocks, read leniently (a message saved as plain words is one text block), so an odd row
+            // never stops a search.
+            let rows = try await ctx.store.db.rows(Saved.self, "select role, content::text as content from chat_messages where chat_id = $1 order by seq", [.int(chat)])
+            marked = WebNews.marked(rows.map { r in
+                let value = JSONValue.parse(r.content)
+                return ChatMessage(role: r.role, content: value?.array ?? [["type": "text", "text": .string(value?.string ?? r.content)]])
+            })
+        }
         // Addresses are hidden before a snippet is shortened, so a cut can't leave part of one behind.
         var out: [String: JSONValue] = ["words": .string(words), "count": .int(hits.count), "chats": .array(hits.map {
             ["chat_id": .int($0.chatId), "title": .text($0.title.map(clean)), "day": .string($0.date), "snippet": .string(String(clean($0.snippet).prefix(240)))]
