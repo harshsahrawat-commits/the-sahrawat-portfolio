@@ -54,7 +54,8 @@ public enum ChangeTools {
                           what: () async throws -> String) async throws -> JSONValue? {
         if ctx.releasing != nil { return try await hold(name, input, ctx, question: "") }
         if ctx.tally.webNewsCameIn {
-            return try await hold(name, input, ctx, question: "\(try await what())? News from the web came in while answering, so the assistant asks first.")
+            return try await hold(name, input, ctx, question: "\(try await what())? News from the web came in while answering, so the assistant asks first.",
+                                  notSure: notSure)
         }
         let done = ctx.tally.records
         guard done + records > SaveTools.manyAtOnce else { return nil }

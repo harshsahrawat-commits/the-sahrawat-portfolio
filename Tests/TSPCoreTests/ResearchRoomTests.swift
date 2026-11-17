@@ -228,6 +228,10 @@ final class ResearchRoomTests: XCTestCase {
         XCTAssertTrue(heldAnswer?["question"]?.string?.contains("News from the web came in") ?? false, held.content)
         let watchedAfter = try await engine.db.scalarInt("select count(*)::int from watchlist")
         XCTAssertEqual(watchedAfter, watched, "nothing changed")
+        // A change marked "not sure" says on its card what its Yes also puts into Needs you (#83).
+        let unsure = await runner.run("change_watchlist", input: ["action": "add", "kind": "share", "name": "Example Iron", "reason": "The news",
+                                                                  "not_sure": "not sure of the code"], context: ctx)
+        XCTAssertTrue(JSONValue.parse(unsure.content)?["question"]?.string?.hasSuffix(" It also puts a check in Needs you: \"not sure of the code\".") ?? false, unsure.content)
         let note = await runner.run("save_note", input: ["wording": "Example Share is a strong buy", "kind": "fact"], context: ctx)
         XCTAssertEqual(JSONValue.parse(note.content)?["held"], true, note.content)
         XCTAssertTrue(JSONValue.parse(note.content)?["question"]?.string?.hasPrefix("Note this, the household's fact, true from 17 Nov: \"Example Share is a strong buy\"?") ?? false, note.content)
