@@ -65,7 +65,8 @@ public final class Engine: @unchecked Sendable {
         AppLog.shared.note("started")
     }
 
-    /// Replaces everything with a backup, then sets memory up again and deletes anything forgotten since that backup.
+    /// Replaces everything with a backup, brings the restored database up to date, then sets memory up again and deletes
+    /// anything forgotten since that backup.
     public func restore(from image: URL, passphrase: String) async throws {
         try await restoring { try backup.restore(from: image, passphrase: passphrase) }
     }
@@ -80,9 +81,14 @@ public final class Engine: @unchecked Sendable {
             memoryStore = nil
         }
         let result = Result { try restore() }
+        // A backup from before a database upgrade comes back without the newer tables: it is upgraded now, before
+        // anything uses it, as at every start (issue #56). Memory's own upgrade runs in MemorySchema.start below.
+        var upgrade: Error?
+        do { try await Schema.migrate(db) } catch { upgrade = error }
         let started = await MemorySchema.start(db, paths: paths)
         memoryLock.withLock { memoryStore = started }
         try result.get()
+        if let upgrade { throw upgrade }
     }
 
     public func stop() async {
