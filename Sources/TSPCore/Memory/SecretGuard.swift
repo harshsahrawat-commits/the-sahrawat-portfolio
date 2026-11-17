@@ -68,7 +68,7 @@ public enum SecretGuard {
         #"(?<![A-Za-z0-9+/=_])(?=[A-Za-z0-9+/=_]*[A-Za-z])(?=[A-Za-z0-9+/=_]*[0-9])[A-Za-z0-9+/=_]{20,}"#,
     ].map { try! NSRegularExpression(pattern: $0) }
 
-    private static let email = try! NSRegularExpression(pattern: #"^[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}$"#, options: [.caseInsensitive])
+    private static let email = try! NSRegularExpression(pattern: "^" + EmailPattern.text + "$", options: [.caseInsensitive])
     private static let symbols = CharacterSet(charactersIn: "@#$!%&*")
     private static let edges = CharacterSet(charactersIn: ".,;:()[]{}\"'’“”?")
 

@@ -65,7 +65,7 @@ public final class Redactor {
 
     public func redact(_ text: String) -> Redaction {
         var s = text
-        s = replace(regex: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, in: s, kind: "EMAIL")
+        s = replace(regex: EmailPattern.text, in: s, kind: "EMAIL")
         // A hyphen joins narration parts ("UPI-ANAND KRISHNAN-ANANDK@OKAXIS"), so it counts as part of a UPI id
         // only before digits ("paytm-12345@ptys").
         s = replace(regex: Self.hideAllUPIIds ? #"\b[A-Za-z0-9._]{2,}(?:-\d+)?@[A-Za-z]{2,}\b"#
