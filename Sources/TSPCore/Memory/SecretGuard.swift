@@ -68,7 +68,10 @@ public enum SecretGuard {
         #"(?<![A-Za-z0-9+/=_])(?=[A-Za-z0-9+/=_]*[A-Za-z])(?=[A-Za-z0-9+/=_]*[0-9])[A-Za-z0-9+/=_]{20,}"#,
     ].map { try! NSRegularExpression(pattern: $0) }
 
-    private static let email = try! NSRegularExpression(pattern: "^" + EmailPattern.text + "$", options: [.caseInsensitive])
+    /// A real address is let off; a word only shaped like one (a dot right after the @, a made-up ending) is not. Such a
+    /// word would be hidden on its way to the money check, so that check couldn't judge it either.
+    private static let address = try! NSRegularExpression(pattern: "^" + EmailPattern.strict + "$")
+    private static let addressShaped = try! NSRegularExpression(pattern: "^" + EmailPattern.text + "$")
     private static let symbols = CharacterSet(charactersIn: "@#$!%&*")
     private static let edges = CharacterSet(charactersIn: ".,;:()[]{}\"'’“”?")
 
@@ -78,10 +81,13 @@ public enum SecretGuard {
         if shapes.contains(where: { $0.firstMatch(in: text, options: [], range: range) != nil }) { return true }
         return text.split(whereSeparator: \.isWhitespace).contains { raw in
             let word = raw.trimmingCharacters(in: edges)
+            let whole = NSRange(word.startIndex..., in: word)
+            let isAddress = address.firstMatch(in: word, options: [], range: whole) != nil
+            if !isAddress && addressShaped.firstMatch(in: word, options: [], range: whole) != nil { return true }
             guard word.contains(where: \.isLetter), word.contains(where: \.isNumber), word.unicodeScalars.contains(where: symbols.contains) else {
                 return false
             }
-            return email.firstMatch(in: word, options: [], range: NSRange(word.startIndex..., in: word)) == nil
+            return !isAddress
         }
     }
 }
