@@ -201,12 +201,12 @@ public final class DailyNews: @unchecked Sendable {
             ]]],
             "required": ["items"], "additionalProperties": false,
         ]
-        return [
-            "model": .string(ModelMix.haiku.id), "max_tokens": 4096, "stream": true, "thinking": ["type": "disabled"],
+        return ModelMix.haiku.withThinkingOff([
+            "model": .string(ModelMix.haiku.id), "max_tokens": 4096, "stream": true,
             "output_config": ["effort": .string(ModelMix.haiku.effort), "format": ["type": "json_schema", "schema": schema]],
             "system": .string(sortInstructions),
             "messages": [["role": "user", "content": .string(JSONValue.array(items).encodedString())]],
-        ]
+        ])
     }
 
     static let sortInstructions = """
@@ -301,12 +301,13 @@ public final class DailyNews: @unchecked Sendable {
         var content: [String: JSONValue] = ["items": .array(items)]
         let notes = try await checkedNotes()
         if !notes.isEmpty { content["notes"] = .array(notes.map(JSONValue.string)) }
-        return [
-            "model": .string(ModelMix.sonnet.id), "max_tokens": 2048, "stream": true, "thinking": ["type": "disabled"],
+        // Sonnet 5.5's lowest setting is "between_tools"; with no tools the answer is plain text.
+        return ModelMix.sonnet.withThinkingOff([
+            "model": .string(ModelMix.sonnet.id), "max_tokens": 2048, "stream": true,
             "output_config": ["effort": .string(ModelMix.sonnet.effort), "format": ["type": "json_schema", "schema": schema]],
             "system": .string(Self.briefInstructions),
             "messages": [["role": "user", "content": .string(JSONValue.object(content).encodedString())]],
-        ]
+        ])
     }
 
     static let briefInstructions = """
