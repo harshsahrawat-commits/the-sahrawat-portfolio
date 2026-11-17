@@ -13,6 +13,10 @@ public struct LiveNewsFetcher: NewsFetcher {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         config.httpAdditionalHeaders = ["User-Agent": Self.userAgent]
+        // No cookies at all, not even ones a site sets during a run: no request can be tied to the one before it.
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
         session = URLSession(configuration: config)
     }
 
