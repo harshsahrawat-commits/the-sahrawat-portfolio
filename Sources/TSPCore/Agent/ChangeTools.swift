@@ -85,6 +85,11 @@ public enum ChangeTools {
             return nil
         }
         let stored = input.raw.merging(detail) { _, app in app }
+        // A "not sure" note goes into Needs you on Yes, so the card says so, in full.
+        var question = question
+        if let unsure = input.raw["not_sure"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !unsure.isEmpty {
+            question += " It also puts a check in Needs you: \"\(unsure)\"."
+        }
         let held = try await ctx.store.db.insert("held_changes", ["tool": .string(name), "input": .object(stored), "ask": .string(question)])
         ctx.changes.addHeld(held)
         return ["held": true, "changed": false, "held_id": .int(held), "question": .string(question),
@@ -207,7 +212,7 @@ public enum ChangeTools {
             values["name"] = .string(name)
             if values["kind"] == nil { throw ToolError.badInput("kind is needed to add an item: \(WatchItem.kinds.map(\.key).joined(separator: ", ")).") }
             if let ask = try await pastLimit("change_watchlist", input, ctx, what: {
-                "Add \"\(name.prefix(60))\" to the watchlist (\(try await watchWords(values, ctx, editing: false)))"
+                "Add \"\(name)\" to the watchlist (\(try await watchWords(values, ctx, editing: false)))"
             }) { return ask }
             let made = try await change(ctx, "Add to watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await tx.insert("watchlist", values)
@@ -245,7 +250,8 @@ public enum ChangeTools {
         var parts: [String] = []
         for column in ["name", "kind", "code", "locality", "city", "note", "person_id", "target_price", "bought_on", "active"] {
             guard let v = values[column], editing || column != "name" else { continue }
-            let text = "\"\((v.string ?? "").prefix(40))\""
+            // In full: the Yes saves all of it, so the card shows all of it.
+            let text = "\"\(v.string ?? "")\""
             switch (column, v) {
             case ("person_id", .null): parts.append("now for the family")
             case ("person_id", _): parts.append("\(editing ? "now for" : "for") \(v.double.flatMap { names[Int($0)] } ?? "the family")")

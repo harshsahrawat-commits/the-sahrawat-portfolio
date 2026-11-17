@@ -223,7 +223,7 @@ public enum SaveTools {
             let name = values[form.nameColumn]?.string ?? form.words
             if let ask = try await ChangeTools.pastLimit(tool, input, ctx, records: adding, what: {
                 let words = [try await changeWords(form, values, ctx, editing: false), alsoWords].compactMap { $0 }.joined(separator: ", ")
-                return "Add the \(form.words) \"\(name.prefix(60))\" (\(words))"
+                return "Add the \(form.words) \"\(name)\" (\(words))"
             }) { return ask }
             let made = try await ChangeTools.change(ctx, "Add \(form.words): \(name)", reason: why, notSure: notSure, table: form.table,
                                                     records: adding) { tx in
@@ -286,7 +286,8 @@ public enum SaveTools {
                 if let n = v.double, let d = try await ChangeTools.describe("property", id: Int(n), ctx: ctx) { words = d }
                 shown = words
             case .choice: shown = choiceWords(form, f.key, v.string ?? "")
-            case .text: shown = "\"\((v.string ?? "").prefix(40))\""
+            // In full: the Yes saves all of it, so the card shows all of it.
+            case .text: shown = "\"\(v.string ?? "")\""
             }
             parts.append(editing ? w.edit(shown) : w.add(shown))
         }
