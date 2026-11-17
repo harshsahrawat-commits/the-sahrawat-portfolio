@@ -46,6 +46,19 @@ public enum LookAgain {
         """, [.text(list)])
     }
 
+    /// A card's words as they may go to Claude: any email address in the note hidden, as wherever a note goes to Claude,
+    /// before the words are cut, so a cut never leaves part of an address. The card on Harsh's own screen keeps the
+    /// note as written.
+    public static func forClaude(_ body: String) -> String {
+        MemoryTools.shortened(MemoryTools.clean(body), to: 160)
+    }
+
+    /// "Ask about this": the question box's opening words. Pressing Ask sends them to Claude, so an email address in the
+    /// note is hidden here too.
+    public static func askDraft(_ body: String) -> String {
+        "Looking again at my note: \"\(MemoryTools.clean(body))\". "
+    }
+
     static func doneList(_ db: SQLRunner) async -> [String] {
         guard let text = try? await db.scalarText("select value from meta where key = 'setting.look_again.done'"),
               let list = JSONValue.parse(text)?.array else { return [] }

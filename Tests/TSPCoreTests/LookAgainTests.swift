@@ -107,4 +107,33 @@ final class LookAgainTests: XCTestCase {
 
         await engine.stop()
     }
+
+    /// From review round 1: a note may hold an email address, which never goes to Claude. A look-again card's words
+    /// reach Claude by the assistant's Needs you list and by "Ask about this": both hide the address, also when the card's
+    /// title would cut it in half. The card on Harsh's own screen keeps the note as written.
+    func testEmailAddressesInANoteNeverReachClaude() async throws {
+        let (engine, root, memory) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let today = Dates.today()
+        let short = "Ask made.up.box@example.com about the made-up deposit"
+        // No space before the 160th character, so the card's cut lands inside the address.
+        let long = String(repeating: "-", count: 150) + "someone.else@example.org about it"
+        for body in [short, long] {
+            _ = try saved(try await memory.remember(person: nil, kind: .plan, body: body, details: NoteDetails(lookAgainOn: today),
+                                                    source: "chat", by: .agent, on: "2026-10-01"))
+        }
+        let screen = await LookAgain.cards(memory, db: engine.db, today: today)
+        XCTAssertTrue(screen.contains { $0.title.contains("made.up.box@example.com") }, "Harsh's own card keeps the note as written")
+
+        let tool = await ToolRunner(tools: [ReadTools.findRecords]).run("find_records", input: ["kind": "needs_you"],
+                                                                       context: AgentContext(engine: engine, today: today))
+        for part in ["made.up.box", "example.com", "someone", "example.org", "@"] {
+            XCTAssertFalse(tool.content.contains(part), "\(part) in \(tool.content)")
+        }
+        XCTAssertTrue(tool.content.contains("Ask [email address] about the made-up deposit"), tool.content)
+
+        XCTAssertEqual(LookAgain.askDraft(short), "Looking again at my note: \"Ask [email address] about the made-up deposit\". ")
+        XCTAssertFalse(LookAgain.askDraft(long).contains("@"))
+        await engine.stop()
+    }
 }

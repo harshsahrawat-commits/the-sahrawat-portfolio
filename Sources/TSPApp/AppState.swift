@@ -423,7 +423,7 @@ final class AppState: ObservableObject {
                 await reloadNeeds()
                 return
             }
-            Self.askModel.draft = "Looking again at my note: \"\(note.body)\". "
+            Self.askModel.draft = LookAgain.askDraft(note.body)
             UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
