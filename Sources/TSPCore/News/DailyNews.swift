@@ -351,6 +351,102 @@ public final class DailyNews: @unchecked Sendable {
         return Array(out.prefix(30))
     }
 
+    // MARK: Cards
+
+    /// "Needs you" cards for the daily news, newest day only: the brief until it is read (or "Nothing important today"),
+    /// each item of today's brief scored 8 or more until it is hidden, and a card when today's news couldn't be prepared.
+    public static func cards(_ db: SQLRunner, now: Date = Date()) async -> [NeedsYou] {
+        let today = day(now)
+        var out: [NeedsYou] = []
+        struct Saved: Decodable { let text: String; let seen: Bool }
+        let saved = try? await db.row(Saved.self, "select text, seen_at is not null as seen from daily_briefs where day = $1::date", [.text(today)])
+        let brief = saved.flatMap { try? JSONDecoder().decode(Brief.self, from: Data($0.text.utf8)) }
+        if let saved, let brief, !saved.seen {
+            let detail = brief.lines.isEmpty ? "Nothing about what you own or watch needed a note." : brief.lines.first?.text
+            out.append(.init(id: briefCardPrefix + today, kind: .newsBrief, title: brief.headline, detail: detail, refId: nil))
+        }
+        // The important items are those today's brief was given, so news sorted a day late has its card too. Hidden
+        // ones are left out before the five are picked, so hiding a card lets the next one show.
+        struct Item: Decodable { let id: Int; let title: String; let plainLine: String?; let source: String; let about: String? }
+        let given = "[" + (brief?.offeredIDs ?? []).map(String.init).joined(separator: ",") + "]"
+        let important = (try? await db.rows(Item.self, """
+        select n.id, n.title, n.plain_line, n.source, coalesce(h.name, w.name) as about
+        from news_items n left join holdings h on h.id = n.holding_id left join watchlist w on w.id = n.watchlist_id
+        where $1::jsonb @> to_jsonb(n.id) and n.relevant and n.importance >= 8
+          and (n.holding_id is null or h.id is not null) and (n.watchlist_id is null or w.id is not null)
+          and not coalesce((select nullif(value, '')::jsonb from meta where key = 'setting.news.hidden'), '[]'::jsonb) @> to_jsonb(n.id)
+        order by n.importance desc, n.id limit 5
+        """, [.text(given)])) ?? []
+        for item in important {
+            let source = sources[item.source] ?? item.source
+            out.append(.init(id: "news-\(item.id)", kind: .newsItem, title: item.plainLine ?? item.title,
+                             detail: [source, item.about].compactMap { $0 }.joined(separator: " · "), refId: item.id))
+        }
+        if await failedDay(db) == today {
+            out.append(.init(id: "news-failed-\(today)", kind: .newsFailed, title: "Today's news couldn't be prepared",
+                             detail: "The app tried three times. It tries again tomorrow morning.", refId: nil))
+        }
+        return out
+    }
+
+    static let briefCardPrefix = "news-brief-"
+
+    /// Hide on a brief's card marks that card's own day read, never a newer brief that came in since it was shown.
+    public static func hideBrief(_ db: SQLRunner, cardID: String) async throws {
+        guard cardID.hasPrefix(briefCardPrefix) else { return }
+        try await markRead(db, day: String(cardID.dropFirst(briefCardPrefix.count)))
+    }
+
+    /// A news link the app opens: only an ordinary web address (http or https, with a site). A feed could carry
+    /// anything else, such as a file on the Mac or another app's address, and that is never opened.
+    public static func webURL(_ link: String) -> URL? {
+        guard let url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    /// The latest brief, for the "Today's news" sheet; opening it marks it read.
+    public static func latestBrief(_ db: SQLRunner) async -> (day: String, brief: Brief)? {
+        struct Saved: Decodable { let day: String; let text: String }
+        guard let saved = try? await db.row(Saved.self, "select day::text as day, text from daily_briefs order by day desc limit 1"),
+              let brief = try? JSONDecoder().decode(Brief.self, from: Data(saved.text.utf8)) else { return nil }
+        return (saved.day, brief)
+    }
+
+    public static func markRead(_ db: SQLRunner, day: String) async throws {
+        try await db.execute("update daily_briefs set seen_at = coalesce(seen_at, now()) where day = $1::date", [.text(day)])
+    }
+
+    /// Hides one item's card. Kept as a small list of item numbers (the newest 500), so nothing about the item itself
+    /// changes and the list never grows without end.
+    public static func hide(_ db: SQLRunner, item: Int) async throws {
+        try await db.execute("""
+        insert into meta(key, value) values ('setting.news.hidden', $1) on conflict (key)
+        do update set value = (select coalesce(jsonb_agg(x order by n), '[]'::jsonb) from (
+          select x, n from jsonb_array_elements($1::jsonb || coalesce(nullif(meta.value, '')::jsonb, '[]'::jsonb)) with ordinality as e(x, n)
+          order by n limit 500) kept)::text
+        """, [.text("[\(item)]")])
+    }
+
+    static func hiddenItems(_ db: SQLRunner) async -> [Int] {
+        guard let text = try? await db.scalarText("select value from meta where key = 'setting.news.hidden'"),
+              let list = JSONValue.parse(text)?.array else { return [] }
+        return list.compactMap { $0.double.map(Int.init) }
+    }
+
+    /// Clears the "couldn't be prepared" card.
+    public static func clearFailed(_ db: SQLRunner) async throws {
+        try await db.execute("delete from meta where key = 'setting.news.failed'")
+    }
+
+    /// An item's title, source and link, for "Read" and "Ask about this".
+    public static func item(_ db: SQLRunner, id: Int) async -> (title: String, source: String, link: String)? {
+        struct Row: Decodable { let title: String; let source: String; let url: String }
+        guard let r = try? await db.row(Row.self, "select title, source, url from news_items where id = $1", [.int(id)]) else { return nil }
+        return (r.title, sources[r.source] ?? r.source, r.url)
+    }
+
     // MARK: Asking
 
     /// One request: the spending guard first, the answer's cost on the meter whatever happens, and a whole answer needed.

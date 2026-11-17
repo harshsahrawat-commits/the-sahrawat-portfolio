@@ -29,6 +29,7 @@ struct RootView: View {
                 case .history: HistoryView()
                 case .password(let id): PasswordSheet(documentId: id)
                 case .people: PeopleSheet()
+                case .brief: BriefSheet()
                 }
             }
             .environmentObject(app)
