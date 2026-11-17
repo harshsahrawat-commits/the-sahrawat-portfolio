@@ -165,7 +165,7 @@ public struct Assistant: Sendable {
             if let seen = row.dataVersion, version > seen { notes.append(AssistantInstructions.figuresChanged) }
             // How Harsh answered the app's Yes or No questions since the assistant last spoke.
             for h in try await heldChanges(in: chat) where !h.told && ["done", "declined", "failed"].contains(h.status) {
-                notes.append(AssistantInstructions.heldAnswer(h.ask, status: h.status, result: h.result))
+                notes.append(AssistantInstructions.heldAnswer(MemoryTools.clean(h.ask), status: h.status, result: h.result))
                 told.append(h.id)
             }
         }

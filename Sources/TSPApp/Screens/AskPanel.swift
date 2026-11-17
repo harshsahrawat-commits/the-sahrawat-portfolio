@@ -73,7 +73,9 @@ final class AskModel: ObservableObject {
         asking = text
         streamed = ""
         problem = nil
-        let question = Assistant.Question(text, pageNote: pageNote, thinkHarder: thinkHarder, page: page, person: person, fromNews: draftFromNews)
+        // The draft's news origin travels with its words: a question that fails and is put back keeps it.
+        let fromNews = draftFromNews
+        let question = Assistant.Question(text, pageNote: pageNote, thinkHarder: thinkHarder, page: page, person: person, fromNews: fromNews)
         draftFromNews = false
         let started = Date()
         let chatBefore = chat
@@ -110,7 +112,10 @@ final class AskModel: ObservableObject {
             guard let self, self.generation == mine else { return }
             self.chat = chatAfter
             self.problem = problem
-            if problem != nil && self.draft.isEmpty { self.draft = text }
+            if problem != nil && self.draft.isEmpty {
+                self.draft = text
+                self.draftFromNews = fromNews
+            }
             (self.messages, self.changes, self.held) = loaded
             self.asking = nil
             self.streamed = ""

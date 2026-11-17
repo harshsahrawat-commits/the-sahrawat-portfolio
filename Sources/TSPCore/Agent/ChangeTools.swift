@@ -94,7 +94,8 @@ public enum ChangeTools {
         let stored = input.raw.merging(detail) { _, app in app }
         let held = try await ctx.store.db.insert("held_changes", ["tool": .string(name), "input": .object(stored), "ask": .string(question)])
         ctx.changes.addHeld(held)
-        return ["held": true, "changed": false, "held_id": .int(held), "question": .string(question),
+        // The card shows Harsh everything; what goes back to Claude has any email address hidden, as in every tool answer.
+        return ["held": true, "changed": false, "held_id": .int(held), "question": .string(MemoryTools.clean(question)),
                 "note": "Nothing has changed. The app asks Harsh this with Yes and No buttons under your answer, and only his press of Yes carries it out. Tell him in a short sentence what is waiting for him. If he answers in words, point him to the buttons."]
     }
 
