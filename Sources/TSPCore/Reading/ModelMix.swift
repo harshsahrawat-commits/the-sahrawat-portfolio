@@ -18,13 +18,18 @@ public struct ModelChoice: Sendable, Equatable, Hashable, Codable {
     }
 
     /// The lowest thinking setting for a request that wants no thinking up front, as this model takes it at this effort
-    /// (Anthropic's thinking guide, checked 2026-11-17): Sonnet 5.5 rejects "disabled" with a 400 and takes
-    /// "between_tools" at effort high or below; Haiku 5.5 and Sonnet 5 take "disabled" at effort high or below. Otherwise
-    /// (Opus 5.5 and Fable 5.2 can't turn thinking off, nor the others above high effort) nil: the field is left out.
+    /// (Anthropic's thinking guide, its table of thinking settings, checked 2026-11-17): Sonnet 5.5 rejects "disabled"
+    /// with a 400 and takes "between_tools" at effort high or below; Haiku 5.5 and Opus 5 take "disabled" at effort high
+    /// or below; Sonnet 5 takes "disabled" at any effort. Otherwise nil: the field is left out (Opus 5.5 and Fable 5.2
+    /// can't turn thinking off; Opus 4.8 and 4.7 have it off when the field is left out). A dated id counts as its model.
+    /// The guide warns that Opus 5 with thinking off can write a tool call as plain text: a request with tools should
+    /// lower its effort instead of using this.
     public var thinkingOff: JSONValue? {
-        guard ["low", "medium", "high"].contains(effort) else { return nil }
-        if id == "claude-sonnet-5-5" { return ["type": "between_tools"] }
-        if id == "claude-haiku-5-5" || id == "claude-sonnet-5" { return ["type": "disabled"] }
+        let upToHigh = ["low", "medium", "high"].contains(effort)
+        func `is`(_ base: String) -> Bool { ModelMix.sameModel(id, base) }
+        if `is`("claude-sonnet-5-5") { return upToHigh ? ["type": "between_tools"] : nil }
+        if `is`("claude-haiku-5-5") || `is`("claude-opus-5") { return upToHigh ? ["type": "disabled"] : nil }
+        if `is`("claude-sonnet-5") { return ["type": "disabled"] }
         return nil
     }
 
