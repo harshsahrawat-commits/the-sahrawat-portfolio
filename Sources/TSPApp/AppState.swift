@@ -412,6 +412,15 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// "Ask about this" on a look-again card: the Ask tab opens with the note's words in the question box, ready to finish.
+    func askAbout(note id: Int) {
+        Task {
+            guard let note = try? await engine.memory?.current().first(where: { $0.noteId == id }) else { return }
+            Self.askModel.draft = "Looking again at my note: \"\(note.body)\". "
+            UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
+        }
+    }
+
     /// Runs a write and refreshes, showing any error plainly.
     func perform(_ label: String? = nil, _ work: @escaping () async throws -> Void) {
         Task {

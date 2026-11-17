@@ -1,0 +1,105 @@
+import XCTest
+@testable import TSPCore
+
+/// "Look again on" dates (memory step 4) with a made-up family: a note still true whose day has come is brought back
+/// in "Needs you", oldest day first, until Done; Done changes nothing about the note; a new day brings it back.
+final class LookAgainTests: XCTestCase {
+    func freshEngine() async throws -> (Engine, URL, MemoryStore) {
+        let root = URL(fileURLWithPath: "/tmp/tspl-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        return (engine, root, try XCTUnwrap(engine.memory))
+    }
+
+    func saved(_ result: RememberResult) throws -> Int {
+        guard case .saved(let id) = result else { throw XCTSkip("not saved: \(result)") }
+        return id
+    }
+
+    func testNotesComeBackOnTheirDay() async throws {
+        let (engine, root, memory) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let mother = try await engine.store!.add("people", ["name": "Kavita Testname", "label": "Mother"], label: "made up")
+        func note(_ body: String, kind: MemoryKind = .decision, person: Int? = nil, day: String?, on start: String = "2026-10-01") async throws -> Int {
+            try saved(try await memory.remember(person: person, kind: kind, body: body, details: NoteDetails(why: "Made up", lookAgainOn: day),
+                                                source: "chat", by: .agent, on: start))
+        }
+        let overdue = try await note("Hold the made-up gold fund until the next review", day: "2026-11-18")
+        let today = try await note("Mother keeps the made-up deposit at the same bank", kind: .plan, person: mother, day: "2026-11-20")
+        let later = try await note("Look at the made-up index fund later", day: "2026-11-25")
+        _ = try await note("A made-up fact with no day", kind: .fact, day: nil)
+        let ended = try await note("A made-up decision no longer true", day: "2026-11-15")
+        try await memory.end(ended, on: "2026-11-10", by: .you)
+
+        var cards = await LookAgain.cards(memory, db: engine.db, today: "2026-11-20")
+        XCTAssertEqual(cards.map(\.refId), [overdue, today], "the oldest day first; not a later day, a note with no day, or one no longer true")
+        XCTAssertEqual(cards.first?.title, "Hold the made-up gold fund until the next review")
+        XCTAssertEqual(cards.first?.detail, "Decision · Household · look again on 18 Nov")
+        XCTAssertEqual(cards.last?.detail, "Plan · Mother · look again on 20 Nov")
+        XCTAssertTrue(cards.allSatisfy { $0.kind == .lookAgain })
+
+        // Done on a card: it goes, and nothing about the note changes.
+        let edits = try await engine.db.scalarInt("select count(*)::int from memory_edits")
+        let versions = try await engine.db.scalarText("select string_agg(note_id || ':' || valid_during::text || ':' || coalesce(look_again_on::text, '-'), ',' order by note_id, valid_during) from memory_notes")
+        try await LookAgain.done(engine.db, cardID: cards[0].id)
+        cards = await LookAgain.cards(memory, db: engine.db, today: "2026-11-20")
+        XCTAssertEqual(cards.map(\.refId), [today])
+        let editsAfter = try await engine.db.scalarInt("select count(*)::int from memory_edits")
+        let versionsAfter = try await engine.db.scalarText("select string_agg(note_id || ':' || valid_during::text || ':' || coalesce(look_again_on::text, '-'), ',' order by note_id, valid_during) from memory_notes")
+        XCTAssertEqual(editsAfter, edits, "Done writes no note")
+        XCTAssertEqual(versionsAfter, versions)
+
+        // A new day set on the note brings it back on that day, not before.
+        try await memory.change(overdue, to: "Hold the made-up gold fund until the next review", details: NoteDetails(lookAgainOn: "2026-12-01"),
+                                source: "page", by: .you, on: "2026-11-20")
+        cards = await LookAgain.cards(memory, db: engine.db, today: "2026-11-20")
+        XCTAssertEqual(cards.map(\.refId), [today])
+        cards = await LookAgain.cards(memory, db: engine.db, today: "2026-12-01")
+        XCTAssertEqual(cards.map(\.refId), [today, later, overdue])
+
+        // A card id that isn't a look-again card's changes nothing.
+        try await LookAgain.done(engine.db, cardID: "news-brief-2026-11-20")
+        try await LookAgain.done(engine.db, cardID: "look-again-1:not a day")
+        let list = await LookAgain.doneList(engine.db)
+        XCTAssertEqual(list, ["\(overdue):2026-11-18"])
+        await engine.stop()
+    }
+
+    /// In "Needs you" they come after the day's news and before everything else; at most five at once, and Done on
+    /// one lets the next show; the list of finished cards keeps the newest 500.
+    func testInNeedsYouAndTheLimits() async throws {
+        let (engine, root, memory) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        var ids: [Int] = []
+        for n in 1...6 {
+            ids.append(try saved(try await memory.remember(person: nil, kind: .decision, body: "Made-up decision number \(n)",
+                                                           details: NoteDetails(lookAgainOn: "2026-11-0\(n)"), source: "chat", by: .agent, on: "2026-10-01")))
+        }
+        let needs = await engine.needsYou()
+        let kinds = needs.map(\.kind)
+        XCTAssertEqual(kinds.filter { $0 == .lookAgain }.count, 5)
+        if let first = kinds.firstIndex(of: .lookAgain), let last = kinds.lastIndex(of: .lookAgain) {
+            XCTAssertFalse(kinds[..<first].contains { ![.newsBrief, .newsItem, .newsFailed].contains($0) }, "\(kinds)")
+            XCTAssertFalse(kinds[(last + 1)...].contains { [.newsBrief, .newsItem, .newsFailed].contains($0) }, "\(kinds)")
+        }
+        let shown = needs.filter { $0.kind == .lookAgain }
+        try await LookAgain.done(engine.db, cardID: shown[0].id)
+        let next = await LookAgain.cards(memory, db: engine.db, today: "2026-11-17")
+        XCTAssertEqual(next.map(\.refId), Array(ids[1...5]))
+
+        for n in 1...505 { try await LookAgain.done(engine.db, cardID: "look-again-\(10_000 + n):2026-11-01") }
+        let list = await LookAgain.doneList(engine.db)
+        XCTAssertEqual(list.count, 500)
+        XCTAssertEqual(list.first, "10505:2026-11-01")
+
+        // Memory away (a restore running): no cards, nothing breaks.
+        let none = await LookAgain.cards(nil, db: engine.db)
+        XCTAssertTrue(none.isEmpty)
+
+        // A long note is cut at a word for the card's title.
+        let long = String(repeating: "made-up words ", count: 20)
+        XCTAssertTrue(LookAgain.cut(long).hasSuffix("…"))
+        XCTAssertLessThanOrEqual(LookAgain.cut(long).count, 161)
+        await engine.stop()
+    }
+}

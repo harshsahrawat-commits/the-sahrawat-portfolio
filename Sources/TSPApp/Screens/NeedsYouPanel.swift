@@ -47,6 +47,7 @@ struct NeedsCard: View {
         case .spending: ("spark", .lime)
         case .newsBrief, .newsItem: ("doc", .lime)
         case .newsFailed: ("alert", .coral)
+        case .lookAgain: ("cal", .lime)
         case .pausedMonth, .pausedDay: ("spark", .coral)
         }
     }
@@ -122,6 +123,12 @@ struct NeedsCard: View {
             Button("Ask about this") { app.askAbout(news: item.refId!) }.buttonStyle(.smallPlain)
         case .newsFailed:
             Button("Hide") { app.perform { try await DailyNews.clearFailed(app.engine.db) } }.buttonStyle(.smallPlain)
+        case .lookAgain:
+            Button("Done") { app.perform { try await LookAgain.done(app.engine.db, cardID: item.id) } }.buttonStyle(.smallInk)
+            Button("See notes") { app.screen = .memory }.buttonStyle(.smallPlain)
+            if app.assistantOn {
+                Button("Ask about this") { app.askAbout(note: item.refId!) }.buttonStyle(.smallPlain)
+            }
         case .pausedDay:
             Button("Carry on today") {
                 app.perform("The assistant carries on today") { try await Spending(db: app.engine.db).carryOnToday() }
