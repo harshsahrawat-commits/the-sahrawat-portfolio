@@ -8,7 +8,9 @@ public struct DemoAssistant: AssistantModel {
 
     /// The assistant's tools for the sample family. The money check that guards a note is a stand-in too: the Mac's own
     /// checks still refuse amounts and secrets, and nothing is sent to Claude.
-    public static var tools: [AgentTool] { Assistant.tools { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) } }
+    public static var tools: [AgentTool] {
+        Assistant.tools(check: { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) }, research: { ResearchRoom(db: $0.engine.db, call: DemoResearchCall()) })
+    }
 
     /// The money check for the sample family's memory page: the stand-in, after the Mac's own checks. `delay` makes it
     /// take that many seconds, for trying the edit box while it says "Checking…".
@@ -63,6 +65,13 @@ public struct DemoAssistant: AssistantModel {
         if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
         }
+        // "Any news on Infosys?": a look-up through the research room (its sample stand-in), with the name as typed.
+        if let range = typed.range(of: #"news (on|about|for) "#, options: [.regularExpression, .caseInsensitive]) {
+            let name = typed[range.upperBound...].split(whereSeparator: { "?.!".contains($0) }).first.map(String.init)?
+                .replacingOccurrences(of: #"\s+(this|today|lately|recently).*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            return Self.use("look_up_news", ["names": [.string(name)], "question": "Any news this week?"], round: round)
+        }
         if question.contains("deposit") || question.contains("fd") {
             return Self.use("find_records", ["kind": "deposits"], round: round)
         }
@@ -91,6 +100,10 @@ public struct DemoAssistant: AssistantModel {
     /// One plain line from a tool's answer.
     static func summary(of result: String) -> String {
         let value = JSONValue.parse(result)
+        if let answer = value?["answer"]?.string {
+            let from = (value?["sources"]?.array ?? []).compactMap { $0["title"]?.string }.joined(separator: "; ")
+            return "From a news look-up: \(answer)\(from.isEmpty ? "" : " Source: \(from).") (This is the sample family's stand-in assistant, not Claude.)"
+        }
         if value?["held"] == true, let question = value?["question"]?.string {
             return "The app is asking you below: \(question) Press Yes or No. (This is the sample family's stand-in assistant, not Claude.)"
         }

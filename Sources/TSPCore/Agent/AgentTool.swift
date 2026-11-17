@@ -72,9 +72,14 @@ public struct AgentContext: Sendable {
 public final class ChangeTally: @unchecked Sendable {
     private let lock = NSLock()
     private var n = 0
+    private var web = false
     public init() {}
     func add(_ count: Int) { lock.withLock { n += count } }
     public var records: Int { lock.withLock { n } }
+    /// News from the web came in while answering this question (a look-up, or the saved feeds): from then on every
+    /// change waits for Harsh's Yes, so a trick in a web page can't become a change (the plan, section 8).
+    func sawWebNews() { lock.withLock { web = true } }
+    public var webNewsCameIn: Bool { lock.withLock { web } }
 }
 
 /// The change batches made in one round of tools.

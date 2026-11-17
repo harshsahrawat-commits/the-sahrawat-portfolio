@@ -98,12 +98,16 @@ public struct Assistant: Sendable {
     /// The tools the assistant is given: reading records, changing and adding them, and its memory. The memory checks that write a
     /// note go through the spending guard (`beforeEachRequest`); Harsh's own edits on the memory page don't.
     public static func standardTools(beforeEachRequest: @escaping @Sendable () async throws -> Void) -> [AgentTool] {
-        tools { ctx in MoneyCheck(secrets: ctx.engine.secrets, db: ctx.engine.db, guardCheck: beforeEachRequest) }
+        tools(check: { ctx in MoneyCheck(secrets: ctx.engine.secrets, db: ctx.engine.db, guardCheck: beforeEachRequest) },
+              research: { ctx in ResearchRoom(db: ctx.engine.db, secrets: ctx.engine.secrets, guardCheck: beforeEachRequest) })
     }
 
-    /// The same tools, with `check` making the money check (the sample family's stand-in passes its own).
-    static func tools(check: @escaping @Sendable (AgentContext) -> MoneyCheck) -> [AgentTool] {
-        ReadTools.all + ChangeTools.all + SaveTools.all + MemoryTools.read + MemoryTools.write(check: check) + [MemoryTools.deleteNote]
+    /// The same tools, with `check` making the money check and `research` the news look-up's research room (the sample
+    /// family's stand-ins pass their own).
+    static func tools(check: @escaping @Sendable (AgentContext) -> MoneyCheck,
+                      research: @escaping @Sendable (AgentContext) -> ResearchRoom) -> [AgentTool] {
+        ReadTools.all + [ResearchTool.lookUpNews(research)] + ChangeTools.all + SaveTools.all + MemoryTools.read + MemoryTools.write(check: check)
+            + [MemoryTools.deleteNote]
     }
 
     /// Asks a question, in a chat or in a new one when `chat` is nil. `onText` gets the answer's words as they arrive.

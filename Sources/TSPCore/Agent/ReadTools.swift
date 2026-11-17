@@ -439,6 +439,8 @@ public enum ReadTools {
             guard let brief = try? JSONDecoder().decode(DailyNews.Brief.self, from: Data(b.text.utf8)) else { return nil }
             return ["day": .string(b.day), "headline": .string(brief.headline), "lines": .array(brief.lines.map { .string($0.text) })]
         }
+        // News from the web came in: from here on every change in this question waits for Harsh's Yes.
+        if !rows.isEmpty || !briefs.isEmpty { ctx.tally.sawWebNews() }
         return ["items": .array(rows.map { r in
             ["source": .string(sources[r.source] ?? r.source), "title": .string(r.title), "day": .text(r.day), "about": .text(r.about),
              "summary": .text(r.text.map { String($0.prefix(400)) }), "link": .string(r.url)]

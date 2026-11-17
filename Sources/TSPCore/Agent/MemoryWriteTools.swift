@@ -9,6 +9,13 @@ import Foundation
 extension MemoryTools {
     /// Save, change and end. `check` makes the money check for a request. It has no default, so whoever registers the
     /// tools passes the spending guard in; tests pass a stand-in that never leaves the Mac.
+    /// Once news from the web has come in for a question, a note waits for Harsh: a trick in a web page must never become
+    /// a note. He can say "note that" in his next message.
+    static func askFirstAfterWebNews(_ ctx: AgentContext) throws {
+        guard ctx.tally.webNewsCameIn else { return }
+        throw ToolError.badInput("News from the web came in for this question, so no note is saved, changed or ended now. Ask Harsh in your answer whether to note it; he can say so in his next message.")
+    }
+
     public static func write(check: @escaping @Sendable (AgentContext) -> MoneyCheck) -> [AgentTool] {
         [saveNote(check), changeNote(check), endNote]
     }
@@ -44,6 +51,7 @@ extension MemoryTools {
             changes: true
         ) { input, ctx in
             let memory = try writable(ctx)
+            try askFirstAfterWebNews(ctx)
             guard let wording = try input.string("wording") else { throw ToolError.badInput("wording is needed: the note in one sentence") }
             guard let kind = try input.choice("kind", kinds).flatMap(MemoryKind.init(rawValue:)) else {
                 throw ToolError.badInput("kind is needed: \(kinds.joined(separator: ", "))")
@@ -84,6 +92,7 @@ extension MemoryTools {
             changes: true
         ) { input, ctx in
             let memory = try writable(ctx)
+            try askFirstAfterWebNews(ctx)
             let id = try noteId(input)
             guard let wording = try input.string("wording") else {
                 throw ToolError.badInput("wording is needed: the note's whole new wording (repeat it as it is to change only the details)")
@@ -118,6 +127,7 @@ extension MemoryTools {
         changes: true
     ) { input, ctx in
         let memory = try writable(ctx)
+        try askFirstAfterWebNews(ctx)
         let id = try noteId(input)
         let day = try input.date("from") ?? ctx.today
         let note = try await latest(memory, id, on: day, doing: "ended")

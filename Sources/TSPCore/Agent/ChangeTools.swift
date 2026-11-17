@@ -49,6 +49,9 @@ public enum ChangeTools {
     static func pastLimit(_ name: String, _ input: ToolInput, _ ctx: AgentContext, records: Int = 1,
                           what: () async throws -> String) async throws -> JSONValue? {
         if ctx.releasing != nil { return try await hold(name, input, ctx, question: "") }
+        if ctx.tally.webNewsCameIn {
+            return try await hold(name, input, ctx, question: "\(try await what())? News from the web came in while answering, so the assistant asks first.")
+        }
         let done = ctx.tally.records
         guard done + records > SaveTools.manyAtOnce else { return nil }
         let question = "\(try await what())? The assistant has already changed \(done) record\(done == 1 ? "" : "s") for this question."
