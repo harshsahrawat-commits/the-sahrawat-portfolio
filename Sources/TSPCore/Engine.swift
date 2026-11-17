@@ -82,13 +82,27 @@ public final class Engine: @unchecked Sendable {
         }
         let result = Result { try restore() }
         // A backup from before a database upgrade comes back without the newer tables: it is upgraded now, before
-        // anything uses it, as at every start (issue #56). Memory's own upgrade runs in MemorySchema.start below.
-        var upgrade: Error?
-        do { try await Schema.migrate(db) } catch { upgrade = error }
+        // anything uses it, as at every start (issue #56). Memory's own upgrade runs in MemorySchema.start below. The
+        // restore ends the old connections, so a first try that meets one of them is tried once more.
+        var upgraded = true
+        do { try await Schema.migrate(db) } catch {
+            do { try await Schema.migrate(db) } catch {
+                upgraded = false
+                AppLog.shared.note("restore: the restored database's upgrade didn't finish")
+            }
+        }
         let started = await MemorySchema.start(db, paths: paths)
         memoryLock.withLock { memoryStore = started }
         try result.get()
-        if let upgrade { throw upgrade }
+        if !upgraded { throw RestoreError.restoredButNotUpgraded }
+    }
+
+    public enum RestoreError: Error, LocalizedError, Equatable {
+        /// The backup is back, but bringing it up to date didn't finish; the next start finishes it.
+        case restoredButNotUpgraded
+        public var errorDescription: String? {
+            "The backup was restored, but bringing it up to date didn't finish. Quit and reopen the app to finish it."
+        }
     }
 
     public func stop() async {

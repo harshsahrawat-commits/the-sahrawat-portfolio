@@ -260,6 +260,11 @@ struct SettingsView: View {
                 await MainActor.run { working = nil; restoreFile = nil; restorePass = ""; message = "Restored. Type file passwords and sign in to mailboxes again." }
                 await app.reloadPeople()
                 await app.afterChange()
+            } catch Engine.RestoreError.restoredButNotUpgraded {
+                // The backup is back: the screens show it, and the message says how to finish.
+                await MainActor.run { working = nil; restoreFile = nil; restorePass = ""; message = Engine.RestoreError.restoredButNotUpgraded.localizedDescription }
+                await app.reloadPeople()
+                await app.afterChange()
             } catch {
                 await MainActor.run { working = nil; message = error.localizedDescription }
             }
