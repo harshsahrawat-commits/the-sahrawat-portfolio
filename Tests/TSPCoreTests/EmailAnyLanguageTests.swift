@@ -24,17 +24,35 @@ final class EmailAnyLanguageTests: XCTestCase {
             XCTAssertThrowsError(try check.check(address, as: .security), address)
         }
         XCTAssertNoThrow(try check.check("Société Générale", as: .security))
+        // A dot anywhere in the site is still refused, as before.
+        XCTAssertThrowsError(try check.check("news a@.example.com", as: .any))
     }
 
     func testTheSecretGuardSeesAnEmailNotAPassword() {
         XCTAssertFalse(SecretGuard.holdsSecret("Write to mother1@exämple.in after the meeting"))
         XCTAssertFalse(SecretGuard.holdsSecret("Write to mother1@example.in after the meeting"))
         XCTAssertTrue(SecretGuard.holdsSecret("the wifi is Kx9#mmp2"), "a password shape is still caught")
+        XCTAssertTrue(SecretGuard.holdsSecret("locker is Pa55@w0rd.xn--1"), "a made-up xn-- ending isn't an address")
     }
 
     func testTheStatementCleanerHidesThem() {
         let redacted = Redactor().redact("Statement sent to mother@exämple.in on 1 Nov").text
         XCTAssertFalse(redacted.contains("exämple"), redacted)
         XCTAssertFalse(redacted.contains("mother@"), redacted)
+        // Statements are often in capitals: an upper-case xn-- ending is hidden whole.
+        let capitals = Redactor().redact("SENT TO SOMEONE@XN--EXMPLE-CUA.XN--H2BRJ9C TODAY").text
+        XCTAssertFalse(capitals.contains("H2BRJ9C"), capitals)
+        XCTAssertFalse(capitals.contains("SOMEONE"), capitals)
+    }
+
+    /// A long run of letters with no space (a PDF in Hindi whose spaces were lost) is read quickly, as before.
+    func testALongRunOfLettersIsQuick() {
+        let run = String(repeating: "क", count: 20_000)
+        for text in [run, "x@" + run, run + "@" + run] {
+            let start = Date()
+            _ = MemoryTools.clean(text)
+            _ = Redactor().redact(text)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 1.0, "\(text.count) characters")
+        }
     }
 }
