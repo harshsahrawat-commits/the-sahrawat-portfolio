@@ -56,7 +56,13 @@ struct SettingsView: View {
         .fileImporter(isPresented: $choosingRestore, allowedContentTypes: [.diskImage, .data]) { r in
             if case .success(let url) = r { restoreFile = url }
         }
-        .task { await load() }
+        .task {
+            await load()
+            #if DEBUG
+            // A debug run on a throwaway folder can name a backup to restore, since the file picker is the system's.
+            if AppState.throwaway != nil, let file = ProcessInfo.processInfo.environment["TSP_DEBUG_RESTORE_FILE"] { restoreFile = URL(fileURLWithPath: file) }
+            #endif
+        }
     }
 
     func load() async {
@@ -260,11 +266,9 @@ struct SettingsView: View {
                 await MainActor.run { working = nil; restoreFile = nil; restorePass = ""; message = "Restored. Type file passwords and sign in to mailboxes again." }
                 await app.reloadPeople()
                 await app.afterChange()
-            } catch Engine.RestoreError.restoredButNotUpgraded {
-                // The backup is back: the screens show it, and the message says how to finish.
-                await MainActor.run { working = nil; restoreFile = nil; restorePass = ""; message = Engine.RestoreError.restoredButNotUpgraded.localizedDescription }
-                await app.reloadPeople()
-                await app.afterChange()
+            } catch Engine.RestoreError.couldNotUpgrade {
+                // Nothing changed: the message says so, and another backup can be picked.
+                await MainActor.run { working = nil; restoreFile = nil; restorePass = ""; message = Engine.RestoreError.couldNotUpgrade.localizedDescription }
             } catch {
                 await MainActor.run { working = nil; message = error.localizedDescription }
             }

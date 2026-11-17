@@ -65,43 +65,52 @@ public final class Engine: @unchecked Sendable {
         AppLog.shared.note("started")
     }
 
-    /// Replaces everything with a backup, brings the restored database up to date, then sets memory up again and deletes
-    /// anything forgotten since that backup.
+    /// Replaces everything with a backup, brought up to date, then sets memory up again and deletes anything forgotten
+    /// since that backup.
     public func restore(from image: URL, passphrase: String) async throws {
-        try await restoring { try backup.restore(from: image, passphrase: passphrase) }
+        try await restoring { try await backup.restore(from: image, passphrase: passphrase) { dump in try await self.restoreDatabase(from: dump) } }
+    }
+
+    /// Puts a backup's database in place, brought up to date first (issue #56): it is restored into a separate database
+    /// and upgraded there, and swapped in only when both worked. A backup that can't be brought up to date changes
+    /// nothing: the staged copy is dropped and everything is as it was, so the app keeps working and Harsh can try
+    /// another backup.
+    func restoreDatabase(from dump: URL) async throws {
+        try server.stage(from: dump)
+        let staged = DB(socketPath: server.socketPath, user: server.user, database: server.stagedName)
+        do {
+            try await Schema.migrate(staged)
+        } catch {
+            await staged.close()
+            server.dropStaged()
+            AppLog.shared.note("restore: the backup couldn't be brought up to date, so nothing was restored")
+            throw RestoreError.couldNotUpgrade
+        }
+        await staged.close()
+        try server.swapInStaged()
     }
 
     /// A restore that fails part-way may already have swapped the database in, so memory is set up again either way.
     /// Memory is away for the whole restore: the restored database can hold notes forgotten since the backup until
     /// MemorySchema.start deletes them again, so the old store is closed first and the new one is put in place only
     /// after that.
-    func restoring(_ restore: () throws -> Void) async throws {
+    func restoring(_ restore: () async throws -> Void) async throws {
         memoryLock.withLock {
             memoryStore?.close()
             memoryStore = nil
         }
-        let result = Result { try restore() }
-        // A backup from before a database upgrade comes back without the newer tables: it is upgraded now, before
-        // anything uses it, as at every start (issue #56). Memory's own upgrade runs in MemorySchema.start below. The
-        // restore ends the old connections, so a first try that meets one of them is tried once more.
-        var upgraded = true
-        do { try await Schema.migrate(db) } catch {
-            do { try await Schema.migrate(db) } catch {
-                upgraded = false
-                AppLog.shared.note("restore: the restored database's upgrade didn't finish")
-            }
-        }
+        var failure: Error?
+        do { try await restore() } catch { failure = error }
         let started = await MemorySchema.start(db, paths: paths)
         memoryLock.withLock { memoryStore = started }
-        try result.get()
-        if !upgraded { throw RestoreError.restoredButNotUpgraded }
+        if let failure { throw failure }
     }
 
     public enum RestoreError: Error, LocalizedError, Equatable {
-        /// The backup is back, but bringing it up to date didn't finish; the next start finishes it.
-        case restoredButNotUpgraded
+        /// The backup couldn't be brought up to date, so nothing was restored and everything is as it was.
+        case couldNotUpgrade
         public var errorDescription: String? {
-            "The backup was restored, but bringing it up to date didn't finish. Quit and reopen the app to finish it."
+            "That backup couldn't be brought up to date, so nothing was restored and everything is as it was. Try a newer backup."
         }
     }
 
