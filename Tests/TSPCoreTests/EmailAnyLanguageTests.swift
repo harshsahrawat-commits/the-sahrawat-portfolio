@@ -137,4 +137,69 @@ final class EmailAnyLanguageTests: XCTestCase {
             if oldCaught && s != "Kät3@safe.de" { XCTAssertTrue(SecretGuard.holdsSecret(s), "the password guard lost \(s)") }
         }
     }
+
+    /// From review round 2, the rule as one invariant: every span the note cleaner would hide is a real address, or the
+    /// password guard refuses the text. So the money check, which sees a hidden span only as "[email address]", is blind
+    /// to real addresses and nothing else. Checked over made-up text built from every joining and wrapping character.
+    static let realShapes = ["mother@example.in", "mother@exämple.in", "राम@उदाहरण.भारत", "a.b+c@sub.example.co.uk", "someone@例え.jp"]
+    static let fakeShapes = ["Sunny@.Home", "tiger@..in", "x@ab..cd", "Qwerty@12.xn--abc", "a@.example.com", "Raj@.Com", "n@-.de", "z@x.y.-.ab"]
+    static let wrappers: [(String, String)] = [
+        ("", ""), ("‘", "’"), ("’", "‘"), ("“", "”"), ("„", "“"), ("«", "»"), ("‹", "›"), ("<", ">"), ("(", ")"), ("[", "]"), ("{", "}"),
+        ("\"", "\""), ("'", "'"), ("`", "`"), ("=", ""), ("/", "/"), ("\\", ""), ("*", "*"), ("|", "|"), ("~", ""), ("^", ""), ("!", "!"),
+        ("#", ""), ("&", "&"), (":", ";"), ("\n", "\n"), ("\t", "\t"), ("मेल", "में"), ("連絡先は", "まで"), ("é", "ü"), ("١", "٢"), ("—", "—"),
+    ]
+    static func generated() -> [String] {
+        var out: [String] = []
+        for shape in realShapes + fakeShapes {
+            for (open, close) in wrappers {
+                let core = open + shape + close
+                out += [core, "The made-up locker opens with \(core) today", "\(core) is the made-up code", "Write to \(core)"]
+            }
+        }
+        // Two shapes glued or side by side.
+        for a in realShapes + fakeShapes { for b in fakeShapes + realShapes { for join in ["-", ",", " ", "\n", "‘", "%2C", "_", "+", "5"] {
+            out.append("Mail \(a)\(join)\(b) now")
+        } } }
+        return out
+    }
+
+    func testEveryHiddenSpanIsARealAddressOrTheGuardRefuses() {
+        var checked = 0, refused = 0
+        for text in Self.generated() {
+            let spans = EmailPattern.hiding.matches(in: text, range: NSRange(text.startIndex..., in: text))
+                .map { String(text[Range($0.range, in: text)!]) }
+            if spans.contains(where: { !EmailPattern.isRealAddress($0) }) {
+                XCTAssertTrue(SecretGuard.holdsSecret(text), "a span the money check can't see, and the guard let it pass: \(text.debugDescription) \(spans)")
+                refused += 1
+            }
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 2_000)
+        XCTAssertGreaterThan(refused, 500)
+        // And the guard doesn't refuse a real address on its own, however it's wrapped. A wrapper made of digits (١…٢)
+        // gives the word digits, letters and an @, the password shape main refused too, so those are left out here.
+        for shape in Self.realShapes { for (open, close) in Self.wrappers where !(open + close).contains(where: \.isNumber) {
+            XCTAssertFalse(SecretGuard.holdsSecret("Write to \(open)\(shape)\(close) today"), "\(open)\(shape)\(close)")
+        } }
+    }
+
+    /// The two places that save or check a note both go through the guard: a fake shape in curly quotes is refused by
+    /// the note store, and by the money check before anything is sent.
+    func testTheNoteStoreAndTheMoneyCheckBothRefuseIt() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        try await Schema.migrate(t.db)
+        try await MemorySchema.ensure(t.db)
+        let text = "The made-up locker opens with ‘Sunny@.Home’"
+        do {
+            _ = try await MemoryStore(db: t.db, paths: t.paths).remember(person: nil, kind: .fact, body: text, source: "chat", by: .you)
+            XCTFail("saved")
+        } catch { XCTAssertEqual(error as? MemoryError, .holdsSecret) }
+        let call = StandInCall(.answer(StreamCollector.Answer(text: #"{"has_money_amount": false, "has_secret": false, "field": "none"}"#,
+                                                              usage: TokenUsage(), model: "claude-haiku-5-5", stopReason: "end_turn")))
+        do {
+            try await MoneyCheck(call: call, db: t.db).check(wording: text)
+            XCTFail("passed")
+        } catch { XCTAssertEqual(error as? MemoryError, .holdsSecret) }
+        XCTAssertTrue(call.bodies.isEmpty, "nothing is sent")
+    }
 }

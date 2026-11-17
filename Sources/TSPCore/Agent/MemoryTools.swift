@@ -14,7 +14,7 @@ public enum MemoryTools {
     static func date(_ description: String) -> JSONValue { ["type": "string", "format": "date", "description": .string(description)] }
 
     /// Tool answers never carry an email address (CLAUDE.md: never the email addresses the app keeps), so every one is hidden.
-    static let email = try! NSRegularExpression(pattern: EmailPattern.text, options: [.caseInsensitive])
+    static let email = EmailPattern.hiding
     static func clean(_ text: String) -> String {
         email.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "[email address]")
     }

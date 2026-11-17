@@ -68,10 +68,6 @@ public enum SecretGuard {
         #"(?<![A-Za-z0-9+/=_])(?=[A-Za-z0-9+/=_]*[A-Za-z])(?=[A-Za-z0-9+/=_]*[0-9])[A-Za-z0-9+/=_]{20,}"#,
     ].map { try! NSRegularExpression(pattern: $0) }
 
-    /// A real address is let off; a word only shaped like one (a dot right after the @, a made-up ending) is not. Such a
-    /// word would be hidden on its way to the money check, so that check couldn't judge it either.
-    private static let address = try! NSRegularExpression(pattern: "^" + EmailPattern.strict + "$")
-    private static let addressShaped = try! NSRegularExpression(pattern: "^" + EmailPattern.text + "$")
     private static let symbols = CharacterSet(charactersIn: "@#$!%&*")
     private static let edges = CharacterSet(charactersIn: ".,;:()[]{}\"'’“”?")
 
@@ -79,15 +75,18 @@ public enum SecretGuard {
         let range = NSRange(text.startIndex..., in: text)
         if wordPattern.firstMatch(in: text, options: [], range: range) != nil { return true }
         if shapes.contains(where: { $0.firstMatch(in: text, options: [], range: range) != nil }) { return true }
+        // One rule: every span the note cleaner would hide is a real address, or the note is refused. The money check
+        // sees a hidden span only as "[email address]", so it is blind to real addresses and nothing else.
+        for m in EmailPattern.hiding.matches(in: text, range: range) {
+            guard let r = Range(m.range, in: text), EmailPattern.isRealAddress(String(text[r])) else { return true }
+        }
+        // A word of mixed letters, digits and a symbol is a secret, unless the whole word is a real address.
         return text.split(whereSeparator: \.isWhitespace).contains { raw in
             let word = raw.trimmingCharacters(in: edges)
-            let whole = NSRange(word.startIndex..., in: word)
-            let isAddress = address.firstMatch(in: word, options: [], range: whole) != nil
-            if !isAddress && addressShaped.firstMatch(in: word, options: [], range: whole) != nil { return true }
             guard word.contains(where: \.isLetter), word.contains(where: \.isNumber), word.unicodeScalars.contains(where: symbols.contains) else {
                 return false
             }
-            return !isAddress
+            return !EmailPattern.isRealAddress(word)
         }
     }
 }
