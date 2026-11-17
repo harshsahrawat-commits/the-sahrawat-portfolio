@@ -405,7 +405,8 @@ final class DailyNewsTests: XCTestCase {
         switch (model, thinking?["type"]?.string) {
         case (_, nil), (_, "adaptive"): return true
         case ("claude-sonnet-5-5", "between_tools"): return upToHigh && thinking?.object?.count == 1
-        case ("claude-haiku-5-5", "disabled"), ("claude-sonnet-5", "disabled"), ("claude-opus-5", "disabled"): return upToHigh
+        case ("claude-haiku-5-5", "disabled"), ("claude-opus-5", "disabled"): return upToHigh
+        case ("claude-sonnet-5", "disabled"), ("claude-opus-4-8", "disabled"), ("claude-opus-4-7", "disabled"): return true
         default: return false   // Sonnet 5.5, Opus 5.5 and Fable 5.2 reject "disabled"; only Sonnet 5.5 has "between_tools"
         }
     }
@@ -425,6 +426,23 @@ final class DailyNewsTests: XCTestCase {
             XCTAssertNotNil(body["thinking"], "\(name) asks for no thinking up front")
         }
         XCTAssertEqual(brief["thinking"]?["type"]?.string, "between_tools")
+        // Each model's lowest setting, as the guide's table gives it (review of #81): Sonnet 5 takes "disabled" at any
+        // effort, Opus 5 at high or below.
+        func off(_ id: String, _ effort: String) -> String? {
+            var c = (ModelMix.fallbacks + [ModelMix.haiku, ModelMix.sonnet, ModelMix.opus, ModelMix.fable]).first { $0.id == id }!
+            c.effort = effort
+            return c.thinkingOff?["type"]?.string
+        }
+        XCTAssertEqual(off("claude-sonnet-5", "max"), "disabled")
+        XCTAssertEqual(off("claude-sonnet-5", "medium"), "disabled")
+        XCTAssertEqual(off("claude-opus-5", "high"), "disabled")
+        XCTAssertNil(off("claude-opus-5", "xhigh"))
+        XCTAssertEqual(off("claude-haiku-5-5", "low"), "disabled")
+        XCTAssertNil(off("claude-haiku-5-5", "max"))
+        XCTAssertEqual(off("claude-sonnet-5-5", "high"), "between_tools")
+        XCTAssertNil(off("claude-sonnet-5-5", "xhigh"))
+        XCTAssertNil(off("claude-opus-5-5", "low"))
+        XCTAssertNil(off("claude-fable-5-2", "low"))
         for choice in [ModelMix.haiku, ModelMix.sonnet, ModelMix.opus, ModelMix.fable] + ModelMix.fallbacks {
             for effort in ["low", "medium", "high", "xhigh", "max"] {
                 var c = choice; c.effort = effort
