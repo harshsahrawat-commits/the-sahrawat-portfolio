@@ -46,13 +46,13 @@ public enum ChangeTools {
     /// regarding how the assistant should count the records being changed before asking me first"). `what` is the
     /// app's own words for the change. Carrying out his Yes goes ahead, once `hold` has checked it is exactly that
     /// change. Notes are not records: they stay out of the change history, so they don't count.
-    static func pastLimit(_ name: String, _ input: ToolInput, _ ctx: AgentContext, records: Int = 1,
+    static func pastLimit(_ name: String, _ input: ToolInput, _ ctx: AgentContext, records: Int = 1, notSure: String? = nil,
                           what: () async throws -> String) async throws -> JSONValue? {
         if ctx.releasing != nil { return try await hold(name, input, ctx, question: "") }
         let done = ctx.tally.records
         guard done + records > SaveTools.manyAtOnce else { return nil }
         let question = "\(try await what())? The assistant has already changed \(done) record\(done == 1 ? "" : "s") for this question."
-        return try await hold(name, input, ctx, question: question)
+        return try await hold(name, input, ctx, question: question, notSure: notSure)
     }
 
     /// The id of a record that must exist, with the words that name it (from `column`).
@@ -73,7 +73,7 @@ public enum ChangeTools {
     /// `detail` is kept with the held change by the app (such as how many records the question counted) and is part of
     /// what is carried out on Yes; Claude's own input can't set it.
     static func hold(_ name: String, _ input: ToolInput, _ ctx: AgentContext, question: String,
-                     detail: [String: JSONValue] = [:]) async throws -> JSONValue? {
+                     detail: [String: JSONValue] = [:], notSure: String? = nil) async throws -> JSONValue? {
         if let releasing = ctx.releasing {
             // Carrying out a held change: it must be this tool, with exactly what was held.
             struct Row: Decodable { let tool: String; let input: JSONValue }
@@ -85,6 +85,10 @@ public enum ChangeTools {
             return nil
         }
         let stored = input.raw.merging(detail) { _, app in app }
+        // A "not sure" note goes into Needs you on Yes, so the card says so, in full: the same text the caller passes to
+        // `change`, which writes it.
+        var question = question
+        if let notSure { question += " It also puts a check in Needs you: \"\(notSure)\"." }
         let held = try await ctx.store.db.insert("held_changes", ["tool": .string(name), "input": .object(stored), "ask": .string(question)])
         ctx.changes.addHeld(held)
         return ["held": true, "changed": false, "held_id": .int(held), "question": .string(question),
@@ -117,7 +121,7 @@ public enum ChangeTools {
         let names = try await ReadTools.names(ctx)
         let owner = r.person.flatMap { names[$0] }
         let whose = owner.map { "\($0)'s" }
-        let name = "\"\((r.name ?? "").prefix(60))\""
+        let name = "\"\((r.name ?? ""))\""
         func money(_ v: Double?) -> String? { v.map { Money.full($0, paise: $0 != $0.rounded()) } }
         // %g never becomes a whole number, so a huge stored figure still reads as words.
         func plain(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(format: "%g", v) }
@@ -134,7 +138,7 @@ public enum ChangeTools {
             let owed = unread ? "the amount still owed not read yet" : money(r.amount).map { "\($0) still owed" }
             parts = ["the \(loanWords[r.sort ?? ""] ?? "loan") from \(name)", whose, owed, r.day.map { "ending \(Dates.long($0))" }]
         case "insurance":
-            let plan = r.number.map { " \"\($0.prefix(60))\"" } ?? ""
+            let plan = r.number.map { " \"\($0)\"" } ?? ""
             parts = ["the \(policyWords[r.sort ?? ""] ?? "insurance policy")\(plan) from \(name)", owner.map { "covering \($0)" },
                      money(r.amount).map { "cover \($0)" }, r.day.map { "ending \(Dates.long($0))" }]
         case "property":
@@ -156,7 +160,7 @@ public enum ChangeTools {
                      money(r.amount).map { "\($0) \(place.last == "in" ? "in" : "out")" },
                      place.first.map { "in the \($0) account\(masked.isEmpty ? "" : " \(masked)")" }, whose.map { "\($0)" }]
         default:
-            parts = ["\((r.name ?? "").prefix(60))\(r.day.map { " (\($0))" } ?? "")", owner.map { "for \($0)" }]
+            parts = ["\((r.name ?? ""))\(r.day.map { " (\($0))" } ?? "")", owner.map { "for \($0)" }]
         }
         return parts.compactMap { $0 }.joined(separator: ", ")
     }
@@ -199,15 +203,16 @@ public enum ChangeTools {
     ) { input, ctx in
         guard let action = try input.choice("action", ["add", "edit", "remove"]) else { throw ToolError.badInput("action is needed: add, edit or remove.") }
         let why = try reason(input)
-        let notSure = try input.string("not_sure")
+        let notSure = try input.string("not_sure").map { String($0.prefix(500)) }
         switch action {
         case "add":
-            guard let name = try input.string("name") else { throw ToolError.badInput("name is needed to add an item.") }
+            guard let typed = try input.string("name") else { throw ToolError.badInput("name is needed to add an item.") }
+            let name = String(typed.prefix(300))
             var values = try await watchValues(input, ctx)
             values["name"] = .string(name)
             if values["kind"] == nil { throw ToolError.badInput("kind is needed to add an item: \(WatchItem.kinds.map(\.key).joined(separator: ", ")).") }
-            if let ask = try await pastLimit("change_watchlist", input, ctx, what: {
-                "Add \"\(name.prefix(60))\" to the watchlist (\(try await watchWords(values, ctx, editing: false)))"
+            if let ask = try await pastLimit("change_watchlist", input, ctx, notSure: notSure, what: {
+                "Add \"\(name)\" to the watchlist (\(try await watchWords(values, ctx, editing: false)))"
             }) { return ask }
             let made = try await change(ctx, "Add to watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await tx.insert("watchlist", values)
@@ -216,10 +221,10 @@ public enum ChangeTools {
         case "edit":
             let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
             var values = try await watchValues(input, ctx, editing: true)
-            if let newName = try input.string("name") { values["name"] = .string(newName) }
+            if let newName = try input.string("name") { values["name"] = .string(String(newName.prefix(300))) }
             guard !values.isEmpty else { throw ToolError.badInput("Nothing to change: give at least one field.") }
-            if let ask = try await pastLimit("change_watchlist", input, ctx, what: {
-                "Change \(try await describe("watchlist", id: id, ctx: ctx) ?? "\"\(name.prefix(60))\"") on the watchlist: \(try await watchWords(values, ctx, editing: true))"
+            if let ask = try await pastLimit("change_watchlist", input, ctx, notSure: notSure, what: {
+                "Change \(try await describe("watchlist", id: id, ctx: ctx) ?? "\"\(name)\"") on the watchlist: \(try await watchWords(values, ctx, editing: true))"
             }) { return ask }
             let made = try await change(ctx, "Edit watchlist: \(name)", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await tx.update("watchlist", id: id, values)
@@ -229,7 +234,7 @@ public enum ChangeTools {
         default:
             let (id, name) = try await existing(input, table: "watchlist", column: "name", ctx: ctx)
             let item = try await describe("watchlist", id: id, ctx: ctx) ?? name
-            if let ask = try await hold("change_watchlist", input, ctx, question: "Remove \(item) from the watchlist?") { return ask }
+            if let ask = try await hold("change_watchlist", input, ctx, question: "Remove \(item) from the watchlist?", notSure: notSure) { return ask }
             let made = try await change(ctx, "Remove \(item) from the watchlist", reason: why, notSure: notSure, table: "watchlist") { tx in
                 try await Store.removeRows("watchlist", id: id, in: tx)
                 return nil
@@ -245,7 +250,8 @@ public enum ChangeTools {
         var parts: [String] = []
         for column in ["name", "kind", "code", "locality", "city", "note", "person_id", "target_price", "bought_on", "active"] {
             guard let v = values[column], editing || column != "name" else { continue }
-            let text = "\"\((v.string ?? "").prefix(40))\""
+            // In full: the Yes saves all of it, so the card shows all of it.
+            let text = "\"\(v.string ?? "")\""
             switch (column, v) {
             case ("person_id", .null): parts.append("now for the family")
             case ("person_id", _): parts.append("\(editing ? "now for" : "for") \(v.double.flatMap { names[Int($0)] } ?? "the family")")
@@ -328,7 +334,7 @@ public enum ChangeTools {
         }
         if let ask = try await pastLimit("settle_needs_you", input, ctx, what: {
             let how = ["ok": "checked and right", "fixed": "fixed", "dismissed": "not needing anything"][outcome] ?? outcome
-            return "Mark the Needs you item \"\(message.prefix(60))\" as \(how)"
+            return "Mark the Needs you item \"\(message)\" as \(how)"
         }) { return ask }
         let made = try await change(ctx, "Settled: \(message.prefix(80))", reason: why, table: "review_items") { tx in
             // Checked inside the change, so an item settled meanwhile is reported, not settled twice.
