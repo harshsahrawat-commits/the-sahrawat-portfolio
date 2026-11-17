@@ -52,7 +52,7 @@ public struct OutgoingCheck: Sendable {
 
     /// Personal details and amounts: every kind of text meets these.
     static let personal = compile([
-        (.email, #"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#),
+        (.email, EmailPattern.text),
         // A UPI id: "name@okaxis", with no dot after the @.
         (.email, #"[A-Z0-9._-]+@[A-Z]{2,}\b"#),
         (.pan, #"\b[A-Z]{5}\s?[0-9]{4}\s?[A-Z]\b"#),
