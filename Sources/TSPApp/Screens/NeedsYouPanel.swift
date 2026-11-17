@@ -112,11 +112,11 @@ struct NeedsCard: View {
         case .newsBrief:
             Button("Read") { app.sheet = .brief }.buttonStyle(.smallInk)
             Button("Hide") {
-                app.perform { if let latest = await DailyNews.latestBrief(app.engine.db) { try await DailyNews.markRead(app.engine.db, day: latest.day) } }
+                app.perform { try await DailyNews.hideBrief(app.engine.db, cardID: item.id) }
             }.buttonStyle(.smallPlain)
         case .newsItem:
             Button("Read") {
-                Task { if let item = await DailyNews.item(app.engine.db, id: item.refId!), let url = URL(string: item.link) { NSWorkspace.shared.open(url) } }
+                Task { if let item = await DailyNews.item(app.engine.db, id: item.refId!), let url = DailyNews.webURL(item.link) { NSWorkspace.shared.open(url) } }
             }.buttonStyle(.smallInk)
             Button("Hide") { app.perform { try await DailyNews.hide(app.engine.db, item: item.refId!) } }.buttonStyle(.smallPlain)
             Button("Ask about this") { app.askAbout(news: item.refId!) }.buttonStyle(.smallPlain)

@@ -31,7 +31,7 @@ struct BriefSheet: View {
                                 Text(line.text).font(.tsp(14.5, 650)).fixedSize(horizontal: false, vertical: true)
                                 ForEach(line.items, id: \.id) { item in
                                     Button {
-                                        if let url = URL(string: item.link) { NSWorkspace.shared.open(url) }
+                                        if let url = DailyNews.webURL(item.link) { NSWorkspace.shared.open(url) }
                                     } label: {
                                         HStack(spacing: 6) {
                                             Icon(name: "doc", size: 13)
@@ -39,6 +39,7 @@ struct BriefSheet: View {
                                         }
                                     }
                                     .buttonStyle(.plain).foregroundStyle(Color.muted)
+                                    .disabled(DailyNews.webURL(item.link) == nil)
                                     .help(item.link)
                                 }
                             }

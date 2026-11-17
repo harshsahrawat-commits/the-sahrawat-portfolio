@@ -382,20 +382,24 @@ final class AppState: ObservableObject {
         busy = force ? "Checking prices and mail" : nil
         let result = await engine.runDaily(force: force)
         busy = nil
-        // The daily news (build step 8) joins the end of the daily job, once a day after 7 AM India time. It runs only
-        // while the assistant is on: the sample family for now, offline; real data once the live check is done.
-        if assistantOn {
-            let news = sampleMode ? DailyNews.sample(db: engine.db)
-                : DailyNews(db: engine.db, secrets: engine.secrets, feeds: NewsFeeds(db: engine.db), guardCheck: Spending.guardCheck(engine.db),
-                            notes: { [engine] in (try? await engine.memory?.current()) ?? [] })
-            let attempt = await news.runIfDue()
-            if attempt == .ran || attempt == .gaveUp { await afterChange() }
-        }
         if let result {
             var bits: [String] = []
             if let p = result.prices, p.funds + p.stocks > 0 { bits.append("\(p.funds + p.stocks) prices updated") }
             if let m = result.mail, m.documents > 0 { bits.append("\(m.documents) new from mail") }
             await afterChange(bits.isEmpty ? (force ? "Everything is up to date" : nil) : bits.joined(separator: " · "))
+        }
+        // The daily news (build step 8) follows the daily job in a task of its own, so the prices and mail result shows
+        // without waiting for it; it runs once a day after 7 AM India time, one run at a time. Like the scheduled check,
+        // it shows nothing while locked. It runs only while the assistant is on: the sample family for now, offline;
+        // real data once the live check is done.
+        if assistantOn {
+            let news = sampleMode ? DailyNews.sample(db: engine.db)
+                : DailyNews(db: engine.db, secrets: engine.secrets, feeds: NewsFeeds(db: engine.db), guardCheck: Spending.guardCheck(engine.db),
+                            notes: { [engine] in (try? await engine.memory?.current()) ?? [] })
+            Task {
+                let attempt = await news.runIfDue()
+                if attempt == .ran || attempt == .gaveUp { await afterChange() }
+            }
         }
     }
 

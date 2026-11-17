@@ -425,8 +425,8 @@ public enum ReadTools {
         // The daily briefs in the same days, so a question about last week can be answered from them too.
         struct Saved: Decodable { let day: String; let text: String }
         let saved = name != nil ? [] : try await ctx.store.db.rows(Saved.self, """
-        select day::text as day, text from daily_briefs where day > current_date - $1::int order by day desc limit 14
-        """, [.int(days)])
+        select day::text as day, text from daily_briefs where day > $1::date - $2::int and day <= $1::date order by day desc limit 14
+        """, [.text(ctx.today), .int(days)])
         let briefs: [JSONValue] = saved.compactMap { b in
             guard let brief = try? JSONDecoder().decode(DailyNews.Brief.self, from: Data(b.text.utf8)) else { return nil }
             return ["day": .string(b.day), "headline": .string(brief.headline), "lines": .array(brief.lines.map { .string($0.text) })]
