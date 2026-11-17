@@ -313,11 +313,19 @@ public enum ReadTools {
             }
             note = "Things the family is thinking of buying. Items for the family show for each person. buy_at and last_price are as typed on the Watchlist page, which shows them in rupees."
         case "needs_you":
+            // A look-again card's title is a note's words: they go with any email address hidden, as wherever a note goes.
+            let notes = Dictionary(((try? await ctx.engine.memory?.current()) ?? []).map { ($0.noteId, $0.body) }, uniquingKeysWith: { a, _ in a })
             for n in await ctx.engine.needsYou() {
                 // A mailbox or sender card names an email address: it stays on the Mac.
                 let mail = n.kind == .mailbox || n.kind == .sender
+                var title = n.title
+                if n.kind == .lookAgain {
+                    // A note gone since the list was made is left out.
+                    guard let body = n.refId.flatMap({ notes[$0] }) else { continue }
+                    title = LookAgain.forClaude(body)
+                }
                 // Only a "not sure" item can be settled by the assistant; its review_id names it.
-                items.append(["kind": .string(n.kind.rawValue), "title": .string(n.title), "detail": mail ? .null : .text(n.detail),
+                items.append(["kind": .string(n.kind.rawValue), "title": .string(title), "detail": mail ? .null : .text(n.detail),
                               "review_id": n.kind == .notSure ? .int(n.refId) : .null])
             }
             note = "Needs you is one list for the whole family, not split by person."

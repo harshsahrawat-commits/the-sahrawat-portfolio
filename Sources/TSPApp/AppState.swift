@@ -387,6 +387,9 @@ final class AppState: ObservableObject {
             if let p = result.prices, p.funds + p.stocks > 0 { bits.append("\(p.funds + p.stocks) prices updated") }
             if let m = result.mail, m.documents > 0 { bits.append("\(m.documents) new from mail") }
             await afterChange(bits.isEmpty ? (force ? "Everything is up to date" : nil) : bits.joined(separator: " · "))
+        } else {
+            // Nothing came in, but a new day may have begun: cards that go by the day (a note's day to look again) show.
+            await reloadNeeds()
         }
         // The daily news (build step 8) follows the daily job in a task of its own, so the prices and mail result shows
         // without waiting for it; it runs once a day after 7 AM India time, one run at a time. Like the scheduled check,
@@ -408,6 +411,19 @@ final class AppState: ObservableObject {
         Task {
             guard let item = await DailyNews.item(engine.db, id: id) else { return }
             Self.askModel.draft = "About this news from \(item.source): \"\(item.title)\". "
+            UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
+        }
+    }
+
+    /// "Ask about this" on a look-again card: the Ask tab opens with the note's words in the question box, ready to finish.
+    func askAbout(note id: Int) {
+        Task {
+            guard let note = try? await engine.memory?.current().first(where: { $0.noteId == id }) else {
+                show("That note isn't there any more.")
+                await reloadNeeds()
+                return
+            }
+            Self.askModel.draft = LookAgain.askDraft(note.body)
             UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
