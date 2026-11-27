@@ -59,6 +59,41 @@ When unsure, treat a change as on the list.
 
 This list was a "your go first" list on trial from 2026-11-11 (Harsh: "Let's have the "your go first" list stay for a couple of days. If we think anything needs to be changed, we'll change it. Otherwise, if everything goes smoothly, then we'll switch to automatic merge."). Rule one replaced the go on 2026-11-13.
 
+<!-- portable-workflow-rules-start -->
+## Working rules (apply in every project)
+
+These are the owner's development-workflow habits. A project's own CLAUDE.md may add to them or be stricter; it never needs to repeat them.
+
+
+Also copy these rules into this project's instructions, word for word.
+
+- **Choose the model for the job, latest generation only, following Anthropic's guide "Which Claude model should you build with?" (claude.dev, 9 November 2026).** Everyday building runs on Opus 5.5 at medium, and at high for hard work. A well-scoped fix or a change built to a clear spec runs on Sonnet 5.5 at medium. Routine review runs on Sonnet 5.5 at medium; a sensitive change is reviewed on Opus 5.5 at high. Subagents that search files, read logs or summarise run on Haiku 5.5 or Sonnet 5.5. Fable 5.2 is for a major migration, a large refactor or architecture planning. Code edits and judgment calls stay on the main model. Effort never goes above high: if high is not enough, try the next model up at a lower effort. Check the guide and the model ids against Anthropic's docs before changing this line.
+- **Never switch model inside a running session.** A different model means a fresh session with a short written hand-over.
+- **Brief precisely and keep context lean.** Every turn re-reads the whole context, so a precise, well-scoped brief and a short session cost less than a long wandering one.
+- **Small pull requests, one goal each.** The description says what changed, why, and how it was checked.
+- **Combine small changes of the same kind that could each be reverted on their own** (for example several small bug fixes in one area) into one pull request, up to about 400 changed lines and 15 files. Never mix refactors with behaviour changes. A database migration always goes in its own pull request. A combined pull request that fails its checks is split, not retried. The reason: fewer check runs and fewer review rounds (Google small-change guide; SmartBear/Cisco study on 200-400 lines per review; GitLab and Stripe on shipping migrations alone; the owner, 27 November 2026).
+- **Review once per pull request, on the version to be merged.** Not after each edit. It runs again only when the pull request changes after its review, and then reads only what changed.
+- **The builder checks its own change once before opening the pull request** (`/code-review high`, always typing the level), and a reader that did not write the change reviews it before it merges. The proof a merge needs is a clean review of the head commit and green required checks on that same commit; merge locked to that commit (`gh pr merge --match-head-commit <sha>`).
+- **Three rounds that leave a finding unsettled go to the owner.** After four reviews of one pull request, a further finding that is a rare corner case becomes a GitHub issue and does not hold the merge, unless it touches a sensitive area the project names (sign-in, who can see what, payments, personal data); those still stop the merge.
+- **Keep building while you wait.** When an open pull request waits for checks or a review, work on the next independent piece on a branch stacked on it. Nobody sits idle behind a queue. If a session can push to only one branch, hand the independent work to a sibling session.
+- **Sensitive areas are named by each project** (for example the database, signing in, payments, personal data, CI workflows). Those get the stronger reviewer and the owner's approval where the project says so.
+- **Fresh session after a group of four to six pull requests.** Write a short hand-over (what merged, what comes next, open issues, files to read first) and continue in a new session, because every turn re-reads the whole history.
+- **Every problem found becomes an issue.** Search first; add to an existing one rather than duplicate. Close it only when fully done, naming the pull request and the evidence.
+- **Documentation says what is true.** A change that alters a documented rule or design updates that document in the same pull request, and finished plans are deleted.
+- **Read current documentation before using a library, SDK or API** (Context7 or the vendor's docs), not remembered behaviour.
+- **Explain to the owner as to a product manager:** the everyday picture and what it means for users first, technical terms named and briefly explained beside it. One step at a time; one next step when asked what comes next. Never put a secret in a command's output.
+- **Plan before starting (sort work into parallel, in order, and Mac).** When a plan is chosen, list its tasks and mark each one. *Parallel:* it needs no result from another task, and it changes no file or database table that another running task changes; start all of these at once, each in its own thread or session. *In order:* it needs another task's result, or it touches the same files or tables; start it only when that task has merged. *Local machine:* it needs the owner's computer (local checks, browser walk-throughs, migrations); these run one at a time, in the order they become ready, and never stop cloud work from going ahead. Only one database change is in flight at a time. Start a new thread only when it has at least one pull request of work. Before starting, post the list with its marks in one message (the owner, 28 November 2026).
+- **Check before asking.** Before asking the owner any product question, search project memory, the conversation so far, and the owner's saved history (such as Supermemory) for anything already said that answers it, even in different words. If earlier answers exist, use the newest one, checked by date, and say where it came from. Ask only what is still open, and say what the sources already show (the owner, 28 November 2026).
+
+### Where this repository's own rules are stricter (they win over the block above)
+
+- Reviewer strength: for a sensitive change, `docs/code-review.md` starts the second reviewer on `--model opus --effort xhigh`, never weaker. That command keeps its extra high effort; the block's "effort never goes above high" and "Sonnet 5.5 for routine review" do not lower it.
+- Merging: after three rounds a finding goes to Harsh, and any finding stops a merge. The "after four reviews, a rare corner case becomes an issue" line above does not apply here (Harsh, 2026-11-14: "Never loosen a merge rule or an approval this repository already has."). `swift build` and `swift test` must also pass before a merge.
+- Size: a pull request stays well under 1,000 changed lines, and a combined one up to about 400 changed lines and 15 files; both limits hold.
+- Memory searches ("Check before asking"): search Supermemory only in the namespace `finance_platform_main`, and read no other space unless Harsh asks in the current conversation (see "Memory rules").
+- Issues: every problem found becomes an issue, as the block says. The `docs/code-review.md` list (a leak, a password, a money error) is the minimum that always gets an issue, not a limit.
+- Self-check: the block's check with `/code-review high` before opening a pull request applies outside a project too; it is stricter than "no separate self-check" in the steps above and in `docs/code-review.md`.
+
 ## Code review
 
 The review rules are `docs/code-review.md`: when a review runs, who reviews in each place Claude Code works, what a reviewer may report, the reviewer's steps and the proof a merge needs. It is imported here so that every session, every reviewer and the `/code-review` command read it in full:
