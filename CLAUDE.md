@@ -89,9 +89,10 @@ Also copy these rules into this project's instructions, word for word.
 
 - Reviewer strength: for a sensitive change, `docs/code-review.md` starts the second reviewer on `--model opus --effort xhigh`, never weaker. That command keeps its extra high effort; the block's "effort never goes above high" and "Sonnet 5.5 for routine review" do not lower it.
 - Merging: after three rounds a finding goes to Harsh, and any finding stops a merge. The "after four reviews, a rare corner case becomes an issue" line above does not apply here (Harsh, 2026-11-14: "Never loosen a merge rule or an approval this repository already has."). `swift build` and `swift test` must also pass before a merge.
-- Size: a pull request stays well under 1,000 changed lines, and a combined one up to about 400 changed lines and 15 files; both limits hold. A combined pull request of small same-kind fixes counts as one goal. A change on the "look closer" list is never combined with other changes.
+- Size: a pull request stays well under 1,000 changed lines, and a combined one up to about 400 changed lines and 15 files; both limits hold.
 - Memory searches ("Check before asking"): search Supermemory only in the namespace `finance_platform_main`, and read no other space unless Harsh asks in the current conversation (see "Memory rules").
-- Issues: "every problem found becomes an issue" still follows `docs/code-review.md`, where a bug further out than the diff is named in the summary and only a leak, a password or a money error also gets an issue.
+- Issues: every problem found becomes an issue, as the block says. The `docs/code-review.md` list (a leak, a password, a money error) is the minimum that always gets an issue, not a limit.
+- Self-check: the block's check with `/code-review high` before opening a pull request applies outside a project too; it is stricter than "no separate self-check" in the steps above and in `docs/code-review.md`.
 
 ## Code review
 
