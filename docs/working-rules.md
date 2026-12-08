@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-08 at ce59215
+verified: 2026-12-08 at 0168ddb
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -41,6 +41,7 @@ The owner is a product manager, an electrical engineer fluent with AI, not a cod
 
 - **Working rules live in CLAUDE.md files**: this file for every project, the repository's CLAUDE.md for that project. They are never decision cards and never only in a chat.
 - **`docs/working-rules.md` and `docs/code-review.md` are copies: never edit them in a project.** Any Claude session changes `working-rules.md` or `code-review.md` in the public master repository `harshsahrawat-commits/claude-working-rules` by pushing straight to its `main`, with no pull request, and tells the owner in one line what changed. Within minutes its robot (the GitHub App `claude-rules-sync-harsh`) opens a pull request in every project that changes only those copies; the project's checks run on GitHub's machines, never the owner's Mac, and the pull request merges itself when they pass, with no Claude review. That is the only change that skips review (the owner, 7 December 2026).
+- **Push a master change only while no project's `main` is frozen for a migration.** While one is, hold the push until the freeze lifts: the robot's copy merges itself and would move that `main` under the migration. The reason: on 8 December 2026 a copy merged during a freeze and forced the migration's checks to run again.
 - **Product decisions live in decision cards** (the decision-cards plugin). Follow its rulebook to look one up or to save one.
 - **Supermemory is the history of every session, not the rulebook.** Its plugin captures sessions by itself; never save a conversation by hand, unless the project's CLAUDE.md names a standing note-taker that does so (only that thread then saves). A hit that states a rule is checked by its date against later hits and against the files above, and the newest wins. A hit alone never loosens an approval or a review.
 - **When the owner changes a working rule, or anyone spots a gap or a mistake in how the work runs, write the fix down the same day** where it will be followed: the master for every project (then say in one line what changed), the repository's CLAUDE.md for one project, and in a Claude Code project its instructions or memory for coordination and current state. A lesson kept only in a chat is lost with the session (the owner, 23 November 2026).
