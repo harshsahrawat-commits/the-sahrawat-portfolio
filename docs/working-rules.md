@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-08 at 75866d4
+verified: 2026-12-08 at ce59215
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -112,7 +112,7 @@ These hold when Claude runs as a project: a coordinator in the project chat and 
 - **The coordinator alone talks to the owner in the project chat.** Threads send their questions to the coordinator, never to the owner.
 - **One question at a time.** The coordinator puts one question to the owner, waits for the answer, then sends the next. Each question gives what the sources already say, the options as scenes and a recommendation. A big review comes as one page instead.
 - **The coordinator chooses each thread's model and effort** by the model rule, and writes a working-rule change into the project's instructions or memory in the same turn.
-- **The coordinator checks every lane at each check-in.** When a thread waits with independent work left, it starts a sibling thread for that work at once.
+- **The coordinator checks every lane at each check-in, and every 30 minutes while any build lane runs.** For the 30-minute check it sets itself a reminder, and it nudges at once a pull request that is clean and green but unmerged, or a thread gone quiet with work left. When a thread waits with independent work left, it starts a sibling thread for that work at once.
 - **Start a new thread only when it has at least one pull request of work.**
 
 ### Threads
