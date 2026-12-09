@@ -15,8 +15,7 @@
   "nightly_local_time": "21:00",
   "announce_map": true,
   "opened_by_project_prefixes": [
-    "Finance platform, Thread",
-    "Finance platform,"
+    "Finance platform, Thread"
   ],
   "owner_check_field": "checked_by_owner",
   "label_list_version": 1,
