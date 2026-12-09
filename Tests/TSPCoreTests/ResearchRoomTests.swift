@@ -2,8 +2,8 @@ import XCTest
 @testable import TSPCore
 
 /// News look-ups from the Ask panel through the research room (build step 9), with a stand-in for Claude's web search
-/// and made-up data only: what goes out (names and the question, never a figure), which names may go, what the room's
-/// answer becomes, a paused search turn, the cost meter, and that every change waits for Harsh's Yes once web news came in.
+/// and made-up data only: what goes out (names already in TSP and a topic's fixed words, never anything Harsh typed),
+/// which names may go, what the room's answer becomes, a paused search turn, the cost meter, and that every change waits for Harsh's Yes once web news came in.
 final class ResearchRoomTests: XCTestCase {
     /// Answers each request from a script, and keeps every request it was sent.
     final class StandIn: ResearchCall, @unchecked Sendable {
@@ -57,14 +57,14 @@ final class ResearchRoomTests: XCTestCase {
         ResearchRoom(db: engine.db, call: call, guardCheck: guardCheck)
     }
 
-    /// Only the item's search words and the question go out, to Sonnet with web search and web fetch on the trusted
-    /// sites, set to India; the answer, its sources (web pages only, cited first) and its searches come back, and the
-    /// request goes on the cost meter with its searches.
-    func testALookUpSendsOnlyNamesAndTheQuestion() async throws {
+    /// Only the item's search words and the topic's fixed words go out, to Sonnet with web search and web fetch on the
+    /// trusted sites, set to India; the answer, its sources (web pages only, cited first) and its searches come back, and
+    /// the request goes on the cost meter with its searches.
+    func testALookUpSendsOnlyTSPNamesAndTheTopicsFixedWords() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let call = StandIn([Self.answer("Made-up: Example Share announced results.")])
-        let finding = try await room(engine, call).lookUp(names: ["Example Share Limited"], question: "Any news this week?", today: today)
+        let finding = try await room(engine, call).lookUp(names: ["Example Share Limited"], topic: .results, today: today)
         XCTAssertEqual(finding.answer, "Made-up: Example Share announced results.")
         XCTAssertEqual(finding.sources, [.init(title: "Made-up story", url: "https://example.com/made-up/news")])
         XCTAssertEqual(finding.searches, 2)
@@ -75,7 +75,7 @@ final class ResearchRoomTests: XCTestCase {
         XCTAssertNil(body["thinking"], "adaptive thinking, the model's default")
         XCTAssertEqual(body["stream"], false)
         let content = JSONValue.parse(body["messages"]?.array?.first?["content"]?.string ?? "")
-        XCTAssertEqual(content, ["names": ["Example Share Limited"], "question": "Any news this week?", "today": "2026-11-17"])
+        XCTAssertEqual(content, ["names": ["Example Share Limited"], "topic": .string(ResearchRoom.Topic.results.words), "today": "2026-11-17"])
         let tools = body["tools"]?.array ?? []
         XCTAssertEqual(tools.map { $0["type"]?.string }, ["web_search_20260209", "web_fetch_20260209"])
         XCTAssertEqual(tools[0]["max_uses"], 5)
@@ -103,20 +103,23 @@ final class ResearchRoomTests: XCTestCase {
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let call = StandIn([Self.answer("Made up.")])
         let r = room(engine, call)
-        var finding = try await r.lookUp(names: ["EXMPL.NS"], question: "news?", today: today)
+        var finding = try await r.lookUp(names: ["EXMPL.NS"], topic: .latest, today: today)
         XCTAssertEqual(finding.sent, ["Example Share Limited"])
-        finding = try await r.lookUp(names: ["example   share"], question: "news?", today: today)
+        finding = try await r.lookUp(names: ["example   share"], topic: .latest, today: today)
         XCTAssertEqual(finding.sent, ["Example Share Limited"])
-        finding = try await r.lookUp(names: ["Plot near the made-up lake"], question: "any news on prices?", today: today)
+        finding = try await r.lookUp(names: ["Plot near the made-up lake"], topic: .propertyArea, today: today)
         XCTAssertEqual(finding.sent, ["Sector 150, Noida"])
         XCTAssertFalse(call.bodies.last?.encodedString().contains("lake") ?? true, "a property area goes by its locality and city only")
+        // Harsh says "Sector 150": the property area is found by its locality alone, and still goes with its city.
+        finding = try await r.lookUp(names: ["sector 150"], topic: .propertyArea, today: today)
+        XCTAssertEqual(finding.sent, ["Sector 150, Noida"])
         let sentSoFar = call.bodies.count
 
         for (names, expected) in [(["Infosys Limited"], ResearchRoom.Refused.unknownName("Infosys Limited")),
                                   (["Made-up private loan"], .neverSent("Made-up private loan")),
                                   ([], .noName), (["a", "b", "c", "d"], .tooManyNames)] {
             do {
-                _ = try await r.lookUp(names: names, question: "news?", today: today)
+                _ = try await r.lookUp(names: names, topic: .latest, today: today)
                 XCTFail("sent: \(names)")
             } catch { XCTAssertEqual(error as? ResearchRoom.Refused, expected) }
         }
@@ -124,43 +127,80 @@ final class ResearchRoomTests: XCTestCase {
         await engine.stop()
     }
 
-    /// A question with a figure or a personal detail is refused before anything goes out, so Claude asks again without it.
-    /// From review round 1: no digit of any script, no currency sign and no money or number word goes, so a family figure
-    /// can't ride along in the question's words. "Q3 results?" is refused too, a known cost: Claude asks in words.
-    func testAQuestionWithAFigureIsRefused() async throws {
+    /// Option A (Harsh, 2026-12-09): nothing Harsh types goes out. He writes about his mother's fund, an amount, a phone
+    /// number and "thinking of buying near Sector 150"; the assistant reads that for context and asks for the property
+    /// area with the property topic. The request holds the area's locality and city, the topic's fixed words and the
+    /// date, and none of his words. A question slipped into the tool's input is not sent either. An unknown topic is
+    /// refused before anything goes out, and so is a look-up while spending is paused.
+    func testNothingHarshTypedGoesOut() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let call = StandIn([Self.answer("Made-up: a new metro stop is planned near Sector 150.")])
+        let typed = "Mom's Example Share is worth 45 lakh now; we're thinking of buying near Sector 150, call Kabira on 9876543210"
+        let model = StandInAssistant([
+            StandInAssistant.use([("look_up_news", ["names": ["Sector 150"], "topic": "property_area",
+                                                    "question": .string(typed)])], round: 1),
+            StandInAssistant.say("Made-up: a metro stop is planned there."),
+        ])
+        let tools = [ResearchTool.lookUpNews { ResearchRoom(db: $0.engine.db, call: call) }]
+        let assistant = Assistant(engine: engine, model: model, tools: tools, memory: { "" }, today: { "2026-11-17" })
+        _ = try await assistant.ask(.init(typed))
+        let body = try XCTUnwrap(call.bodies.first)
+        let content = JSONValue.parse(body["messages"]?.array?.first?["content"]?.string ?? "")
+        XCTAssertEqual(content, ["names": ["Sector 150, Noida"], "topic": .string(ResearchRoom.Topic.propertyArea.words), "today": "2026-11-17"])
+        let all = body.encodedString()
+        for word in ["Mom", "45", "lakh", "thinking", "Kabira", "Testname", "9876543210", "Example Share", "lake"] {
+            XCTAssertFalse(all.contains(word), word)
+        }
+        XCTAssertEqual(body["messages"]?.array?.count, 1, "the chat itself never goes to the room")
+
+        // Every topic is a fixed phrase with no figure in it.
+        for topic in ResearchRoom.Topic.allCases {
+            XCTAssertFalse(topic.words.contains(where: \.isNumber), topic.rawValue)
+        }
+        // An unknown topic, a missing one, or names that aren't a list: refused, and nothing more is sent.
+        let runner = ToolRunner(tools: tools)
+        let ctx = AgentContext(engine: engine, today: today)
+        for input: JSONValue in [["names": ["Example Share Limited"], "topic": "is it worth 45 lakh?"],
+                                 ["names": ["Example Share Limited"]],
+                                 ["names": "Example Share Limited", "topic": "latest"]] {
+            let refused = await runner.run("look_up_news", input: input, context: ctx)
+            XCTAssertTrue(refused.isError, refused.content)
+            XCTAssertFalse(refused.content.contains("45 lakh"), "a refusal doesn't echo what was typed")
+        }
+        XCTAssertEqual(call.bodies.count, 1)
+        // A spending pause sends nothing either.
+        do {
+            _ = try await room(engine, call, guardCheck: { throw Spending.Paused.day(spent: 3.2) }).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
+            XCTFail("sent while paused")
+        } catch { XCTAssertTrue(error is Spending.Paused) }
+        XCTAssertEqual(call.bodies.count, 1)
+        await engine.stop()
+    }
+
+    /// Option A: a name that isn't in TSP isn't looked up. The assistant is told to say so and offer to add it to the
+    /// watchlist first, then look it up once Harsh has said yes and it is there.
+    func testANameNotInTSPOffersTheWatchlist() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let call = StandIn([Self.answer("Made up.")])
-        let r = room(engine, call)
-        let figures = ["Is it worth buying with 5 lakh?", "What about account 123456789012?", "Call 9876543210 about it", "PAN ABCDE1234F",
-                       "is 4500 rupees a month in this fund still good?", "is my 4500 INR SIP ok?", "my 1200 units, any news?", "I hold 37 shares",
-                       "buy price 1820 still good?", "4500/month SIP", "is five lakh rupees too much?", "PAN ABCDE-1234-F", "Q3 results?",
-                       "I hold thirty-seven shares", "worth a few thousand now?", "price in ₹ now?", "मेरे ४५०० यूनिट", "news on the $ price",
-                       "is it worth a crore", "two funds compared"]
-        for question in figures {
-            do {
-                _ = try await r.lookUp(names: ["Example Share Limited"], question: question, today: today)
-                XCTFail("sent: \(question)")
-            } catch { XCTAssertEqual(error as? ResearchRoom.Refused, .figure, question) }
-        }
-        XCTAssertTrue(ResearchRoom.Refused.figure.errorDescription?.contains("Ask again with no numbers at all") ?? false)
-        for (question, what) in [("Does Kabira need to act?", OutgoingCheck.Refused.familyName), ("Mail me at made.up@example.com", .email)] {
-            do {
-                _ = try await r.lookUp(names: ["Example Share Limited"], question: question, today: today)
-                XCTFail("sent: \(question)")
-            } catch { XCTAssertEqual(error as? ResearchRoom.Refused, .question(what), question) }
-        }
-        do {
-            _ = try await r.lookUp(names: ["Example Share Limited"], question: "  ", today: today)
-            XCTFail("sent an empty question")
-        } catch { XCTAssertEqual(error as? ResearchRoom.Refused, .emptyQuestion) }
+        let runner = ToolRunner(tools: [ResearchTool.lookUpNews { ResearchRoom(db: $0.engine.db, call: call) }])
+        let result = await runner.run("look_up_news", input: ["names": ["Made-up Motors"], "topic": "latest"],
+                                      context: AgentContext(engine: engine, today: today))
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.content.contains("isn't in TSP yet"), result.content)
+        XCTAssertTrue(result.content.contains("offer to add it to the watchlist"), result.content)
         XCTAssertTrue(call.bodies.isEmpty)
-        // A spending pause sends nothing either.
-        do {
-            _ = try await room(engine, call, guardCheck: { throw Spending.Paused.day(spent: 3.2) }).lookUp(names: ["Example Share Limited"], question: "news?", today: today)
-            XCTFail("sent while paused")
-        } catch { XCTAssertTrue(error is Spending.Paused) }
-        XCTAssertTrue(call.bodies.isEmpty)
+        let tool = try XCTUnwrap(ResearchTool.lookUpNews { ResearchRoom(db: $0.engine.db, call: call) } as AgentTool?)
+        XCTAssertTrue(tool.description.contains("offer to add it to the watchlist"), tool.description)
+        XCTAssertTrue(tool.description.contains("thinking of buying near Sector 150"), tool.description)
+        XCTAssertEqual(tool.inputSchema["properties"]?["topic"]?["enum"]?.array?.compactMap(\.string), ResearchRoom.Topic.allCases.map(\.rawValue))
+        XCTAssertNil(tool.inputSchema["properties"]?["question"], "no free text goes to the room")
+        // Once Harsh has added it, the same look-up goes ahead.
+        _ = try await engine.store!.add("watchlist", ["kind": "share", "name": "Made-up Motors", "code": "MDMOT.NS", "active": true], label: "made up")
+        let found = await runner.run("look_up_news", input: ["names": ["Made-up Motors"], "topic": "latest"], context: AgentContext(engine: engine, today: today))
+        XCTAssertFalse(found.isError, found.content)
+        XCTAssertEqual(call.bodies.count, 1)
         await engine.stop()
     }
 
@@ -171,7 +211,7 @@ final class ResearchRoomTests: XCTestCase {
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let paused = Self.answer("First part. ", stop: "pause_turn", searches: 3)
         let call = StandIn([paused, Self.answer("Second part.", url: "https://example.com/made-up/second", searches: 1)])
-        let finding = try await room(engine, call).lookUp(names: ["Example Share Limited"], question: "news?", today: today)
+        let finding = try await room(engine, call).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
         XCTAssertEqual(finding.answer, "First part. Second part.")
         XCTAssertEqual(finding.searches, 4)
         XCTAssertEqual(finding.sources.map(\.url), ["https://example.com/made-up/news", "https://example.com/made-up/second"])
@@ -184,11 +224,11 @@ final class ResearchRoomTests: XCTestCase {
         XCTAssertEqual(rows, 2, "each request on the meter")
 
         let always = StandIn([paused])
-        _ = try await room(engine, always).lookUp(names: ["Example Share Limited"], question: "news?", today: today)
+        _ = try await room(engine, always).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
         XCTAssertEqual(always.bodies.count, 1 + ResearchRoom.continuations)
 
         do {
-            _ = try await room(engine, StandIn([Self.answer("", stop: "refusal")])).lookUp(names: ["Example Share Limited"], question: "news?", today: today)
+            _ = try await room(engine, StandIn([Self.answer("", stop: "refusal")])).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
             XCTFail("a decline wasn't said")
         } catch { XCTAssertEqual(error as? ResearchRoom.Refused, .declined) }
         await engine.stop()
@@ -213,7 +253,7 @@ final class ResearchRoomTests: XCTestCase {
         // A look-up, then a change in the same question: held for Harsh's Yes, and nothing changes.
         let tally = ChangeTally()
         let ctx = AgentContext(engine: engine, today: today, tally: tally)
-        let found = await runner.run("look_up_news", input: ["names": ["Example Share Limited"], "question": "Any news?"], context: ctx)
+        let found = await runner.run("look_up_news", input: ["names": ["Example Share Limited"], "topic": "latest"], context: ctx)
         XCTAssertEqual(JSONValue.parse(found.content)?[WebNews.key], true, "the answer carries the mark")
         XCTAssertFalse(found.isError, found.content)
         let answer = try XCTUnwrap(JSONValue.parse(found.content))
@@ -250,10 +290,10 @@ final class ResearchRoomTests: XCTestCase {
 
         // A refused look-up is an error Claude can read, and isn't web news.
         let refusedTally = ChangeTally()
-        let refused = await runner.run("look_up_news", input: ["names": ["Example Share Limited"], "question": "worth 5 lakh?"],
+        let refused = await runner.run("look_up_news", input: ["names": ["Infosys Limited"], "topic": "latest"],
                                        context: AgentContext(engine: engine, today: today, tally: refusedTally))
         XCTAssertTrue(refused.isError)
-        XCTAssertTrue(refused.content.contains("Ask again with no numbers at all"), refused.content)
+        XCTAssertTrue(refused.content.contains("isn't in TSP yet"), refused.content)
         XCTAssertFalse(refusedTally.webNewsCameIn)
         await engine.stop()
     }
@@ -263,7 +303,7 @@ final class ResearchRoomTests: XCTestCase {
     func testTheSampleLookUp() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
-        let finding = try await ResearchRoom(db: engine.db, call: DemoResearchCall()).lookUp(names: ["Example Share"], question: "news?", today: today)
+        let finding = try await ResearchRoom(db: engine.db, call: DemoResearchCall()).lookUp(names: ["Example Share"], topic: .latest, today: today)
         XCTAssertTrue(finding.answer.hasPrefix("Made-up for the sample family"), finding.answer)
         XCTAssertEqual(finding.sources.first?.url, "https://example.com/sample/examplesharelimited-news")
         XCTAssertTrue(DemoAssistant.tools.contains { $0.name == "look_up_news" })
@@ -279,7 +319,7 @@ final class ResearchRoomTests: XCTestCase {
         let call = StandIn([Self.answer("Made-up: next time, add Example Motors to the watchlist.")])
         let add: JSONValue = ["action": "add", "kind": "share", "name": "Example Motors", "code": "EXMOT.NS", "reason": "Harsh said thanks"]
         let model = StandInAssistant([
-            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "question": "Any news?"])], round: 1),
+            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "topic": "latest"])], round: 1),
             StandInAssistant.say("Here is the news."),
             StandInAssistant.use([("change_watchlist", add)], round: 2),
             StandInAssistant.say("Waiting for your Yes."),
@@ -333,14 +373,14 @@ final class ResearchRoomTests: XCTestCase {
         _ = try await engine.store!.add("watchlist", ["kind": "property_area", "name": "Made-up empty area", "active": true], label: "made up")
         let r = room(engine, StandIn([Self.answer("Made up.")]))
         do {
-            _ = try await r.lookUp(names: ["Made-up empty area"], question: "news?", today: today)
+            _ = try await r.lookUp(names: ["Made-up empty area"], topic: .latest, today: today)
             XCTFail("sent")
         } catch { XCTAssertEqual(error as? ResearchRoom.Refused, .noPlace("Made-up empty area")) }
 
         var paused = Self.answer("Searching. ", stop: "pause_turn")
         if var o = paused.object { o["container"] = ["id": "cntr_made_up"]; paused = .object(o) }
         let always = StandIn([paused])
-        let cut = try await room(engine, always).lookUp(names: ["Example Share Limited"], question: "news?", today: today)
+        let cut = try await room(engine, always).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
         XCTAssertTrue(cut.answer.hasSuffix("(The search was cut short, so this may be incomplete.)"), cut.answer)
         XCTAssertNil(always.bodies[0]["container"])
         XCTAssertEqual(always.bodies[1]["container"]?.string, "cntr_made_up")
@@ -357,7 +397,7 @@ final class ResearchRoomTests: XCTestCase {
             ],
             "usage": ["input_tokens": 10, "output_tokens": 5],
         ]
-        let opened = try await room(engine, StandIn([fetched])).lookUp(names: ["Example Share Limited"], question: "news?", today: today)
+        let opened = try await room(engine, StandIn([fetched])).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
         XCTAssertEqual(opened.sources, [.init(title: "Made-up opened page", url: "https://example.com/made-up/opened")])
         XCTAssertFalse(opened.answer.contains("cut short"))
         await engine.stop()
@@ -409,7 +449,7 @@ final class ResearchRoomTests: XCTestCase {
         // Past chats: one that had web news passes the mark on, one that didn't doesn't.
         let call = StandIn([Self.answer("Made-up zebra news.")])
         let model = StandInAssistant([
-            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "question": "Any zebra news?"])], round: 1),
+            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "topic": "latest"])], round: 1),
             StandInAssistant.say("Zebra news, made up."),
             StandInAssistant.say("Giraffe plans, made up."),
             StandInAssistant.use([("change_watchlist", add)], round: 2),
@@ -449,7 +489,7 @@ final class ResearchRoomTests: XCTestCase {
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let call = StandIn([Self.answer("Made-up: Example Share results.")])
         let model = StandInAssistant([
-            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "question": "Any news?"])], round: 1),
+            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "topic": "latest"])], round: 1),
             StandInAssistant.use([("save_note", ["wording": "Harsh follows Example Share's results", "kind": "preference"])], round: 2),
             StandInAssistant.say("Waiting for your Yes on the note."),
         ])
@@ -489,7 +529,7 @@ final class ResearchRoomTests: XCTestCase {
             "and he would rather hear it from the app than find it later in a newspaper or on a website he doesn't trust"
         let call = StandIn([Self.answer("Made-up: Example Share results.")])
         let model = StandInAssistant([
-            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "question": "Any news?"])], round: 1),
+            StandInAssistant.use([("look_up_news", ["names": ["Example Share Limited"], "topic": "latest"])], round: 1),
             StandInAssistant.use([
                 ("save_note", ["wording": .string(long), "kind": "preference", "why": "Write to made.up@example.com first", "look_again_on": "2026-12-01"]),
                 ("end_note", ["note_id": .number(Double(ending))]),

@@ -73,7 +73,7 @@ public struct DemoAssistant: AssistantModel {
             let name = typed[range.upperBound...].split(whereSeparator: { "?.!".contains($0) }).first.map(String.init)?
                 .replacingOccurrences(of: #"\s+(this|today|lately|recently).*$"#, with: "", options: [.regularExpression, .caseInsensitive])
                 .trimmingCharacters(in: .whitespaces) ?? ""
-            return Self.use("look_up_news", ["names": [.string(name)], "question": "Any news this week?"], round: round)
+            return Self.use("look_up_news", ["names": [.string(name)], "topic": "latest"], round: round)
         }
         if question.contains("watch") {
             return Self.use("change_watchlist", ["action": "add", "kind": "share", "name": "Example Share", "code": "EXMPL.NS",
