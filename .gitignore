@@ -20,8 +20,18 @@ DerivedData/
 /Finance_docs/
 /finance_docs/
 
-# Statements, papers, photos of papers and saved emails
+# Statements, papers, documents, photos and scans of papers, saved emails, archives
 *.pdf
+*.doc
+*.docx
+*.odt
+*.rtf
+*.pages
+*.numbers
+*.ppt
+*.pptx
+*.odp
+*.ods
 *.xlsx
 *.xls
 *.csv
@@ -32,21 +42,38 @@ DerivedData/
 *.jpeg
 *.png
 *.heic
+*.heif
+*.gif
+*.webp
+*.bmp
+*.svg
 *.tif
 *.tiff
 *.eml
 *.msg
 *.mbox
+*.mht
+*.mhtml
 *.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.tgz
+*.bz2
+*.xz
 
 # The app's data folder and its contents, if one is ever pointed inside the
-# checkout (TSP_DATA_DIR): database, documents, logs, cache, backups, exports,
+# checkout (TSP_DATA_DIR): database, documents, logs, cache (with backup staging copies),
+# the database's socket folder, backups, exports,
 # model-test reports and screen photos (TSP_SNAPSHOT_DIR)
 /data/
 /TSP/
 /TSP Sample/
 /tsp-*/
 /db/
+/cache/
+/run/
 /documents/
 /logs/
 /model-tests/

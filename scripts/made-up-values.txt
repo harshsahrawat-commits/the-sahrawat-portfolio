@@ -1,7 +1,8 @@
 # Made-up values the tests and the sample family use, one per line, exactly as written in the code.
 # scripts/check-no-personal-data.sh lets these through and stops any other PAN-, Aadhaar-, card-,
 # account- or phone-shaped number and any personal webmail address. Never add a real one.
-# Also public codes that look like numbers: US0378331005 is Apple's ISIN; the two 19-digit values are random-number constants.
+# Also public codes that look like numbers: US0378331005 is Apple's ISIN, the two 19-digit values are random-number
+# constants, and "3782 822463 10005" is the public test number for an American Express card.
 +91 98765 43210
 0000000001
 000000001
@@ -11,6 +12,10 @@
 000011112222
 000033334444
 0000412345678901
+0000412345678901 05
+0000734-41231
+0001234-412345678901
+0001234-412345678903
 000123451234
 001234561234
 0012345678
@@ -32,6 +37,7 @@
 2741234567
 30000012345678
 32123456789
+3782 822463 10005
 4111 1111 1111
 4111 1111 1111 1111
 412340356781
@@ -51,6 +57,7 @@
 50100123456789
 50100234567891
 512345678
+5201234 06
 6364136223846793005
 7781234567
 79912345678

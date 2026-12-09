@@ -13,8 +13,10 @@ on:
 permissions:
   contents: read
 
+# A pull request keeps only its newest run; every commit on main gets its own run,
+# never cancelled or replaced.
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,7 +28,22 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: No personal papers, secrets or real-looking numbers in git
+          fetch-depth: 0
+      - name: The guard's own tests
+        run: scripts/test-check-no-personal-data.sh
+      - name: Every commit in this pull request (a value added and later removed still counts)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/check-no-personal-data.sh --commits "$BASE..$HEAD"
+      - name: Every commit of this push to main
+        if: github.event_name == 'push' && !github.event.created
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: scripts/check-no-personal-data.sh --commits "$BEFORE..$AFTER"
+      - name: Every file as it is now
         run: scripts/check-no-personal-data.sh
 
   build-and-test:
