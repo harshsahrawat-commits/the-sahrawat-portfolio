@@ -2,7 +2,7 @@
 purpose: How every change is reviewed before it merges, the owner's standard for every repository, copied from the master
 read_when: Before opening, reviewing, answering or merging a pull request; CLAUDE.md imports it
 kind: living
-verified: 2026-12-08 at 0168ddb
+verified: 2026-12-09 at 372ed33
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -19,6 +19,13 @@ This file is the owner's standard for every repository, and the same everywhere:
 **Once per pull request, on the version that is to be merged.** A review never runs after each edit or each commit while the work is still going on. It runs again only when the pull request changes after its review, and then it reads only what changed since. The reason: a review costs minutes and usage each time, and reading half-finished work finds problems the builder was about to fix anyway.
 
 **The shared copies are never reviewed.** A pull request by the rules robot (`claude-rules-sync-harsh`) from the branch `shared-rules-copy` that changes only `docs/working-rules.md` and `docs/code-review.md` runs the required checks on GitHub's machines and merges itself when they pass, with no review. A pull request that edits either copy by hand is a bug: they change only from the master. The reason: the text is the owner's own, copied word for word, it can change several times a day, and the checks still prove the copy breaks nothing (the owner, 7 December 2026).
+
+**A clean review carries over when only the default branch moved.** When the head changes only because the latest default branch was merged in, and the pull request's own change is identical to the one a clean review read, nobody reads it again. The builder checks it, after `git fetch origin main`, with
+```
+own() { git diff -U0 "$(git merge-base origin/main "$1")" "$1" | grep -vE '^(index |@@ |[-+]verified: )'; }
+diff <(own <reviewed sha>) <(own <new head>) && echo identical
+```
+which compares every added and removed line, Markdown bullets included (a pattern such as `grep '^[+-][^+-]'` drops lines that begin `+-` and must not be used), and ignores only the line numbers that shift and a document's `verified:` line, which names the default branch's commit and so changes with every merge. If it prints `identical`, the builder posts a summary comment whose first line is `Claude review of <new head>`, whose second line is `Carried over from the clean review of <reviewed sha>: only the default branch was merged in, and the pull request's own change is identical.`, then "No findings."; it counts as the review it carries, also for a sensitive change. Anything else, one changed line or a resolved conflict, is no carry-over: the reviewer reads only what changed since (step 4). It carries a review and nothing more: the required checks still run on the new head, and where a project needs the owner's yes on one exact commit (a tap, a line naming a migration and its commit), the new head needs a new yes. The reason: about a third of one night's reviews re-read changes that had not changed (the owner, 9 December 2026).
 
 ## Who reviews
 
@@ -81,7 +88,7 @@ You are reviewing one pull request at one commit. You wrote none of it. You are 
 ## The builder and the merge
 
 - **The builder answers every finding.** A bug: fix it everywhere the same mistake appears, not only on the line flagged, or reply saying why it is not one. A drift: take it to the owner, and never rewrite the pull request description to make the drift disappear. A pre-existing bug: open an issue for it, name it in a reply, and take it to the owner. A test that expects the wrong answer: correct the test to the owner's answer first, then the code, never the other way round; if the owner's answer itself looks wrong, ask the owner rather than decide. Then the builder asks for a review of its new head commit.
-- **The proof a merge needs is the same everywhere:** a "Claude review of <sha>" summary for the head commit with no finding left open (or settled as "This project" allows), and the repository's required checks green on that same commit. A review of an earlier commit does not count, so the merge is locked to the reviewed commit (`gh pr merge --match-head-commit <sha>`). A review that did not finish leaves no summary, and is asked for again.
+- **The proof a merge needs is the same everywhere:** a "Claude review of <sha>" summary for the head commit (a carried-over one counts) with no finding left open (or settled as "This project" allows), and the repository's required checks green on that same commit. A review of an earlier commit does not count, so the merge is locked to the reviewed commit (`gh pr merge --match-head-commit <sha>`). A review that did not finish leaves no summary, and is asked for again.
 - **Three rounds that leave a finding unsettled go to the owner.**
 - Whether the builder may merge without the owner's word is the repository's own rule, in `CLAUDE.md`. This file only says what a merge must show first.
 
