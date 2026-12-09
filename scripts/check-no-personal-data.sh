@@ -17,20 +17,24 @@ mode="${1:-all}"
 allow="scripts/made-up-values.txt"
 fail=0
 
+# Everything is read from git's index (what is committed, or about to be), never
+# from the working folder, and file names are listed unquoted.
 if [ "$mode" = "--staged" ]; then
-  files() { git diff --cached --name-only --diff-filter=ACMR; }
+  files() { git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR; }
 else
-  files() { git ls-files; }
+  files() { git -c core.quotePath=false ls-files; }
 fi
+allowed="$(git show ":$allow" 2>/dev/null || cat "$allow")"
 
 # 1. Files that .gitignore keeps out, or whose kind is a personal paper, a data
-#    export or a key, outside the made-up test fixtures.
+#    export or a key. Only a made-up .csv under Tests/*/Fixtures/ may be in git,
+#    as .gitignore says.
 ignored="$(files | git check-ignore --no-index --stdin || true)"
 if [ -n "$ignored" ]; then
   echo "Files that .gitignore keeps out are in git:"; echo "$ignored"; fail=1
 fi
 kinds='\.(pdf|xlsx|xls|csv|html?|jpe?g|png|heic|tiff?|eml|msg|mbox|zip|sqlite|db|dump|dmg|p12|key|pem|cer|mobileprovision|keychain(-db)?)$|(^|/)\.env(\.|$)|^finance_docs/'
-bad_files="$(files | grep -iE "$kinds" | grep -vE '^Tests/[^/]+/Fixtures/' || true)"
+bad_files="$(files | grep -iE "$kinds" | grep -viE '^Tests/.*/Fixtures/.*\.csv$' || true)"
 if [ -n "$bad_files" ]; then
   echo "Files that look like personal papers, data or keys are in git:"; echo "$bad_files"; fail=1
 fi
@@ -43,18 +47,17 @@ skip='^(docs/working-rules\.md|docs/code-review\.md|scripts/made-up-values\.txt|
 while IFS= read -r f; do
   [ -z "$f" ] && continue
   if echo "$f" | grep -qE "$skip"; then continue; fi
-  if [ "$mode" = "--staged" ]; then git show ":$f"; else cat -- "$f"; fi \
-    | ALLOW="$allow" FILE="$f" perl -e '
-        open(my $a, "<", $ENV{ALLOW}) or die "no $ENV{ALLOW}\n";
-        my %ok = map { chomp; ($_ => 1) } <$a>;
+  git show ":$f" \
+    | ALLOWED="$allowed" ALLOW="$allow" FILE="$f" perl -e '
+        my %ok = map { ($_ => 1) } split /\n/, $ENV{ALLOWED};
         local $/; my $t = <STDIN>; exit 0 if !defined $t || $t =~ /\0/;   # skip binary files
         my @kinds = (
           ["PAN",                 qr/\b[A-Z]{5}[0-9]{4}[A-Z]\b/],
           ["Aadhaar number",                 qr/\b[2-9][0-9]{3} [0-9]{4} [0-9]{4}\b/],
           ["card number",              qr/\b[0-9]{4}[ -][0-9]{4}[ -][0-9]{4}[ -][0-9]{4}\b/],
-          ["long account-like number", qr/\b[0-9]{9,18}\b/],
-          ["phone number",             qr/\+91[ -]?[0-9]{5}[ -]?[0-9]{5}/],
-          ["personal email",           qr/[A-Za-z0-9._%+-]+\@(?:gmail|googlemail|yahoo|ymail|rediffmail|outlook|hotmail|live|icloud|me|proton|protonmail)\.[A-Za-z.]+/],
+          ["long account-like number", qr/(?<![0-9])[0-9]{9,}(?![0-9])/],
+          ["phone number",             qr/(?<![0-9])(?:\+91[ -]?|0)?[6-9][0-9]{4}[ -]?[0-9]{5}(?![0-9])/],
+          ["personal email",           qr/[A-Za-z0-9._%+-]+\@(?:gmail|googlemail|yahoo|ymail|rediffmail|outlook|hotmail|live|icloud|me|proton|protonmail)\.[A-Za-z]+(?:\.[A-Za-z]+)*/],
         );
         my $bad = 0; my $n = 0;
         for my $line (split /\n/, $t, -1) {
