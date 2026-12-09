@@ -30,13 +30,17 @@ public struct Assistant: Sendable {
         /// For a new chat: the page it began on (nil in Your Chats) and whose figures were showing.
         public var page: String?
         public var person: Int?
+        /// The question began from "Ask about this" on a news card, so it quotes words from the web.
+        public var fromNews: Bool
 
-        public init(_ text: String, pageNote: String? = nil, thinkHarder: Bool = false, page: String? = nil, person: Int? = nil) {
+        public init(_ text: String, pageNote: String? = nil, thinkHarder: Bool = false, page: String? = nil, person: Int? = nil,
+                    fromNews: Bool = false) {
             self.text = text
             self.pageNote = pageNote
             self.thinkHarder = thinkHarder
             self.page = page
             self.person = person
+            self.fromNews = fromNews
         }
     }
 
@@ -106,6 +110,9 @@ public struct Assistant: Sendable {
         ReadTools.all + ChangeTools.all + SaveTools.all + MemoryTools.read + MemoryTools.write(check: check) + [MemoryTools.deleteNote]
     }
 
+    /// A chat in which words from the web came in at some point (`WebNews.marked`).
+    static func hadWebNews(_ history: [ChatMessage]) -> Bool { WebNews.marked(history) }
+
     /// Asks a question, in a chat or in a new one when `chat` is nil. `onText` gets the answer's words as they arrive.
     ///
     /// One question at a time in a chat: a second one while the first is still being answered is refused, so the two
@@ -154,12 +161,14 @@ public struct Assistant: Sendable {
             if let seen = row.dataVersion, version > seen { notes.append(AssistantInstructions.figuresChanged) }
             // How Harsh answered the app's Yes or No questions since the assistant last spoke.
             for h in try await heldChanges(in: chat) where !h.told && ["done", "declined", "failed"].contains(h.status) {
-                notes.append(AssistantInstructions.heldAnswer(h.ask, status: h.status, result: h.result))
+                notes.append(AssistantInstructions.heldAnswer(MemoryTools.clean(h.ask), status: h.status, result: h.result))
                 told.append(h.id)
             }
         }
         if Self.lastDate(in: history) != day { notes.insert(AssistantInstructions.dateNote(day), at: 0) }
         if let page = question.pageNote?.trimmingCharacters(in: .whitespacesAndNewlines), !page.isEmpty { notes.append(page) }
+        // "Ask about this" on a news card: the question quotes web words, so the chat is marked.
+        if question.fromNews { notes.append(WebNews.questionNote) }
         var pending: [ChatMessage] = [.user(text)]
         if !notes.isEmpty { pending.append(.system(notes.joined(separator: "\n"))) }
 
@@ -170,6 +179,8 @@ public struct Assistant: Sendable {
         let definitions = tools.tools.map(\.definition)
         var costs: [Cost] = []
         let tally = ChangeTally()
+        // Web news earlier in this chat is still in front of Claude, so every change in the chat waits for a Yes.
+        if Self.hadWebNews(history) || question.fromNews { tally.sawWebNews() }
         var rounds = 0
         var dollars = 0.0
         var noted: [String] = []

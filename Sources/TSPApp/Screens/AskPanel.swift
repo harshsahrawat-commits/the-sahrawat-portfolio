@@ -51,6 +51,8 @@ final class AskModel: ObservableObject {
     /// Questions being answered right now, so their buttons can't be pressed twice.
     @Published var answering: Set<Int> = []
     @Published var draft = ""
+    /// The draft began from "Ask about this" on a news card, so the question quotes words from the web.
+    var draftFromNews = false
     @Published var thinkHarder = false
     /// The question being answered, and the answer's words so far.
     @Published var asking: String?
@@ -71,7 +73,10 @@ final class AskModel: ObservableObject {
         asking = text
         streamed = ""
         problem = nil
-        let question = Assistant.Question(text, pageNote: pageNote, thinkHarder: thinkHarder, page: page, person: person)
+        // The draft's news origin travels with its words: a question that fails and is put back keeps it.
+        let fromNews = draftFromNews
+        let question = Assistant.Question(text, pageNote: pageNote, thinkHarder: thinkHarder, page: page, person: person, fromNews: fromNews)
+        draftFromNews = false
         let started = Date()
         let chatBefore = chat
         let changesBefore = changes.count
@@ -107,7 +112,10 @@ final class AskModel: ObservableObject {
             guard let self, self.generation == mine else { return }
             self.chat = chatAfter
             self.problem = problem
-            if problem != nil && self.draft.isEmpty { self.draft = text }
+            if problem != nil && self.draft.isEmpty {
+                self.draft = text
+                self.draftFromNews = fromNews
+            }
             (self.messages, self.changes, self.held) = loaded
             self.asking = nil
             self.streamed = ""

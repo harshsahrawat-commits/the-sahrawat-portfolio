@@ -547,9 +547,10 @@ public enum SaveTools {
         var allowed = manyAtOnce - done
         // Carrying out a Yes always goes by the count its question named: the question may have been asked because of
         // changes made earlier in that question, which a Yes, run on its own, doesn't see.
-        if counted + rules > allowed || ctx.releasing != nil {
+        if counted + rules > allowed || ctx.releasing != nil || ctx.tally.webNewsCameIn {
             // Held, with the count the question names kept by the app, so Yes changes no more than that.
-            let earlier = done > 0 ? " The assistant has already changed \(done) record\(done == 1 ? "" : "s") for this question." : ""
+            let earlier = ctx.tally.webNewsCameIn ? " News from the web came in while answering, so the assistant asks first."
+                : done > 0 ? " The assistant has already changed \(done) record\(done == 1 ? "" : "s") for this question." : ""
             let question = "Set \(counted) transactions to \(category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?\(earlier)"
             if let ask = try await ChangeTools.hold("set_category", input, ctx, question: question, detail: ["counted": .number(Double(counted))]) {
                 return ask
