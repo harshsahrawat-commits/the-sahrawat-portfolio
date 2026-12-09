@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-09 at 372ed33
+verified: 2026-12-09 at 58a683c
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -64,6 +64,7 @@ The owner is a product manager, an electrical engineer fluent with AI, not a cod
 - **Plan before starting.** List the plan's tasks and mark each one. Parallel: needs no result from another task and changes no file or table another running task changes; start these at once. In order: needs another task's result or touches the same files or tables; start it when that one has merged. Local machine: needs the owner's computer; these run one at a time and never hold up cloud work. One database change in flight at a time. Post the marked list in one message before starting.
 - **Keep building while you wait.** While a pull request waits for checks or a review, work on the next independent piece on a branch stacked on it. If you can push to only one branch, hand the independent work to a sibling session.
 - **A run left to work alone has a finish line, a check, limits and a sign-off.** Before a scheduled task, a `/loop` or a `claude -p` run works unattended, its instructions say what done looks like, the check it runs on its own work, what it may touch (repository, branch, space, tools), what stops it (a turn limit, or stopping at the first failure) and where its result goes; anything that cannot be undone waits for the owner. Watch its first two runs. The reason: once nobody is watching, a wrong assumption is found only the next morning (the owner, 7 December 2026, after Anthropic's best practices).
+- **Every unattended run ends with one problem-report line.** A scheduled task, a `/loop`, a `claude -p` run or a note-taker's round closes its last message with `Problem report: none` or `Problem report: <what went wrong, which step, what is left undone>`, so whoever reads the result can pass it on at once. A run that cannot finish says so there instead of ending silently. Where a job's prompt or workflow can be edited by Claude, it carries this line in its instructions. The reason: a run nobody watches fails quietly, and Anthropic's harness post gives unattended runs a problem-report channel for this (the owner, 9 December 2026).
 
 ## Checks before code
 
