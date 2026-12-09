@@ -46,6 +46,35 @@ jobs:
       - name: Every file as it is now
         run: scripts/check-no-personal-data.sh
 
+  outside-pull-requests:
+    name: Outside pull requests leave Mac and rules files alone
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # A pull request from a fork must not change the files that run commands on a
+      # machine that checks it out (issue #99). main's copy of the script does the
+      # check, reading the fork's commit as data only. A fork can edit its own copy of
+      # this workflow, so this job flags such a change; the gate is CLAUDE.md's rule that
+      # a session runs main's copy itself before it checks out a fork's commit.
+      - name: The check's own tests
+        run: scripts/test-check-outside-pull-request.sh
+      - name: Files that run commands or set the rules
+        env:
+          FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$FROM_FORK" != true ]; then
+            echo "Not a pull request from a fork: nothing to check."
+            exit 0
+          fi
+          git show "$BASE:scripts/check-outside-pull-request.sh" > "$RUNNER_TEMP/check-outside.sh"
+          bash "$RUNNER_TEMP/check-outside.sh" "$BASE" "$HEAD"
+
   build-and-test:
     name: swift build and swift test
     runs-on: macos-26
