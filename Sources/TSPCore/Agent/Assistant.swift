@@ -500,15 +500,16 @@ public struct Assistant: Sendable {
     /// Yes that was cut off (the app quit part way) can be pressed again after a few minutes.
     @discardableResult
     public func release(_ id: Int) async throws -> HeldChange {
-        struct Claimed: Decodable { let tool: String; let input: JSONValue }
+        struct Claimed: Decodable { let tool: String; let input: JSONValue; let chatId: Int? }
         let text = try await db.jsonText("""
         with u as (update held_changes set status = 'releasing', decided_at = now()
                    where id = $1 and (status = 'waiting' or (status = 'releasing' and decided_at < now() - interval '5 minutes'))
-                   returning tool, input)
+                   returning tool, input, chat_id)
         select coalesce(json_agg(u), '[]'::json)::text from u
         """, [.int(id)])
         guard let claimed = try DB.decoder.decode([Claimed].self, from: Data(text.utf8)).first else { throw AssistantError.alreadyAnswered }
-        let context = AgentContext(engine: engine, today: today(), transcript: [], changes: ChangeRecorder(), releasing: id)
+        // In its chat, so a note saved by the Yes links back to the chat it came from.
+        let context = AgentContext(engine: engine, today: today(), transcript: [], changes: ChangeRecorder(), releasing: id, chat: claimed.chatId)
         let result = await tools.run(claimed.tool, input: claimed.input, context: context)
         if result.isError {
             // In plain words for Harsh's card; what went wrong in detail was for Claude.

@@ -58,7 +58,7 @@ final class WebNewsAsksFirstTests: XCTestCase {
         let held = await runner.run("change_watchlist", input: ["action": "add", "kind": "share", "name": "Example Steel", "code": "EXSTL.NS", "reason": "The news"], context: ctx)
         let heldAnswer = JSONValue.parse(held.content)
         XCTAssertEqual(heldAnswer?["held"], true, held.content)
-        XCTAssertTrue(heldAnswer?["question"]?.string?.contains("News from the web came in") ?? false, held.content)
+        XCTAssertTrue(heldAnswer?["question"]?.string?.hasSuffix("? Words from the web are in this chat, so the assistant asks first.") ?? false, held.content)
         let watchedAfter = try await engine.db.scalarInt("select count(*)::int from watchlist")
         XCTAssertEqual(watchedAfter, watched, "nothing changed")
         // A change marked "not sure" says on its card what its Yes also puts into Needs you (#83).
@@ -94,6 +94,9 @@ final class WebNewsAsksFirstTests: XCTestCase {
         _ = try await assistant.ask(.init("Thanks"), in: chat)
         let held = try await engine.db.scalarInt("select count(*)::int from held_changes")
         XCTAssertEqual(held, 1, "the change in the later question waits for a Yes")
+        // From the self-check: its card says why truly, though no news came in while answering this later question.
+        let ask = try await assistant.heldChanges(in: chat).first?.ask ?? ""
+        XCTAssertTrue(ask.hasSuffix("? Words from the web are in this chat, so the assistant asks first."), ask)
         var watched = try await engine.db.scalarInt("select count(*)::int from watchlist where name = 'Example Motors'")
         XCTAssertEqual(watched, 0)
         // A new chat has no web news in it: a small change goes ahead.
@@ -220,6 +223,34 @@ final class WebNewsAsksFirstTests: XCTestCase {
         XCTAssertEqual(done.status, "done")
         notes = try await engine.memory!.current()
         XCTAssertEqual(notes.map(\.body), ["Harsh follows Example Share's results"])
+        // From the self-check: the note saved by the Yes still links back to its chat.
+        XCTAssertEqual(notes.first?.source, "chat:\(try XCTUnwrap(outcome.chat))")
+        await engine.stop()
+    }
+
+    /// From the self-check: after web news, a note's money check runs before any card, so Harsh is never asked about a
+    /// note that can't be saved. A note the check refuses gets an error Claude can read, and no card.
+    func testANoteTheMoneyCheckRefusesGetsNoCard() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        struct SaysAmount: ClaudeCall {
+            func send(_ body: JSONValue) async throws -> StreamCollector.Answer {
+                StreamCollector.Answer(text: #"{"has_money_amount": true, "has_secret": false, "field": "wording"}"#, usage: TokenUsage(),
+                                       model: "stand-in", stopReason: "end_turn")
+            }
+        }
+        let tally = ChangeTally()
+        tally.sawWebNews()
+        let runner = ToolRunner(tools: MemoryTools.write(check: { MoneyCheck(call: SaysAmount(), db: $0.engine.db) }))
+        let ctx = AgentContext(engine: engine, today: today, tally: tally)
+        let refused = await runner.run("save_note", input: ["wording": "Mother's made-up deposit is the bigger one", "kind": "fact"], context: ctx)
+        XCTAssertTrue(refused.isError, refused.content)
+        guard case .saved(let id) = try await engine.memory!.remember(person: nil, kind: .fact, body: "The made-up fund pays yearly",
+                                                                    source: "chat", by: .agent, on: "2026-10-01") else { return XCTFail("not saved") }
+        let changeRefused = await runner.run("change_note", input: ["note_id": .number(Double(id)), "wording": "The made-up fund pays the bigger share"], context: ctx)
+        XCTAssertTrue(changeRefused.isError, changeRefused.content)
+        let cards = try await engine.db.scalarInt("select count(*)::int from held_changes")
+        XCTAssertEqual(cards, 0, "no card for a note that can't be saved")
         await engine.stop()
     }
 

@@ -106,10 +106,12 @@ extension MemoryTools {
             let details = try details(input)
             let day = try input.date("true_from") ?? ctx.today
             let text = try MemoryStore.checked(wording)
+            // The money check runs before any card, so Harsh is only asked about a note that can be saved; his Yes carries
+            // out exactly the input that was checked, so it isn't checked twice.
+            if ctx.releasing == nil { try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat) }
             if let ask = try await askFirstAfterWebNews("save_note", input, ctx, detail: ["true_from": .string(day)], {
                 "Note this, \(try await cardWords(wording: text, kind: kind, person: who?.id, from: day, details: details, ctx))?"
             }) { return ask }
-            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
             switch try await memory.remember(person: who?.id, kind: kind, body: text, details: details, source: source(ctx), by: .agent, on: day) {
             case .saved(let id):
                 try await heldDone(ctx, "The note was saved.")
@@ -152,6 +154,7 @@ extension MemoryTools {
             let text = try MemoryStore.checked(wording)
             // Checked before the money check, so a wrong number or day costs nothing.
             let old = try await latest(memory, id, on: day, doing: "changed")
+            if ctx.releasing == nil { try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat) }
             if let ask = try await askFirstAfterWebNews("change_note", input, ctx, detail: ["from": .string(day), "asked_about": try versionJSON(old)], {
                 // The note as it will read: what is given, and what is kept from the old version.
                 let kept = NoteDetails(why: details.why ?? old.why, whyNot: details.whyNot ?? old.whyNot, link: details.link ?? old.link,
@@ -162,7 +165,6 @@ extension MemoryTools {
             if ctx.releasing != nil, asked != old {
                 throw ToolError.badInput("Note \(id) has changed since the question was asked, so it wasn't changed.")
             }
-            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
             try await memory.change(id, to: text, kind: kind, details: details, source: source(ctx), by: .agent, on: day, expected: asked)
             try await heldDone(ctx, "The note was changed.")
             return ["changed": .bool(true), "note_id": .int(id), "from": .string(day),

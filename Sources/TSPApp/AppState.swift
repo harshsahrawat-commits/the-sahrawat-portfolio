@@ -425,6 +425,7 @@ final class AppState: ObservableObject {
                 return
             }
             Self.askModel.draft = LookAgain.askDraft(note.body)
+            Self.askModel.draftFromNews = false
             UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
