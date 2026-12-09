@@ -78,7 +78,7 @@ swift test
 GitHub runs `swift build` and `swift test` on its own Mac machines for every pull request and every change to `main`
 (`.github/workflows/checks.yml`), with no secrets and no keychain. The same check runs `scripts/check-no-personal-data.sh`,
 which stops any statement, data file or key, and any PAN-, Aadhaar-, card-, account- or phone-shaped number or personal
-webmail address that isn't on the made-up list `scripts/made-up-values.txt`. Every checkout, a fresh cloud clone included, runs it before every commit once
+webmail address that isn't on the made-up list `scripts/made-up-values.txt`. Every checkout, a fresh cloud clone included, runs it on every commit's files and message before the commit is made once
 `git config core.hooksPath .githooks` is set; GitHub's run comes only after a push, when a commit is already public.
 `scripts/test-check-no-personal-data.sh` tests the guard itself.
 

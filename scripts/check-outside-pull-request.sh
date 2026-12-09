@@ -6,6 +6,7 @@
 #
 # Exit 0: none of those files change, so a cloud session may check the commit out.
 # Exit 1: some do (the paths are listed), so no session checks it out, builds or runs it.
+# Any other exit means the check could not run: treat it as exit 1.
 #
 # Run it from a checkout of main: it reads the pull request's commit as data only,
 # with git diff, and never checks it out. GitHub's "Outside pull requests" job runs it
@@ -19,14 +20,18 @@ if [ $# -ne 2 ]; then
 fi
 base="$1"; head="$2"
 
-# Claude Code's settings, hooks and plugin settings; git's hooks; the checks and
-# scripts; Swift's package files (a package plugin runs code while building); the
-# rules files. Matched in any case, because the Mac's disk ignores case: a fork's
-# ".Claude/settings.json" lands in ".claude/" there.
-protected='^(\.claude/|\.githooks/|\.github/|\.swiftpm/|scripts/|Package\.swift$|Package\.resolved$|Package@|CLAUDE\.md$|docs/working-rules\.md$|docs/code-review\.md$|\.gitignore$|\.gitattributes$|\.gitmodules$)'
+# Claude Code's settings, hooks, skills, agents and rules files, in any folder
+# (it also reads a CLAUDE.md, CLAUDE.local.md or .claude/ folder below the top
+# once it works there); its project MCP servers (.mcp.json, commands it starts);
+# git's hooks; the checks and scripts; Swift's package files (a package plugin
+# runs code while building); the shared rules files. Matched in any case, because
+# the Mac's disk ignores case: a fork's ".Claude/settings.json" lands in
+# ".claude/" there. Names travel NUL-separated (git's -z), so none is quoted.
+protected='(^|/)\.claude/|(^|/)CLAUDE(\.local)?\.md$|(^|/)\.mcp\.json$|^\.githooks/|^\.github/|^\.swiftpm/|^scripts/|^Package\.swift$|^Package\.resolved$|^Package@|^docs/working-rules\.md$|^docs/code-review\.md$|^\.gitignore$|^\.gitattributes$|^\.gitmodules$'
 
-changed="$(git -c core.quotePath=false diff --no-renames --name-only "$(git merge-base "$base" "$head")" "$head")"
-hits="$(printf '%s\n' "$changed" | grep -iE "$protected" || true)"
+from="$(git merge-base "$base" "$head")"
+hits="$(git diff --no-renames --name-only -z "$from" "$head" \
+  | PROTECTED="$protected" perl -0ne 'chomp; next unless length; if (/$ENV{PROTECTED}/i) { s/[\x00-\x1f\x7f]/?/g; print "$_\n" }')"
 
 if [ -n "$hits" ]; then
   echo "This pull request changes files that run commands on the machine that checks it out, or that set the rules:"

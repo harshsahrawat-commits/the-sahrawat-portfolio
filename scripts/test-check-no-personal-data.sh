@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 
 fresh() {
   rm -rf "$work/r"; mkdir -p "$work/r/scripts" "$work/r/Sources"
-  cp "$top/scripts/check-no-personal-data.sh" "$top/scripts/made-up-values.txt" "$top/.gitignore" "$work/r/" 2>/dev/null
+  cp "$top/scripts/check-no-personal-data.sh" "$top/scripts/made-up-values.txt" "$top/.gitignore" "$work/r/"
   mv "$work/r/check-no-personal-data.sh" "$work/r/made-up-values.txt" "$work/r/scripts/"
   mkdir -p "$work/r/Sources/TSPApp/Resources/Fonts"
   printf 'font\0bytes' > "$work/r/Sources/TSPApp/Resources/Fonts/BricolageGrotesque.ttf"
@@ -94,6 +94,41 @@ expect stop "a staged PAN (pre-commit hook)" "$pan" --staged
 fresh; ( cd "$work/r" && ln -s Main.swift Sources/Link.swift && git add Sources/Link.swift && git commit -qm link \
          && rm Sources/Link.swift && printf 'let p = "%s"\n' "$pan" > Sources/Link.swift && git add Sources/Link.swift )
 expect stop "a link replaced by a file holding a PAN (pre-commit hook)" "$pan" --staged
+
+# File names git would print in quotes: each is still read.
+for name in 'notes "copy".swift' 'back\slash.swift' "$(printf 'tab\there.swift')"; do
+  fresh; commit_text "Sources/$name" "let p = \"$pan\""
+  expect stop "a PAN in a file whose name git quotes ($(printf '%s' "$name" | tr '\t' ' '))" "$pan"
+  expect stop "the same, GitHub's check of every commit" "$pan" --commits HEAD~1..HEAD
+  fresh; ( cd "$work/r" && printf 'let p = "%s"\n' "$pan" > "Sources/$name" && git add "Sources/$name" )
+  expect stop "the same, staged (pre-commit hook)" "$pan" --staged
+done
+fresh; commit_text "documents/Rèçu.txt" "made up"; expect stop "an accented file name in a folder .gitignore keeps out" ""
+
+# Anything the guard cannot read stops it.
+fresh; expect stop "a range of commits that does not exist" "" --commits "$(printf '%040d' 1)..HEAD"
+fresh; ( cd "$work/r" && git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),linked" && git commit -qm link )
+expect stop "an entry git cannot show as a file" ""
+
+# Commit messages.
+fresh; ( cd "$work/r" && echo 'let b = 2' > Sources/B.swift && git add Sources/B.swift && git commit -qm "Fix reading for PAN $pan" )
+expect pass "a PAN in a commit message, whole repository (files are clean)" "$pan"
+expect stop "a PAN in a commit message, GitHub's check of every commit" "$pan" --commits HEAD~1..HEAD
+printf 'Read the statement\n\nAccount %s\n' "$acct" > "$work/msg"
+expect stop "an account number in a message about to be saved (commit-msg hook)" "$acct" --message "$work/msg"
+printf 'Read the statement\n# Account %s is only in a comment git drops\n' "$acct" > "$work/msg"
+expect pass "a number only in a comment line git drops" "$acct" --message "$work/msg"
+
+# The hooks, through a real git commit.
+fresh; ( cd "$work/r" && mkdir -p .githooks && cp "$top/.githooks/pre-commit" "$top/.githooks/commit-msg" .githooks/ \
+         && git config core.hooksPath .githooks )
+if ( cd "$work/r" && echo 'let c = 3' > Sources/C.swift && git add Sources/C.swift && git commit -qm "PAN $pan" ) > "$work/out" 2>&1; then
+  echo "FAILED: the commit-msg hook let a PAN in a message through"; failures=$((failures+1))
+elif grep -qF -- "$pan" "$work/out"; then echo "FAILED: the commit-msg hook showed the value"; failures=$((failures+1))
+else echo "ok: the commit-msg hook stops a PAN in a message"; fi
+if ( cd "$work/r" && printf 'let p = "%s"\n' "$pan" > Sources/D.swift && git add Sources/D.swift && git commit -qm "Add D" ) > "$work/out" 2>&1; then
+  echo "FAILED: the pre-commit hook let a PAN through"; failures=$((failures+1))
+else echo "ok: the pre-commit hook stops a PAN in a file"; fi
 
 # Made-up values on the list pass, in any case or spacing, and at the end of a sentence.
 fresh; commit_text "Sources/Ok.swift" "PAN ABCPS1234K, abcps1234k; mail mother@gmail.com. MOTHER@GMAIL.COM; call 98765 43210 or 98765-43210 or 9876543210"

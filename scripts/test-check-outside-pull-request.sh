@@ -35,9 +35,27 @@ try stop "Swift's package file (plugins run while building)" "Package.swift"
 try stop "CLAUDE.md" "CLAUDE.md"
 try stop "a shared rules copy" "docs/code-review.md"
 try stop ".gitignore" ".gitignore"
+try stop "a CLAUDE.md in a lower folder" "Sources/TSPCore/CLAUDE.md"
+try stop "a CLAUDE.local.md in a lower folder" "Tests/CLAUDE.local.md"
+try stop "a CLAUDE.local.md at the top" "CLAUDE.local.md"
+try stop "a .claude folder in a lower folder (skills)" "Sources/.claude/skills/review/SKILL.md"
+try stop "a .claude folder in a lower folder (agents)" "Tests/.claude/agents/helper.md"
+try stop "a project MCP server list" ".mcp.json"
+try stop "a .claude file whose name git quotes" '.claude/skills/a"b/SKILL.md'
+try stop "a .claude file whose name holds a tab" "$(printf '.claude/a\tb.json')"
+try stop "Swift's resolved package list" "Package.resolved"
+try stop "Swift's package folder" ".swiftpm/configuration/plugins.json"
+try stop "a package file for one Swift version" "Package@swift-6.0.swift"
+try stop ".gitattributes" ".gitattributes"
+try stop ".gitmodules" ".gitmodules"
+try stop "the other shared rules copy" "docs/working-rules.md"
 try pass "app code" "Sources/TSPCore/Feature.swift"
 try pass "a test" "Tests/TSPCoreTests/FeatureTests.swift"
 try pass "another document" "docs/notes.md"
+
+# A commit it cannot read is never "fine".
+( cd "$work/r" && bash "$script" main "$(printf '%040d' 1)" ) > "$work/out" 2>&1
+if [ $? -eq 0 ]; then echo "FAILED: a commit that does not exist was let through"; failures=$((failures+1)); else echo "ok: a commit that does not exist is not let through"; fi
 
 echo
 if [ "$failures" -ne 0 ]; then echo "$failures outside-pull-request test(s) failed."; exit 1; fi
