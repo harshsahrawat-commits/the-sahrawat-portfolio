@@ -1,5 +1,5 @@
 {
-  "about": "Decision cards settings for the Finance platform project (The Sahrawat Portfolio, TSP), for sessions on a Mac or in the cloud outside the Claude Code project. The project's own copy is /mnt/project-files/.decision-cards/settings.json: keep the space, owner, time zone and labels the same in both. No keys or passwords here.",
+  "about": "Decision cards settings for the Finance platform project (The Sahrawat Portfolio, TSP), for sessions on a Mac or in the cloud outside the Claude Code project. The project's own copy is /mnt/project-files/.decision-cards/settings.json: keep the space, owner, time zone and labels the same in both. No keys or passwords here. A session whose first typed message starts \"Finance platform,\" counts as one a project thread opened (their Mac briefs start \"Finance platform, Thread 7: ...\" or \"Finance platform, <thread name>: ...\"), so it saves no cards of its own: the project's hourly sweep saves that thread's decisions.",
   "owner_names": [
     "Harsh"
   ],
@@ -15,7 +15,7 @@
   "nightly_local_time": "21:00",
   "announce_map": true,
   "opened_by_project_prefixes": [
-    "Finance platform, Thread"
+    "Finance platform,"
   ],
   "owner_check_field": "checked_by_owner",
   "label_list_version": 1,
