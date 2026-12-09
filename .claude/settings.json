@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push * +*)",
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(!.env.example)",
+      "Bash(*build-app.sh)",
+      "Bash(*TSP_ALLOW_NEW_SIGNATURE=1*)",
+      "Bash(rm *Application*Support/TSP*)",
+      "Edit(~/Library/Application Support/TSP/**)",
+      "Bash(dropdb *)",
+      "Bash(*DROP DATABASE*)",
+      "Bash(*drop database*)",
+      "Bash(security delete-generic-password *)",
+      "Bash(security delete-internet-password *)",
+      "Bash(security find-generic-password *-w*)",
+      "Bash(security find-generic-password *-g*)",
+      "Bash(security dump-keychain*)"
+    ]
+  }
+}

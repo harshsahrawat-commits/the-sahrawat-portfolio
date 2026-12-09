@@ -76,13 +76,13 @@ public final class ChangeTally: @unchecked Sendable {
     public init() {}
     func add(_ count: Int) { lock.withLock { n += count } }
     public var records: Int { lock.withLock { n } }
-    /// News from the web came in while answering this question (a look-up, or the saved feeds): from then on every
+    /// News from the web came in while answering this question (the saved feeds, a news card, a look-up): from then on every
     /// change waits for Harsh's Yes, so a trick in a web page can't become a change (the plan, section 8).
     func sawWebNews() { lock.withLock { web = true } }
     public var webNewsCameIn: Bool { lock.withLock { web } }
 }
 
-/// Words from the web in a chat (a news look-up, the saved feeds, news cards, a past chat that had them, a question
+/// Words from the web in a chat (the saved feeds, news cards, a news look-up, a past chat that had them, a question
 /// quoting a news item): one mark, set by the app wherever such words come in, never by Claude.
 public enum WebNews {
     /// Set to true in a tool answer that carries words from the web.
