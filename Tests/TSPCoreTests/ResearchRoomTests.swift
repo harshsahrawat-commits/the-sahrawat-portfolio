@@ -275,6 +275,15 @@ final class ResearchRoomTests: XCTestCase {
         XCTAssertEqual(finding.sources.first?.url, "https://example.com/sample/examplesharelimited-news")
         XCTAssertTrue(DemoAssistant.tools.contains { $0.name == "look_up_news" })
         XCTAssertTrue(Assistant.standardTools(beforeEachRequest: {}).contains { $0.name == "look_up_news" })
+        // Something not in TSP: the sample's stand-in offers the watchlist first, as Claude is told to.
+        let refusal = ResearchRoom.Refused.unknownName("Made-up Motors").errorDescription ?? ""
+        let request = AssistantRequest(model: ModelMix.assistant, system: [""], tools: [], messages: [
+            .user("Any news on Made-up Motors?"),
+            ChatMessage(role: "user", content: [["type": "tool_result", "tool_use_id": "t", "content": .string(refusal), "is_error": true]]),
+        ], maxTokens: 100)
+        let reply = try await DemoAssistant().reply(request) { _ in }
+        XCTAssertTrue(reply.content.first?["text"]?.string?.hasPrefix("That isn't in TSP yet, so I can't look up news on it. Shall I add it to your watchlist first?") ?? false,
+                      "\(reply.content)")
         await engine.stop()
     }
 

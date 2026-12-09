@@ -27,6 +27,10 @@ public struct DemoAssistant: AssistantModel {
             if answer["is_error"] == true, results.content.count == 1, question.hasPrefix("remember") {
                 return try await say("That wasn't saved: \(text) (This is the sample family's stand-in assistant, not Claude.)", onText)
             }
+            // A news look-up for something not in TSP: offer the watchlist first, as Claude is told to.
+            if answer["is_error"] == true, text.contains("isn't in TSP yet") {
+                return try await say("That isn't in TSP yet, so I can't look up news on it. Shall I add it to your watchlist first? (This is the sample family's stand-in assistant, not Claude.)", onText)
+            }
             // "Remove ... from the watchlist": after looking the watchlist up, ask to remove its first item.
             if question.contains("remove"), question.contains("watchlist"), let items = JSONValue.parse(text)?["items"]?.array,
                let item = items.first(where: { question.contains(($0["name"]?.string ?? "\u{0}").lowercased()) }) ?? items.first,
