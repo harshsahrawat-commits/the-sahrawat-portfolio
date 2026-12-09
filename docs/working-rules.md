@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-08 at 0168ddb
+verified: 2026-12-09 at 372ed33
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -80,7 +80,8 @@ The owner is a product manager, an electrical engineer fluent with AI, not a cod
 - **Every pull request says what changed, why, and how it was checked.**
 - **Review follows `docs/code-review.md`, which the repository's CLAUDE.md imports.** Like this file it is a copy of the master, kept current by its robot; what is particular to one repository (its users, required checks, sensitive paths, extra checks) is the section "Code review in this project" of its CLAUDE.md. A repository without the copies is set up with the skill `project-setup` before its first pull request, saying so in one line; where the skill is not available, follow the master's `project-setup.md`, which holds the same steps. The owner never runs a review or opens a second session.
 - **Review once per pull request, on the version to be merged,** never after each edit. In a Claude Code project the builder first checks its own finished change once with `/code-review high` (always type the level); outside a project that run is the review itself, as `docs/code-review.md` says. A merge needs a clean review of the head commit and green required checks on that same commit, locked with `gh pr merge --match-head-commit <sha>`.
-- **Three rounds that leave a finding unsettled go to the owner.** After four reviews, a further rare corner case becomes an issue and does not hold the merge, unless it touches an area the project's CLAUDE.md names for this (its sensitive areas, when it names none).
+- **Three rounds that leave a finding unsettled go to the owner.**
+- **Outcomes are counted every week.** Each Saturday `.github/workflows/outcomes.yml` in the master counts, for every project, the week to Friday: pull requests merged, review rounds per pull request, those clean at the first review, hours from open to merge, reverts, and fixes of bugs that slipped through a review, saved in the master's `outcomes/` and shown on the weekly watch page. A pull request that fixes a bug found after its change merged says `Escaped from #N` in its description, naming the pull request that let it through; that pull request joins the reviewer's test set (`code-review.md`, "Testing the reviewer") and, where the project has them, becomes a case in its end-to-end journey tests. The reason: the way of working is judged by what happened to the work, not by how it felt (the owner, 9 December 2026). After four reviews, a further rare corner case becomes an issue and does not hold the merge, unless it touches an area the project's CLAUDE.md names for this (its sensitive areas, when it names none).
 
 ## Issues and documents
 
