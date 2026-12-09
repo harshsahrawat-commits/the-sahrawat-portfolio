@@ -75,6 +75,12 @@ has expired the script skips it and says so. The Apple Development certificate a
 swift test
 ```
 
+GitHub runs `swift build` and `swift test` on its own Mac machines for every pull request and every change to `main`
+(`.github/workflows/checks.yml`), with no secrets and no keychain. The same check runs `scripts/check-no-personal-data.sh`,
+which stops any statement, data file or key, and any PAN-, Aadhaar-, card-, account- or phone-shaped number or personal
+webmail address that isn't on the made-up list `scripts/made-up-values.txt`. To run it before every commit in a checkout too:
+`git config core.hooksPath .githooks`.
+
 Tests use made-up statements and made-up passwords only. `SampleHouseholdTests` runs the whole app end to end on the
 sample family. `TSP_LIVE=1 swift test --filter LivePriceTests` checks the real public price sources with public security
 codes. `TSP_LIVE_CLAUDE=1 swift test --filter LiveClaudeSampleTests` reads four made-up sample files with the real Claude key

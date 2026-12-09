@@ -1,0 +1,53 @@
+# TSP's automatic checks, on GitHub's own machines (GitHub-hosted runners).
+# They build the app and run every test on made-up data only: no secrets, no
+# keychain, no real files. Each test makes its own throwaway PostgreSQL under
+# /tmp. Live tests (TSP_LIVE, TSP_LIVE_CLAUDE) stay off here.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  no-personal-files:
+    name: No personal data in git
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: No personal papers, secrets or real-looking numbers in git
+        run: scripts/check-no-personal-data.sh
+
+  build-and-test:
+    name: swift build and swift test
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Install PostgreSQL 18 for the tests' throwaway databases
+        run: brew install postgresql@18
+      - name: swift build
+        run: swift build
+      - name: swift test
+        run: swift test
