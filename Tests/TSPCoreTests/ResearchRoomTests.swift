@@ -113,6 +113,11 @@ final class ResearchRoomTests: XCTestCase {
         // Harsh says "Sector 150": the property area is found by its locality alone, and still goes with its city.
         finding = try await r.lookUp(names: ["sector 150"], topic: .propertyArea, today: today)
         XCTAssertEqual(finding.sent, ["Sector 150, Noida"])
+        // From the self-check: an "other" holding and a watchlist share with the same name: the share is looked up.
+        _ = try await engine.store!.add("holdings", ["kind": "other", "name": "Made-up Motors", "units": 1, "currency": "INR"], label: "made up")
+        _ = try await engine.store!.add("watchlist", ["kind": "share", "name": "Made-up Motors", "code": "MDMOT.NS", "active": true], label: "made up")
+        finding = try await r.lookUp(names: ["Made-up Motors"], topic: .latest, today: today)
+        XCTAssertEqual(finding.sent, ["Made-up Motors"])
         let sentSoFar = call.bodies.count
 
         for (names, expected) in [(["Infosys Limited"], ResearchRoom.Refused.unknownName("Infosys Limited")),
@@ -223,9 +228,12 @@ final class ResearchRoomTests: XCTestCase {
         let rows = try await engine.db.scalarInt("select count(*)::int from ai_costs where purpose = 'research'")
         XCTAssertEqual(rows, 2, "each request on the meter")
 
+        // From the self-check: carrying on stops once the look-up has used its searches (3 + 3 here, past 5), so a
+        // look-up never runs up more than about its share, and says it was cut short.
         let always = StandIn([paused])
-        _ = try await room(engine, always).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
-        XCTAssertEqual(always.bodies.count, 1 + ResearchRoom.continuations)
+        let capped = try await room(engine, always).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
+        XCTAssertEqual(always.bodies.count, 2)
+        XCTAssertTrue(capped.answer.hasSuffix("(The search was cut short, so this may be incomplete.)"), capped.answer)
 
         do {
             _ = try await room(engine, StandIn([Self.answer("", stop: "refusal")])).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
@@ -323,6 +331,17 @@ final class ResearchRoomTests: XCTestCase {
         let opened = try await room(engine, StandIn([fetched])).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
         XCTAssertEqual(opened.sources, [.init(title: "Made-up opened page", url: "https://example.com/made-up/opened")])
         XCTAssertFalse(opened.answer.contains("cut short"))
+
+        // From the self-check: an answer stopped at its length limit says it was cut short too.
+        let long = try await room(engine, StandIn([Self.answer("Made-up: a long answer", stop: "max_tokens")]))
+            .lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
+        XCTAssertTrue(long.answer.hasSuffix("(The search was cut short, so this may be incomplete.)"), long.answer)
+
+        // From the self-check: a look-up whose chat was deleted meanwhile still goes on the spending meter.
+        let before = try await engine.db.scalarInt("select count(*)::int from ai_costs where purpose = 'research'") ?? 0
+        _ = try await room(engine, StandIn([Self.answer("Made up.")])).lookUp(names: ["Example Share Limited"], topic: .latest, today: today, chat: 987654)
+        let after = try await engine.db.scalarInt("select count(*)::int from ai_costs where purpose = 'research' and chat_id is null") ?? 0
+        XCTAssertEqual(after - before, 1)
         await engine.stop()
     }
 

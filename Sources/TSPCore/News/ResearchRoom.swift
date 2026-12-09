@@ -103,7 +103,10 @@ public struct ResearchRoom: Sendable {
         let targets = try await NewsFeeds(db: db).targets()
         var sent: [String] = []
         for name in wanted {
-            guard let target = targets.first(where: { Self.names($0, name) }) else { throw Refused.unknownName(String(name.prefix(80))) }
+            // Of the items with that name, the first one that can be searched for, so an "other" item with the same name
+            // doesn't hide a share that can be.
+            let matches = targets.filter { Self.names($0, name) }
+            guard let target = matches.first(where: { $0.query != nil }) ?? matches.first else { throw Refused.unknownName(String(name.prefix(80))) }
             guard let query = target.query else {
                 throw target.kind == .place ? Refused.noPlace(String(name.prefix(80))) : Refused.neverSent(String(name.prefix(80)))
             }
@@ -150,13 +153,17 @@ public struct ResearchRoom: Sendable {
             switch answer["stop_reason"]?.string {
             case "pause_turn":
                 // Carried on by sending the paused answer back exactly as it came, with nothing added, in the same
-                // container when the answer had one (the web tools run their filtering in one).
+                // container when the answer had one (the web tools run their filtering in one). Not once the look-up has
+                // used its searches: each request may search again, so that keeps a look-up near its share.
+                cutShort = true
+                guard searched < Self.searches else { break }
                 messages.append(["role": "assistant", "content": .array(content)])
                 container = answer["container"]?["id"]?.string ?? container
-                cutShort = true
                 continue
             case "refusal":
                 throw Refused.declined
+            case "max_tokens":
+                cutShort = true
             default:
                 cutShort = false
             }
@@ -223,11 +230,17 @@ public struct ResearchRoom: Sendable {
                                cacheWrite: Int(u?["cache_creation_input_tokens"]?.double ?? 0))
         let searches = Int(u?["server_tool_use"]?["web_search_requests"]?.double ?? 0)
         let model = ModelMix.answering(answer["model"]?.string, chosen: ModelMix.sonnet)
-        try? await db.execute("""
-            insert into ai_costs (purpose, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, web_searches, dollars, chat_id)
-            values ('research', $1, $2, $3, $4, $5, $6, $7, $8)
-            """, [.text(answer["model"]?.string ?? ModelMix.sonnet.id), .int(usage.input), .int(usage.output), .int(usage.cacheRead),
-                  .int(usage.cacheWrite), .int(searches), .double(model.cost(usage) + Double(searches) * Self.dollarsPerSearch), .opt(chat)])
+        // As every cost row: apart from the question's task, so a stopped question still records what it spent, and kept
+        // when its chat has been deleted meanwhile.
+        let db = self.db
+        let values: [SQLValue] = [.text(answer["model"]?.string ?? ModelMix.sonnet.id), .int(usage.input), .int(usage.output), .int(usage.cacheRead),
+                                  .int(usage.cacheWrite), .int(searches), .double(model.cost(usage) + Double(searches) * Self.dollarsPerSearch), .opt(chat)]
+        _ = await Task.detached {
+            try? await db.execute("""
+                insert into ai_costs (purpose, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, web_searches, dollars, chat_id)
+                values ('research', $1, $2, $3, $4, $5, $6, $7, (select id from chats where id = $8))
+                """, values)
+        }.value
         return searches
     }
 }
