@@ -368,6 +368,12 @@ public final class MemoryStore: @unchecked Sendable {
         }
     }
 
+    /// Marks the clean-up as owed when any note was ever forgotten. Called before every restore: a restore writes the
+    /// backup's notes into the change journal even when it then changes nothing, and the clean-up removes them.
+    func markCleanUpBeforeRestore() throws {
+        try updateForgotten { if !$0.forgotten.isEmpty { $0.cleanupPending = true } }
+    }
+
     /// Rewrites the memory tables and their indexes, clears their statistics (ANALYZE keeps an empty table's old
     /// ones) and rebuilds them, rewrites pg_statistic, then moves past and deletes the WAL files that held the words.
     /// VACUUM, CHECKPOINT and the WAL switch can't run inside a transaction, so each is its own statement.

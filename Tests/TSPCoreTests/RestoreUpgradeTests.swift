@@ -79,4 +79,134 @@ final class RestoreUpgradeTests: XCTestCase {
         let people = try await again.db.scalarInt("select count(*)::int from people")
         XCTAssertEqual(people, 2)
     }
+
+    // MARK: - From review round 2 of #86
+
+    /// A restore that changes nothing still leaves no trace of a note forgotten since the backup. Staging the backup
+    /// writes the note's words into PostgreSQL's change journal (WAL), so the clean-up must run even though nothing was
+    /// swapped in. Two ways a restore can stop before the swap: the backup can't be brought up to date, or pg_restore
+    /// fails part-way (here: the copy is staged, then dropped, as `stage` does on a failure).
+    func testARestoreThatChangesNothingLeavesNoForgottenWords() async throws {
+        for way in ["can't be brought up to date", "pg_restore fails part-way"] {
+            let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tspu-\(UUID().uuidString.prefix(6))", isDirectory: true))
+            defer { try? FileManager.default.removeItem(at: paths.root) }
+            let engine = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+            try await engine.start()
+            addTeardownBlock { await engine.stop() }
+            let marker = "WOMBATLANTERN" + String((0..<8).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZ".randomElement()! })
+            let memory = try XCTUnwrap(engine.memory)
+            let note = try await memory.remember(person: nil, kind: .fact, body: "The made-up spare key is under \(marker)",
+                                                 source: "chat", by: .you, on: "2026-01-01")
+            guard case .saved(let id) = note else { return XCTFail("the made-up note wasn't saved: \(note)") }
+            // An older backup that holds the note and can't be brought up to date (a view is in the way of the newer table).
+            try await engine.db.execute("drop table held_changes")
+            try await engine.db.execute("create view held_changes as select 1 as id")
+            try await engine.db.execute("update meta set value = '5' where key = 'schema_version'")
+            let backup = paths.root.appendingPathComponent("older.dump")
+            try engine.server.dump(to: backup)
+            try await engine.db.execute("drop view held_changes")
+            try await Schema.migrate(engine.db)
+            // Harsh forgets the note: its words leave the database folder.
+            try await XCTUnwrap(engine.memory).forget(id)
+            XCTAssertEqual(try filesHolding(marker, in: paths.database), [], "\(way): forgetting cleans")
+
+            struct StoppedPartWay: Error {}
+            do {
+                if way == "pg_restore fails part-way" {
+                    try await engine.restoring { try engine.server.stage(from: backup); engine.server.dropStaged(); throw StoppedPartWay() }
+                } else {
+                    try await engine.restoring { try await engine.restoreDatabase(from: backup) }
+                }
+                XCTFail("\(way): the restore went through")
+            } catch {}
+            XCTAssertEqual(try filesHolding(marker, in: paths.database), [], "\(way): the forgotten words stay gone")
+            XCTAssertTrue(engine.memoryAvailable, way)
+            await engine.stop()
+        }
+    }
+
+    /// The Restore button's own path (Engine.restore, through an encrypted backup image) brings an older backup up to
+    /// date at once (issue #56).
+    func testTheRestoreButtonBringsAnOlderBackupUpToDate() async throws {
+        let (engine, paths) = try await backupEngine()
+        _ = try await engine.store!.add("people", ["name": "Kabira Testname", "label": "Mother"], label: "made up")
+        try await engine.db.execute("drop table held_changes")
+        try await engine.db.execute("update meta set value = '5' where key = 'schema_version'")
+        let image = try engine.backup.backUp(to: drive(paths))
+        try await Schema.migrate(engine.db)
+        try await engine.db.execute("delete from people where label = 'Mother'")
+
+        try await engine.restore(from: image, passphrase: "made-up-backup-phrase")
+        let version = try await engine.db.scalarText("select value from meta where key = 'schema_version'")
+        XCTAssertEqual(version, String(Schema.migrations.count), "upgraded at once")
+        let held = try await engine.db.scalarInt("select count(*)::int from held_changes")
+        XCTAssertEqual(held, 0, "the newer table is there")
+        let mother = try await engine.db.scalarInt("select count(*)::int from people where label = 'Mother'")
+        XCTAssertEqual(mother, 1, "the backup's records came back")
+        XCTAssertTrue(engine.memoryAvailable)
+    }
+
+    /// Through the Restore button, a backup that can't be brought up to date changes nothing: no record, and no document
+    /// deleted since the backup comes back, while the screen says nothing was restored.
+    func testTheRestoreButtonWithABackupThatCantBeBroughtUpToDateChangesNothing() async throws {
+        let (engine, paths) = try await backupEngine()
+        try FileManager.default.createDirectory(at: paths.documents, withIntermediateDirectories: true)
+        let document = paths.documents.appendingPathComponent("made-up-statement.pdf")
+        try Data("a made-up statement".utf8).write(to: document)
+        try await engine.db.execute("drop table held_changes")
+        try await engine.db.execute("create view held_changes as select 1 as id")
+        try await engine.db.execute("update meta set value = '5' where key = 'schema_version'")
+        let image = try engine.backup.backUp(to: drive(paths))
+        try await engine.db.execute("drop view held_changes")
+        try await Schema.migrate(engine.db)
+        // Since the backup: the document was deleted and a record was added.
+        try FileManager.default.removeItem(at: document)
+        _ = try await engine.store!.add("people", ["name": "Lata Testname", "label": "Sister"], label: "made up")
+
+        do {
+            try await engine.restore(from: image, passphrase: "made-up-backup-phrase")
+            XCTFail("a backup that can't be brought up to date was restored")
+        } catch {
+            XCTAssertEqual(error as? Engine.RestoreError, .couldNotUpgrade)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: document.path), "no document came back")
+        let sister = try await engine.db.scalarInt("select count(*)::int from people where label = 'Sister'")
+        XCTAssertEqual(sister, 1, "the live records are as they were")
+        let version = try await engine.db.scalarText("select value from meta where key = 'schema_version'")
+        XCTAssertEqual(version, String(Schema.migrations.count))
+        XCTAssertTrue(engine.memoryAvailable)
+    }
+
+    /// An engine on a throwaway folder with a made-up backup passphrase.
+    private func backupEngine() async throws -> (Engine, AppPaths) {
+        let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tspu-\(UUID().uuidString.prefix(6))", isDirectory: true))
+        addTeardownBlock { try? FileManager.default.removeItem(at: paths.root) }
+        let engine = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        addTeardownBlock { await engine.stop() }
+        try engine.backup.setPassphrase("made-up-backup-phrase")
+        return (engine, paths)
+    }
+
+    private func drive(_ paths: AppPaths) throws -> URL {
+        let folder = paths.root.appendingPathComponent("pen-drive", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// The files under `folder` holding `marker`, read as raw bytes.
+    private func filesHolding(_ marker: String, in folder: URL) throws -> [String] {
+        let grep = Process()
+        grep.executableURL = URL(fileURLWithPath: "/usr/bin/grep")
+        grep.arguments = ["-r", "-i", "-l", "-a", "-F", "--", marker, folder.path]
+        let out = Pipe()
+        grep.standardOutput = out
+        grep.standardError = FileHandle.nullDevice
+        try grep.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        grep.waitUntilExit()
+        let files = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+        if grep.terminationStatus > 1 && files.isEmpty { XCTFail("the search of \(folder.path) failed") }
+        return files
+    }
 }

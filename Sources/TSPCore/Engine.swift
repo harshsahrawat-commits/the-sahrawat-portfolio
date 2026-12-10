@@ -95,6 +95,11 @@ public final class Engine: @unchecked Sendable {
     /// MemorySchema.start deletes them again, so the old store is closed first and the new one is put in place only
     /// after that.
     func restoring(_ restore: () async throws -> Void) async throws {
+        // Any restore, even one that ends up changing nothing (a backup that can't be brought up to date, or pg_restore
+        // failing part-way), first writes the backup's notes into PostgreSQL's change journal (WAL). So the clean-up is
+        // marked before it starts, and MemorySchema.start runs it afterwards (review round 2 of #86). If the list of
+        // forgotten notes can't be read, memory stays off after the restore anyway, as at every start.
+        try? MemoryStore(db: db, paths: paths).markCleanUpBeforeRestore()
         memoryLock.withLock {
             memoryStore?.close()
             memoryStore = nil
