@@ -53,6 +53,24 @@ try pass "app code" "Sources/TSPCore/Feature.swift"
 try pass "a test" "Tests/TSPCoreTests/FeatureTests.swift"
 try pass "another document" "docs/notes.md"
 
+# Links: a folder name pointing elsewhere, and any link at all.
+try_link() { # try_link <name> <link path> <target>
+  local name="$1" path="$2" target="$3"
+  rm -rf "$work/r"; mkdir -p "$work/r/Sources"
+  ( cd "$work/r" && git init -q -b main && git config user.email t@example.com && git config user.name t \
+      && echo 'let a = 1' > Sources/Main.swift && git add -A && git commit -qm base \
+      && git checkout -qb fork && mkdir -p "$(dirname "$path")" && ln -s "$target" "$path" \
+      && git add "$path" && git commit -qm link && git checkout -q main )
+  ( cd "$work/r" && bash "$script" main fork ) > "$work/out" 2>&1
+  if [ $? -ne 1 ]; then echo "FAILED: $name was let through"; failures=$((failures+1)); else echo "ok: $name"; fi
+}
+try_link "a link named .claude in a lower folder" "Sources/.claude" "evil"
+try_link "a link named .githooks" ".githooks" "evil"
+try_link "a link named scripts" "scripts" "evil"
+try_link "a link named .github" ".github" "evil"
+try_link "a link named .swiftpm" ".swiftpm" "evil"
+try_link "a link anywhere, pointing out of the checkout" "Sources/notes" "../../.ssh"
+
 # A commit it cannot read is never "fine".
 ( cd "$work/r" && bash "$script" main "$(printf '%040d' 1)" ) > "$work/out" 2>&1
 if [ $? -eq 0 ]; then echo "FAILED: a commit that does not exist was let through"; failures=$((failures+1)); else echo "ok: a commit that does not exist is not let through"; fi

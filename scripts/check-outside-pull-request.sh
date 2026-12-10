@@ -26,12 +26,24 @@ base="$1"; head="$2"
 # git's hooks; the checks and scripts; Swift's package files (a package plugin
 # runs code while building); the shared rules files. Matched in any case, because
 # the Mac's disk ignores case: a fork's ".Claude/settings.json" lands in
-# ".claude/" there. Names travel NUL-separated (git's -z), so none is quoted.
-protected='(^|/)\.claude/|(^|/)CLAUDE(\.local)?\.md$|(^|/)\.mcp\.json$|^\.githooks/|^\.github/|^\.swiftpm/|^scripts/|^Package\.swift$|^Package\.resolved$|^Package@|^docs/working-rules\.md$|^docs/code-review\.md$|^\.gitignore$|^\.gitattributes$|^\.gitmodules$'
+# ".claude/" there. A folder name also counts on its own, as a link (".claude" pointing
+# elsewhere). Any link or linked repository the pull request adds or changes, wherever it
+# is, stops it too: a link can point anywhere on the machine. Names travel
+# NUL-separated (git's -z), so none is quoted.
+protected='(^|/)\.claude(/|$)|(^|/)CLAUDE(\.local)?\.md$|(^|/)\.mcp\.json$|^\.githooks(/|$)|^\.github(/|$)|^\.swiftpm(/|$)|^scripts(/|$)|^Package\.swift$|^Package\.resolved$|^Package@|^docs/working-rules\.md$|^docs/code-review\.md$|^\.gitignore$|^\.gitattributes$|^\.gitmodules$'
 
 from="$(git merge-base "$base" "$head")"
-hits="$(git diff --no-renames --name-only -z "$from" "$head" \
-  | PROTECTED="$protected" perl -0ne 'chomp; next unless length; if (/$ENV{PROTECTED}/i) { s/[\x00-\x1f\x7f]/?/g; print "$_\n" }')"
+hits="$(git diff --raw --no-abbrev --no-renames -z "$from" "$head" \
+  | PROTECTED="$protected" perl -0e '
+      my @t = grep { length } split /\0/, do { local $/; <STDIN> };
+      while (@t) {
+        my ($meta, $path) = (shift @t, shift @t);
+        my $newmode = (split / /, $meta)[1];
+        (my $shown = $path) =~ s/[\x00-\x1f\x7f]/?/g;
+        if ($path =~ /$ENV{PROTECTED}/i) { print "$shown\n" }
+        elsif ($newmode eq "120000") { print "$shown (a link)\n" }
+        elsif ($newmode eq "160000") { print "$shown (a linked repository)\n" }
+      }')"
 
 if [ -n "$hits" ]; then
   echo "This pull request changes files that run commands on the machine that checks it out, or that set the rules:"

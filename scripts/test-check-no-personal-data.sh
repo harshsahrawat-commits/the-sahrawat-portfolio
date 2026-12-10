@@ -12,8 +12,8 @@ trap 'rm -rf "$work"' EXIT
 
 fresh() {
   rm -rf "$work/r"; mkdir -p "$work/r/scripts" "$work/r/Sources"
-  cp "$top/scripts/check-no-personal-data.sh" "$top/scripts/made-up-values.txt" "$top/.gitignore" "$work/r/"
-  mv "$work/r/check-no-personal-data.sh" "$work/r/made-up-values.txt" "$work/r/scripts/"
+  cp "$top/scripts/check-no-personal-data.sh" "$top/scripts/check-no-personal-data.pl" "$top/scripts/made-up-values.txt" "$work/r/scripts/"
+  cp "$top/.gitignore" "$work/r/"
   mkdir -p "$work/r/Sources/TSPApp/Resources/Fonts"
   printf 'font\0bytes' > "$work/r/Sources/TSPApp/Resources/Fonts/BricolageGrotesque.ttf"
   echo 'let ok = "nothing personal here"' > "$work/r/Sources/Main.swift"
@@ -116,8 +116,17 @@ expect pass "a PAN in a commit message, whole repository (files are clean)" "$pa
 expect stop "a PAN in a commit message, GitHub's check of every commit" "$pan" --commits HEAD~1..HEAD
 printf 'Read the statement\n\nAccount %s\n' "$acct" > "$work/msg"
 expect stop "an account number in a message about to be saved (commit-msg hook)" "$acct" --message "$work/msg"
-printf 'Read the statement\n# Account %s is only in a comment git drops\n' "$acct" > "$work/msg"
-expect pass "a number only in a comment line git drops" "$acct" --message "$work/msg"
+printf 'Read the statement\n# Account %s on a line that starts with #\n' "$acct" > "$work/msg"
+expect stop "a number on a '#' line of a message (git keeps it with -m or -F)" "$acct" --message "$work/msg"
+fresh; ( cd "$work/r" && echo 'let e = 5' > Sources/E.swift && git add Sources/E.swift && git commit -qm "Fix reading" -m "#42 account $acct" )
+expect stop "a number on a '#' line of a saved message, GitHub's check of every commit" "$acct" --commits HEAD~1..HEAD
+
+# Not personal: full commit ids and GitHub's private-email addresses in messages.
+sha="$(printf 'e%039d' 7)"
+bot="36589""6282""+claude-rules-sync-harsh[bot]@users.noreply.github.com"
+fresh; ( cd "$work/r" && echo 'let f = 6' > Sources/F.swift && git add Sources/F.swift \
+         && git commit -qm "Revert \"Add F\"" -m "This reverts commit $sha." -m "Co-authored-by: robot <$bot>" )
+expect pass "a revert's full commit id and a robot's private-email address" "" --commits HEAD~1..HEAD
 
 # The hooks, through a real git commit.
 fresh; ( cd "$work/r" && mkdir -p .githooks && cp "$top/.githooks/pre-commit" "$top/.githooks/commit-msg" .githooks/ \
@@ -126,6 +135,9 @@ if ( cd "$work/r" && echo 'let c = 3' > Sources/C.swift && git add Sources/C.swi
   echo "FAILED: the commit-msg hook let a PAN in a message through"; failures=$((failures+1))
 elif grep -qF -- "$pan" "$work/out"; then echo "FAILED: the commit-msg hook showed the value"; failures=$((failures+1))
 else echo "ok: the commit-msg hook stops a PAN in a message"; fi
+if ( cd "$work/r" && echo 'let g = 7' > Sources/G.swift && git add Sources/G.swift && git commit -qm "Fix reading" -m "#42 account $acct" ) > "$work/out" 2>&1; then
+  echo "FAILED: the commit-msg hook let a number on a '#' line through"; failures=$((failures+1))
+else echo "ok: the commit-msg hook stops a number on a '#' line of a -m message"; fi
 if ( cd "$work/r" && printf 'let p = "%s"\n' "$pan" > Sources/D.swift && git add Sources/D.swift && git commit -qm "Add D" ) > "$work/out" 2>&1; then
   echo "FAILED: the pre-commit hook let a PAN through"; failures=$((failures+1))
 else echo "ok: the pre-commit hook stops a PAN in a file"; fi

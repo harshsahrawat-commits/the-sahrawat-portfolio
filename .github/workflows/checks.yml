@@ -92,11 +92,15 @@ jobs:
           xcodebuild -version
           swift --version
       # The guard and the fork check run as git hooks and by hand on the Mac, so their
-      # tests run on macOS's own sed, grep and bash as well as on Linux.
-      - name: The guard's and the fork check's tests on macOS
+      # tests also run on macOS's own tools: Apple's bash 3.2, sed, grep, perl and git,
+      # put first on the path so that "env bash" in the scripts finds them too.
+      - name: The guard's and the fork check's tests on macOS's own tools
         run: |
-          scripts/test-check-no-personal-data.sh
-          scripts/test-check-outside-pull-request.sh
+          export PATH="/bin:/usr/bin:$PATH"
+          bash --version | head -1
+          git --version
+          bash scripts/test-check-no-personal-data.sh
+          bash scripts/test-check-outside-pull-request.sh
       - name: Install PostgreSQL 18 for the tests' throwaway databases
         run: brew install postgresql@18
       - name: swift build
