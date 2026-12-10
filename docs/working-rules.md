@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-09 at 2431398
+verified: 2026-12-10 at 2f84c22
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -131,5 +131,5 @@ These hold when Claude runs as a project: a coordinator in the project chat and 
 ### The owner's Mac from a thread
 
 - **Remote Control has the owner's standing go-ahead.** Open a session when Mac work needs one; never ask whether the owner is at the Mac.
-- **The first line handed to a Mac session names the project and the thread,** for example "Rahat, project Main 2, Thread 5: Plan and build the home pages", so its captured history links to the thread.
+- **The first line handed to a Mac session names the project and the thread,** for example "Rahat, project Main 2, thread: Plan and build the home pages", so its captured history links to the thread.
 - **Before each Mac step, say what it is and roughly how long it takes;** check free memory first; close the session after the step. If nothing comes back within ten minutes, check again, send once more, and report. Relay every permission prompt.
