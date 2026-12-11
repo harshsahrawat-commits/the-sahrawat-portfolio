@@ -165,6 +165,14 @@ public final class PostgresServer: @unchecked Sendable {
         _ = try? run("dropdb", host + ["--if-exists", "--force", stagedName], allowFailure: true)
     }
 
+    /// Whether a staged copy is still there (or the server can't say, which counts as yes).
+    public var stagedLeftOver: Bool {
+        let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
+        guard let (status, out) = try? run("psql", host + ["-d", "postgres", "-tAc", "select 1 from pg_database where datname = '\(stagedName)'"],
+                                           allowFailure: true), status == 0 else { return true }
+        return !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Swaps the staged copy in for the live database.
     public func swapInStaged() throws {
         let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]

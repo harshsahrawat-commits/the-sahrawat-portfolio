@@ -84,10 +84,12 @@ final class RestoreUpgradeTests: XCTestCase {
 
     /// A restore that changes nothing still leaves no trace of a note forgotten since the backup. Staging the backup
     /// writes the note's words into PostgreSQL's change journal (WAL), so the clean-up must run even though nothing was
-    /// swapped in. Two ways a restore can stop before the swap: the backup can't be brought up to date, or pg_restore
-    /// fails part-way (here: the copy is staged, then dropped, as `stage` does on a failure).
+    /// swapped in. The ways a restore can stop before the swap: the backup can't be brought up to date; pg_restore fails
+    /// part-way (here: the copy is staged, then dropped, as `stage` does on a failure); a forget finishing its own
+    /// clean-up just as the restore starts (it clears the saved mark); and a separate copy that wasn't removed.
     func testARestoreThatChangesNothingLeavesNoForgottenWords() async throws {
-        for way in ["can't be brought up to date", "pg_restore fails part-way"] {
+        for way in ["can't be brought up to date", "pg_restore fails part-way", "a clean-up finishes as it starts",
+                    "the separate copy wasn't removed"] {
             let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tspu-\(UUID().uuidString.prefix(6))", isDirectory: true))
             defer { try? FileManager.default.removeItem(at: paths.root) }
             let engine = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
@@ -112,14 +114,30 @@ final class RestoreUpgradeTests: XCTestCase {
 
             struct StoppedPartWay: Error {}
             do {
-                if way == "pg_restore fails part-way" {
-                    try await engine.restoring { try engine.server.stage(from: backup); engine.server.dropStaged(); throw StoppedPartWay() }
-                } else {
+                switch way {
+                case "pg_restore fails part-way":
+                    try await engine.restoring {
+                        try engine.server.stage(from: backup)
+                        // The search can see the words while the copy is there, so the checks below aren't passing by not looking.
+                        XCTAssertFalse(try self.filesHolding(marker, in: paths.database).isEmpty, "the staged words can be found")
+                        engine.server.dropStaged()
+                        throw StoppedPartWay()
+                    }
+                case "a clean-up finishes as it starts":
+                    try await engine.restoring {
+                        try MemoryStore(db: engine.db, paths: paths).updateForgotten { $0.cleanupPending = false }
+                        try await engine.restoreDatabase(from: backup)
+                    }
+                case "the separate copy wasn't removed":
+                    try await engine.restoring { try engine.server.stage(from: backup); throw StoppedPartWay() }
+                default:
                     try await engine.restoring { try await engine.restoreDatabase(from: backup) }
                 }
                 XCTFail("\(way): the restore went through")
             } catch {}
             XCTAssertEqual(try filesHolding(marker, in: paths.database), [], "\(way): the forgotten words stay gone")
+            XCTAssertEqual(try filesHolding(marker, in: paths.logs), [], "\(way): and aren't in the logs")
+            XCTAssertFalse(engine.server.stagedLeftOver, "\(way): no separate copy is left")
             XCTAssertTrue(engine.memoryAvailable, way)
             await engine.stop()
         }

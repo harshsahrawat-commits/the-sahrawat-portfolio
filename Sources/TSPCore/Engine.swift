@@ -96,9 +96,10 @@ public final class Engine: @unchecked Sendable {
     /// after that.
     func restoring(_ restore: () async throws -> Void) async throws {
         // Any restore, even one that ends up changing nothing (a backup that can't be brought up to date, or pg_restore
-        // failing part-way), first writes the backup's notes into PostgreSQL's change journal (WAL). So the clean-up is
-        // marked before it starts, and MemorySchema.start runs it afterwards (review round 2 of #86). If the list of
-        // forgotten notes can't be read, memory stays off after the restore anyway, as at every start.
+        // failing part-way), first writes the backup's notes into PostgreSQL's change journal (WAL). So afterwards the
+        // clean-up always runs when any note was ever forgotten (review round 2 of #86). The mark written here only
+        // covers the app quitting mid-restore; after a restore the clean-up is forced, so neither a mark that couldn't
+        // be saved nor a forget finishing its own clean-up at the same moment can skip it.
         try? MemoryStore(db: db, paths: paths).markCleanUpBeforeRestore()
         memoryLock.withLock {
             memoryStore?.close()
@@ -106,7 +107,15 @@ public final class Engine: @unchecked Sendable {
         }
         var failure: Error?
         do { try await restore() } catch { failure = error }
-        let started = await MemorySchema.start(db, paths: paths)
+        // A separate copy left behind would keep the backup's notes in its own files, out of the clean-up's reach.
+        if server.stagedLeftOver { server.dropStaged() }
+        let started: MemoryStore?
+        if server.stagedLeftOver {
+            AppLog.shared.note("memory unavailable: a restore's separate copy couldn't be removed")
+            started = nil
+        } else {
+            started = await MemorySchema.start(db, paths: paths, afterRestore: true)
+        }
         memoryLock.withLock { memoryStore = started }
         if let failure { throw failure }
     }
