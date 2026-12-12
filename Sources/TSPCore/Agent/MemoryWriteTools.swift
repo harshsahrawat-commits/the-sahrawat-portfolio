@@ -29,13 +29,13 @@ extension MemoryTools {
                           _ ctx: AgentContext) async throws -> String {
         let names = try await ReadTools.names(ctx)
         let whose = person.flatMap { names[$0] }.map { $0 == "Me" ? "your" : "\($0)'s" } ?? "the household's"
-        var parts = ["\(whose) \(kind.rawValue), true from \(Dates.short(day)): \"\(flat(wording))\""]
+        var parts = ["\(whose) \(kind.rawValue), true from \(Dates.short(day, today: ctx.today)): \"\(flat(wording))\""]
         if let why = details.why { parts.append("Why: \(flat(why))") }
         if let whyNot = details.whyNot { parts.append("Why not: \(flat(whyNot))") }
         if let link = details.link {
             parts.append("About: \(try await MemoryPage.linkName(link, db: ctx.store.db) ?? "\(link.kind.rawValue) \(link.id)")")
         }
-        if let again = details.lookAgainOn { parts.append("Look again on \(Dates.short(again))") }
+        if let again = details.lookAgainOn { parts.append("Look again on \(Dates.short(again, today: ctx.today))") }
         return parts.joined(separator: ". ")
     }
 
@@ -106,9 +106,13 @@ extension MemoryTools {
             let details = try details(input)
             let day = try input.date("true_from") ?? ctx.today
             let text = try MemoryStore.checked(wording)
-            // The money check runs before any card, so Harsh is only asked about a note that can be saved; his Yes carries
-            // out exactly the input that was checked, so it isn't checked twice.
-            if ctx.releasing == nil { try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat) }
+            // Memory's own checks and the money check run before any card, so Harsh is only asked about a note that can be
+            // saved; his Yes carries out exactly the input that was checked, so the money check isn't paid for twice.
+            // Memory's checks come first, since they cost nothing (and memory makes them again as it saves).
+            if ctx.releasing == nil {
+                if let id = try await memory.refusal(of: text, details) { throw changedByUser(id) }
+                try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
+            }
             if let ask = try await askFirstAfterWebNews("save_note", input, ctx, detail: ["true_from": .string(day)], {
                 "Note this, \(try await cardWords(wording: text, kind: kind, person: who?.id, from: day, details: details, ctx))?"
             }) { return ask }
@@ -117,9 +121,13 @@ extension MemoryTools {
                 try await heldDone(ctx, "The note was saved.")
                 return ["saved": .bool(true), "note_id": .int(id), "noted": .string(noted(.saved, text))]
             case .matchesWordingYouChanged(let id):
-                throw ToolError.badInput("Not saved: the user changed that wording on note \(id), so their version stays. Ask them if you aren't sure.")
+                throw changedByUser(id)
             }
         }
+    }
+
+    static func changedByUser(_ id: Int) -> ToolError {
+        .badInput("Not saved: the user changed that wording on note \(id), so their version stays. Ask them if you aren't sure.")
     }
 
     // MARK: change_note
@@ -152,9 +160,12 @@ extension MemoryTools {
             let details = try details(input)
             let day = try input.date("from") ?? ctx.today
             let text = try MemoryStore.checked(wording)
-            // Checked before the money check, so a wrong number or day costs nothing.
+            // Checked before the money check, so a wrong number or day, or a change memory would refuse, costs nothing.
             let old = try await latest(memory, id, on: day, doing: "changed")
-            if ctx.releasing == nil { try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat) }
+            if ctx.releasing == nil {
+                if try await memory.refusal(of: text, details) != nil { throw MemoryError.youChangedThis }
+                try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
+            }
             if let ask = try await askFirstAfterWebNews("change_note", input, ctx, detail: ["from": .string(day), "asked_about": try versionJSON(old)], {
                 // The note as it will read: what is given, and what is kept from the old version.
                 let kept = NoteDetails(why: details.why ?? old.why, whyNot: details.whyNot ?? old.whyNot, link: details.link ?? old.link,
@@ -192,8 +203,10 @@ extension MemoryTools {
         let id = try noteId(input)
         let day = try input.date("from") ?? ctx.today
         let note = try await latest(memory, id, on: day, doing: "ended")
+        // Said before any card: a note can't be ended on its very first day, so a Yes to that could never work.
+        if ctx.releasing == nil, try await memory.startsOn(id, day) { throw MemoryError.useForget }
         if let ask = try await askFirstAfterWebNews("end_note", input, ctx, detail: ["from": .string(day), "asked_about": try versionJSON(note)], {
-            "Mark note \(id), \(try await cardWords(wording: note.body, kind: note.kind, person: note.personId, from: note.validFrom, details: NoteDetails(why: note.why, whyNot: note.whyNot, link: note.link, lookAgainOn: note.lookAgainOn), ctx)), as no longer true from \(Dates.short(day))?"
+            "Mark note \(id), \(try await cardWords(wording: note.body, kind: note.kind, person: note.personId, from: note.validFrom, details: NoteDetails(why: note.why, whyNot: note.whyNot, link: note.link, lookAgainOn: note.lookAgainOn), ctx)), as no longer true from \(Dates.short(day, today: ctx.today))?"
         }) { return ask }
         if ctx.releasing != nil, askedVersion(input, ctx) != note {
             throw ToolError.badInput("Note \(id) has changed since the question was asked, so it wasn't ended.")

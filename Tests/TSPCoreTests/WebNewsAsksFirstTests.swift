@@ -352,4 +352,152 @@ final class WebNewsAsksFirstTests: XCTestCase {
         XCTAssertFalse(WebNews.marked([ChatMessage(role: "user", content: [["type": "tool_result", "tool_use_id": "t", "content": "{\"from_the_web\":false}"]])]))
         await engine.stop()
     }
+
+    // MARK: - From review round 3 of #101
+
+    /// A card is only shown when its Yes can work. What memory itself refuses (ending a note on its first day, putting
+    /// back wording Harsh changed away from, a link to an item that isn't there) reaches Claude at once with the real
+    /// reason, as it does without web news, so it can offer something else.
+    func testNoCardForANoteMemoryWouldRefuse() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let memory = try XCTUnwrap(engine.memory)
+        guard case .saved(let new) = try await memory.remember(person: nil, kind: .plan, body: "Harsh will sell Example Share", source: "chat", by: .agent, on: today),
+              case .saved(let his) = try await memory.remember(person: nil, kind: .fact, body: "The made-up fund pays yearly", source: "chat", by: .agent, on: "2026-10-01"),
+              case .saved(let other) = try await memory.remember(person: nil, kind: .fact, body: "The made-up bank is nearby", source: "chat", by: .agent, on: "2026-10-01")
+        else { return XCTFail("not saved") }
+        try await memory.change(his, to: "The made-up fund pays monthly", source: "page", by: .you, on: "2026-11-01")
+
+        let tally = ChangeTally()
+        tally.sawWebNews()
+        let runner = ToolRunner(tools: MemoryTools.write(check: { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) }))
+        let ctx = AgentContext(engine: engine, today: today, tally: tally)
+        let gone: JSONValue = ["kind": "holding", "id": 999_999]
+        for (name, input, reason) in [
+            ("end_note", ["note_id": .number(Double(new))], "Forget it instead"),
+            ("save_note", ["wording": "The made-up fund pays yearly", "kind": "fact"], "the user changed that wording"),
+            ("change_note", ["note_id": .number(Double(other)), "wording": "The made-up fund pays yearly"], "Harsh changed this wording"),
+            ("save_note", ["wording": "Harsh likes the made-up share", "kind": "preference", "points_at": gone], "isn't there"),
+            ("change_note", ["note_id": .number(Double(other)), "wording": "The made-up bank moved", "points_at": gone], "isn't there"),
+        ] as [(String, JSONValue, String)] {
+            let refused = await runner.run(name, input: input, context: ctx)
+            XCTAssertTrue(refused.isError, "\(name): \(refused.content)")
+            XCTAssertTrue(refused.content.contains(reason), "\(name) says why: \(refused.content)")
+        }
+        let cards = try await engine.db.scalarInt("select count(*)::int from held_changes")
+        XCTAssertEqual(cards, 0, "no card whose Yes can't work")
+        // A note that can be ended still gets its card.
+        let held = await runner.run("end_note", input: ["note_id": .number(Double(other))], context: ctx)
+        XCTAssertEqual(JSONValue.parse(held.content)?["held"], true, held.content)
+        await engine.stop()
+    }
+
+    /// Short dates leave the year out by the day the app is working on, not by the computer's clock, so a card reads the
+    /// same in any year these tests run (they would have failed from 1 January 2027).
+    func testACardsDatesGoByTheDayTheAppIsWorkingOn() async throws {
+        XCTAssertEqual(Dates.short("2031-02-03", today: "2031-12-31"), "3 Feb")
+        XCTAssertEqual(Dates.short("2031-02-03", today: "2032-01-01"), "3 Feb 2031")
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let tally = ChangeTally()
+        tally.sawWebNews()
+        let runner = ToolRunner(tools: MemoryTools.write(check: { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) }))
+        let ctx = AgentContext(engine: engine, today: "2031-02-03", tally: tally)
+        let held = await runner.run("save_note", input: ["wording": "Harsh likes the made-up share", "kind": "preference", "look_again_on": "2032-03-04"], context: ctx)
+        XCTAssertTrue(held.content.contains("true from 3 Feb: "), held.content)
+        XCTAssertTrue(held.content.contains("Look again on 4 Mar 2032?"), held.content)
+        guard case .saved(let id) = try await engine.memory!.remember(person: nil, kind: .fact, body: "The made-up fund pays yearly", details: NoteDetails(lookAgainOn: "2031-02-01"),
+                                                                    source: "chat", by: .agent, on: "2030-10-01") else { return XCTFail("not saved") }
+        let end = await runner.run("end_note", input: ["note_id": .number(Double(id))], context: ctx)
+        XCTAssertTrue(end.content.contains("true from 1 Oct 2030: "), end.content)
+        XCTAssertTrue(end.content.contains("as no longer true from 3 Feb?"), end.content)
+        let again = await LookAgain.cards(engine.memory, db: engine.db, today: "2031-02-03")
+        XCTAssertEqual(again.first?.detail, "Fact · Household · look again on 1 Feb")
+        await engine.stop()
+    }
+
+    /// After web news a category fix waits on a card too, even for one transaction, and its Yes changes exactly the one
+    /// it named.
+    func testACategoryFixAfterWebNewsWaitsForAYes() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let store = engine.store!
+        let account = try await store.add("accounts", ["kind": "bank", "institution": "Test Bank", "currency": "INR"], label: "made up")
+        var ids: [Int] = []
+        for i in 1...3 {
+            ids.append(try await store.add("transactions", ["account_id": .number(Double(account)), "date": "2026-11-05",
+                                                            "description": .string("UPI/MADE UP GROCER/\(i)"), "amount": 100, "direction": "out",
+                                                            "dedup_key": .string("made-up-\(i)")], label: "made up"))
+        }
+        let tally = ChangeTally()
+        tally.sawWebNews()
+        let answer = await ToolRunner(tools: SaveTools.all).run("set_category", input: ["transaction_ids": [.number(Double(ids[0]))], "category": "Groceries", "reason": "The news"],
+                                                                context: AgentContext(engine: engine, today: today, tally: tally))
+        let held = JSONValue.parse(answer.content)
+        XCTAssertEqual(held?["held"], true, answer.content)
+        XCTAssertEqual(held?["question"]?.string, "Set 1 transaction to Groceries? Words from the web are in this chat, so the assistant asks first.")
+        let count = "select count(*)::int from transactions where category = 'Groceries'"
+        var set = try await engine.db.scalarInt(count)
+        XCTAssertEqual(set, 0, "nothing changed before the Yes")
+        let id = try XCTUnwrap(held?["held_id"]?.double.map(Int.init))
+        let yes = try await Assistant(engine: engine, model: StandInAssistant([]), tools: SaveTools.all).release(id)
+        XCTAssertEqual(yes.status, "done", yes.result ?? "")
+        set = try await engine.db.scalarInt(count)
+        XCTAssertEqual(set, 1)
+        let which = try await engine.db.scalarInt("select id from transactions where category = 'Groceries'")
+        XCTAssertEqual(which, ids[0], "exactly the one the card named")
+        await engine.stop()
+    }
+
+    /// Harsh corrects a note's wording after the card to end it was made: the old card's Yes is refused, and the note he
+    /// rewrote stays true.
+    func testAYesOnAnOldEndCardIsRefusedOnceHarshRewroteTheNote() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let memory = try XCTUnwrap(engine.memory)
+        guard case .saved(let id) = try await memory.remember(person: nil, kind: .decision, body: "Hold the made-up gold fund", source: "chat", by: .agent, on: "2026-10-01")
+        else { return XCTFail("not saved") }
+        let tally = ChangeTally()
+        tally.sawWebNews()
+        let answer = await ToolRunner(tools: [MemoryTools.endNote]).run("end_note", input: ["note_id": .number(Double(id))],
+                                                                        context: AgentContext(engine: engine, today: today, tally: tally))
+        let held = try XCTUnwrap(JSONValue.parse(answer.content)?["held_id"]?.double.map(Int.init), answer.content)
+        try await memory.correct(id, to: "Hold the made-up gold fund until the review", on: today)
+        let day = today
+        let yes = try await Assistant(engine: engine, model: StandInAssistant([]), tools: [MemoryTools.endNote], today: { day }).release(held)
+        XCTAssertEqual(yes.status, "failed")
+        let note = try await memory.history(id).versions.last
+        XCTAssertEqual(note?.body, "Hold the made-up gold fund until the review")
+        XCTAssertNil(note?.validUntil, "still true")
+        await engine.stop()
+    }
+
+    /// Once Harsh has answered a note's card, the next question tells Claude how he answered, with an email address in
+    /// the note's words hidden, though his card showed it.
+    func testHowHarshAnsweredANoteHidesAnAddress() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        try await plantNews(engine, title: "Made-up: Example Share results.")
+        let model = StandInAssistant([
+            StandInAssistant.use([("news", ["days": 7])], round: 1),
+            StandInAssistant.use([("save_note", ["wording": "Write to made.up@example.com about Example Share", "kind": "plan"])], round: 2),
+            StandInAssistant.say("Waiting for your Yes."),
+            StandInAssistant.say("Noted."),
+        ])
+        let tools = [ReadTools.news] + MemoryTools.write(check: { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) })
+        let assistant = Assistant(engine: engine, model: model, tools: tools, memory: { "" }, today: { "2026-11-17" })
+        let outcome = try await assistant.ask(.init("Any news on Example Share?"))
+        let chat = try XCTUnwrap(outcome.chat)
+        let held = try await assistant.heldChanges(in: chat)
+        let card = try XCTUnwrap(held.first)
+        XCTAssertTrue(card.ask.contains("made.up@example.com"), "Harsh's card shows it: \(card.ask)")
+        let yes = try await assistant.release(card.id)
+        XCTAssertEqual(yes.status, "done", yes.result ?? "")
+        _ = try await assistant.ask(.init("Thanks"), in: chat)
+        let notes = try await assistant.messages(in: chat).filter { $0.role == "system" }.map(\.text)
+        let told = try XCTUnwrap(notes.first { $0.contains("Harsh pressed Yes") }, "\(notes)")
+        XCTAssertTrue(told.contains("[email address]"), told)
+        XCTAssertFalse(told.contains("made.up@example.com"), told)
+        await engine.stop()
+    }
 }

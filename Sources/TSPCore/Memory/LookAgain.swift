@@ -25,7 +25,7 @@ public enum LookAgain {
                 let day = note.lookAgainOn ?? today
                 let about = note.personId.map { labels[$0] ?? "Someone" } ?? "Household"
                 return NeedsYou(id: "look-again-\(key(note))", kind: .lookAgain, title: MemoryTools.shortened(note.body, to: 160),
-                                detail: "\(kindLabel(note.kind)) · \(about) · look again on \(Dates.short(day))", refId: note.noteId)
+                                detail: "\(kindLabel(note.kind)) · \(about) · look again on \(Dates.short(day, today: today))", refId: note.noteId)
             }
     }
 
