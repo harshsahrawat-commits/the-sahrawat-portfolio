@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stops a commit whose message names a real-looking PAN, account, card or phone
+# number or a personal email: the message is public with the commit.
+# Turn on once per checkout: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/scripts/check-no-personal-data.sh" --message "$1"

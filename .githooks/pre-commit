@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stops a commit that would put a personal paper, a secret or a real-looking
+# PAN, account, card or phone number into this public repository.
+# Turn on once per checkout: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/scripts/check-no-personal-data.sh" --staged

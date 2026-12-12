@@ -1,3 +1,6 @@
+# This repository is public. Keep every personal paper, the app's data and
+# anything it exports out of git. Tests use made-up data only.
+
 # Build output
 .build/
 build/
@@ -9,18 +12,92 @@ DerivedData/
 # macOS
 .DS_Store
 
-# Never commit personal data, statements, databases or secrets
+# Claude Code: local settings and worktrees stay on the Mac
+.claude/settings.local.json
+.claude/worktrees/
+
+# Personal papers kept beside the code on the Mac
+/Finance_docs/
+/finance_docs/
+
+# Statements, papers, documents, photos and scans of papers, saved emails, archives
 *.pdf
+*.doc
+*.docx
+*.odt
+*.rtf
+*.pages
+*.numbers
+*.ppt
+*.pptx
+*.odp
+*.ods
 *.xlsx
 *.xls
 *.csv
 !Tests/**/Fixtures/**/*.csv
+*.html
+*.htm
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.heif
+*.gif
+*.webp
+*.bmp
+*.svg
+*.tif
+*.tiff
+*.eml
+*.msg
+*.mbox
+*.mht
+*.mhtml
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.tgz
+*.bz2
+*.xz
+
+# The app's data folder and its contents, if one is ever pointed inside the
+# checkout (TSP_DATA_DIR): database, documents, logs, cache (with backup staging copies),
+# the database's socket folder, backups, exports,
+# model-test reports and screen photos (TSP_SNAPSHOT_DIR)
+/data/
+/TSP/
+/TSP Sample/
+/tsp-*/
+/db/
+/cache/
+/run/
+/documents/
+/logs/
+/model-tests/
+/sample-files/
+/sample-mail/
+/PG_VERSION
+/postmaster.pid
+*.log
+/tsp.dump
+/forgotten-memories.json
+/sample-answers.json
 *.sqlite
+*.db
 *.dump
 *.dmg
-*.p12
-*.key
+
+# Secrets and signing
 .env
 .env.*
 /secrets/
-/data/
+*.p12
+*.key
+*.pem
+*.cer
+*.mobileprovision
+*.keychain
+*.keychain-db
