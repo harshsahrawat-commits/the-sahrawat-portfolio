@@ -121,6 +121,8 @@ final class ResearchRoomTests: XCTestCase {
         let sentSoFar = call.bodies.count
 
         for (names, expected) in [(["Infosys Limited"], ResearchRoom.Refused.unknownName("Infosys Limited")),
+                                  // From review round 3: only the whole locality is the property area, not the start of its name.
+                                  (["Sector 15"], .unknownName("Sector 15")),
                                   (["Made-up private loan"], .neverSent("Made-up private loan")),
                                   ([], .noName), (["a", "b", "c", "d"], .tooManyNames)] {
             do {
@@ -234,6 +236,13 @@ final class ResearchRoomTests: XCTestCase {
         let capped = try await room(engine, always).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
         XCTAssertEqual(always.bodies.count, 2)
         XCTAssertTrue(capped.answer.hasSuffix("(The search was cut short, so this may be incomplete.)"), capped.answer)
+
+        // From review round 3: exactly the look-up's share of searches (5) is all of it, so nothing more is asked.
+        let exact = StandIn([Self.answer("First part. ", stop: "pause_turn", searches: ResearchRoom.searches)])
+        let full = try await room(engine, exact).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
+        XCTAssertEqual(exact.bodies.count, 1, "one request only")
+        XCTAssertEqual(full.searches, 5)
+        XCTAssertTrue(full.answer.hasSuffix("(The search was cut short, so this may be incomplete.)"), full.answer)
 
         do {
             _ = try await room(engine, StandIn([Self.answer("", stop: "refusal")])).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
