@@ -1,0 +1,126 @@
+{
+  "about": "Decision cards settings for the Finance platform project (The Sahrawat Portfolio, TSP), for sessions on a Mac or in the cloud outside the Claude Code project. The project's own copy is /mnt/project-files/.decision-cards/settings.json: keep the space, owner, time zone and labels the same in both. No keys or passwords here. A session whose first typed message starts \"Finance platform, Thread\" counts as one a project thread opened (CLAUDE.md asks every Mac brief to start that way, followed by the thread's number or name), so it saves no cards of its own: the project's daily sweep saves that thread's decisions. A session Harsh opens with any other first words saves its own cards.",
+  "owner_names": [
+    "Harsh"
+  ],
+  "project_name": "Finance platform",
+  "mode": "standalone",
+  "state_dir": "~/.claude/decision-cards/finance-platform",
+  "decisions_space": "finance_platform_product_decisions",
+  "history_space": "finance_platform_main",
+  "card_prefix": "D-",
+  "first_card_number": 1,
+  "time_zone": "Asia/Kolkata",
+  "time_zone_label": "IST",
+  "nightly_local_time": "21:00",
+  "announce_map": true,
+  "opened_by_project_prefixes": [
+    "Finance platform, Thread"
+  ],
+  "owner_check_field": "checked_by_owner",
+  "label_list_version": 1,
+  "required_labels": [
+    "area",
+    "kind",
+    "user_kinds",
+    "moment",
+    "set_by",
+    "built"
+  ],
+  "labels": {
+    "kind": [
+      "decision",
+      "confirmed reading",
+      "onboarding question"
+    ],
+    "area": [
+      "home and needs you",
+      "household and people",
+      "stocks and mutual funds",
+      "bank accounts and fixed deposits",
+      "ppf",
+      "gold and silver",
+      "insurance",
+      "properties",
+      "loans",
+      "income, spending and goals",
+      "watchlist and news",
+      "ask panel",
+      "agent memory",
+      "research and risk scores",
+      "alerts",
+      "daily newspaper",
+      "reading statements and emails",
+      "prices",
+      "accountant pack",
+      "privacy",
+      "app lock and passwords",
+      "backups",
+      "look and wording",
+      "ai costs",
+      "open source and installing"
+    ],
+    "other_areas": [
+      "home and needs you",
+      "household and people",
+      "stocks and mutual funds",
+      "bank accounts and fixed deposits",
+      "ppf",
+      "gold and silver",
+      "insurance",
+      "properties",
+      "loans",
+      "income, spending and goals",
+      "watchlist and news",
+      "ask panel",
+      "agent memory",
+      "research and risk scores",
+      "alerts",
+      "daily newspaper",
+      "reading statements and emails",
+      "prices",
+      "accountant pack",
+      "privacy",
+      "app lock and passwords",
+      "backups",
+      "look and wording",
+      "ai costs",
+      "open source and installing"
+    ],
+    "user_kinds": [
+      "harsh",
+      "people who install it",
+      "every user"
+    ],
+    "moment": [
+      "everyday use",
+      "first setup",
+      "building and testing"
+    ],
+    "set_by": [
+      "same for everyone",
+      "chosen at first setup",
+      "changeable in settings"
+    ],
+    "sensitive_kinds": [
+      "personal data",
+      "money figures",
+      "passwords and keys",
+      "app lock"
+    ],
+    "built": [
+      "yes",
+      "partly",
+      "not yet",
+      "not applicable"
+    ],
+    "decided_where": [
+      "project chat",
+      "thread",
+      "mac session",
+      "cloud session"
+    ]
+  },
+  "label_notes": "Areas follow the app's own page names where one exists (Home, Needs you, Stocks, Mutual funds, Bank accounts, Fixed deposits, PPF, Gold and silver, Insurance, Properties, Loans, Income, Spending, Watchlist, Memory, Upload) and Harsh's names for the parts still to build (the Ask panel assistant, research and risk scores, alerts, the daily newspaper email, the accountant pack). 'household and people' is the one-household view with a view per person and who owns what. 'privacy' is what may leave the Mac and to whom (Claude, Google News, price sources, Firecrawl). 'ai costs' is the Claude API budget and limits. 'open source and installing' is the licence, packaging, installing from GitHub and any subscription. A card is sensitive (sensitive true, with sensitive_kinds) when it touches: personal data (PAN, Aadhaar, account, card or folio numbers, phone, email, postal address, family members' names, or anything sent outside the Mac); money figures (any amount, total, rate or figure the app counts or shows, or how it counts it); passwords and keys (email and PDF passwords, the Claude API key, the Mac keychain); the app lock (Touch ID, unlocking, locking, and what shows or runs while locked). Users: Harsh is the only user today. Harsh's mother and sister are people whose holdings the app shows, not users of the app. 'people who install it' are others who would install TSP from GitHub once it is open source. 'every user' covers both. 'first setup' is the first launch of the app on a Mac; 'chosen at first setup' and 'changeable in settings' are choices the person using the app makes, and 'same for everyone' is built in.",
+  "supporting_context": "This space holds decision cards for The Sahrawat Portfolio (TSP), a private Mac app for seeing and managing everything a household owns and owes, one card per decision by Harsh, its product owner. Each card starts with Harsh's exact words, then the rule, when it applies, what it is not for, and which card it replaces. From each card, remember the rule itself as a plain fact about how TSP works. Keep amounts, times, who sees what and who does what exactly as written. A card with status draft is Harsh's decision, saved but not yet checked by Harsh; it still holds. When a card replaces another, the new rule updates the old one. A withdrawn, revised or replaced card no longer holds. Cards in different areas are separate rules even when they look alike."
+}
