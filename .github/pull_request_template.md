@@ -4,7 +4,7 @@
 
 ## How it was checked
 
-<!-- Paste the `swift test` summary. Screen photos for screen changes. What `/code-review` found and what was fixed. -->
+<!-- Link GitHub's "Checks" run on the head commit (or paste the `swift test` summary). Screen photos for screen changes. What `/code-review` found and what was fixed. -->
 
 ## Risk
 
