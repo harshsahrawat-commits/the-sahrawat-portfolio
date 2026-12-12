@@ -1,0 +1,109 @@
+# TSP's automatic checks, on GitHub's own machines (GitHub-hosted runners).
+# They build the app and run every test on made-up data only: no secrets, no
+# keychain, no real files. Each test makes its own throwaway PostgreSQL under
+# /tmp. Live tests (TSP_LIVE, TSP_LIVE_CLAUDE) stay off here.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request keeps only its newest run; every commit on main gets its own run,
+# never cancelled or replaced.
+concurrency:
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  no-personal-files:
+    name: No personal data in git
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The guard's own tests
+        run: scripts/test-check-no-personal-data.sh
+      - name: Every commit in this pull request (a value added and later removed still counts)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: scripts/check-no-personal-data.sh --commits "$BASE..$HEAD"
+      - name: Every commit of this push to main
+        if: github.event_name == 'push' && !github.event.created
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: scripts/check-no-personal-data.sh --commits "$BEFORE..$AFTER"
+      - name: Every file as it is now
+        run: scripts/check-no-personal-data.sh
+
+  outside-pull-requests:
+    name: Outside pull requests leave Mac and rules files alone
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # A pull request from a fork must not change the files that run commands on a
+      # machine that checks it out (issue #99). main's copy of the script does the
+      # check, reading the fork's commit as data only. A fork can edit its own copy of
+      # this workflow, so this job flags such a change; the gate is CLAUDE.md's rule that
+      # a session runs main's copy itself before it checks out a fork's commit.
+      - name: The check's own tests
+        run: scripts/test-check-outside-pull-request.sh
+      - name: Files that run commands or set the rules
+        env:
+          FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$FROM_FORK" != true ]; then
+            echo "Not a pull request from a fork: nothing to check."
+            exit 0
+          fi
+          git show "$BASE:scripts/check-outside-pull-request.sh" > "$RUNNER_TEMP/check-outside.sh"
+          bash "$RUNNER_TEMP/check-outside.sh" "$BASE" "$HEAD"
+
+  build-and-test:
+    name: swift build and swift test
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      # The guard and the fork check run as git hooks and by hand on the Mac, so their
+      # tests also run on macOS's own tools: Apple's bash 3.2, sed, grep, perl and git,
+      # put first on the path so that "env bash" in the scripts finds them too.
+      - name: The guard's and the fork check's tests on macOS's own tools
+        run: |
+          export PATH="/bin:/usr/bin:$PATH"
+          bash --version | head -1
+          git --version
+          bash scripts/test-check-no-personal-data.sh
+          bash scripts/test-check-outside-pull-request.sh
+      - name: Install PostgreSQL 18 for the tests' throwaway databases
+        run: brew install postgresql@18
+      - name: swift build
+        run: swift build
+      - name: swift test
+        run: swift test
