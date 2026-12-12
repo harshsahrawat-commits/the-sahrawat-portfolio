@@ -245,6 +245,24 @@ public final class MemoryStore: @unchecked Sendable {
         }
     }
 
+    /// What saving or changing to this wording would refuse, asked before anything is written (a card for Harsh must be one
+    /// whose Yes can work): the note whose wording he changed away from this one, or nil. An item the details point at that
+    /// isn't there throws, as it does when saving.
+    func refusal(of body: String, _ details: NoteDetails) async throws -> Int? {
+        try await guarded {
+            _ = try await self.checked(details)
+            return try await self.wordingYouChanged(body)
+        }
+    }
+
+    /// Whether the note has no version from before `day`, so ending it then would leave nothing.
+    func startsOn(_ noteId: Int, _ day: String) async throws -> Bool {
+        try await guarded {
+            try await self.db.scalarInt("select count(*) from memory_notes where note_id = $1 and lower(valid_during) < $2::date",
+                                        [.int(noteId), .text(day)]) ?? 0 == 0
+        }
+    }
+
     // MARK: - Reading
 
     /// What is true today (or on `on`). With a person: that person's notes and the whole household's.
