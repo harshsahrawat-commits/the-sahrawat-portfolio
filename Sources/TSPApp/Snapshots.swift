@@ -8,7 +8,9 @@ import TSPCore
 @MainActor
 enum Snapshots {
     static func runIfRequested(_ app: AppState) {
-        // Only ever photographs a throwaway folder of made-up data, never the real data.
+        // Only ever photographs a throwaway folder (made-up data, or a check run's copy of the family's figures), never the
+        // real data. The scenes below are written for the made-up sample family, so they open it; the set of screens at the
+        // end is taken on whatever the run opened.
         guard let dir = ProcessInfo.processInfo.environment["TSP_SNAPSHOT_DIR"], AppState.throwaway != nil else { return }
         let out = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -407,6 +409,13 @@ enum Snapshots {
                 NSApp.terminate(nil)
                 return
             }
+            // The set of screens can be taken narrow (TSP_SNAPSHOT_WIDTH, in points) and for one person (TSP_SNAPSHOT_PERSON,
+            // 1 for the first in the family's order), since a check looks at every screen both ways.
+            let env = ProcessInfo.processInfo.environment
+            if let width = env["TSP_SNAPSHOT_WIDTH"].flatMap(Double.init), let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) {
+                w.setContentSize(NSSize(width: width, height: 900))
+            }
+            if let n = env["TSP_SNAPSHOT_PERSON"].flatMap(Int.init), app.people.indices.contains(n - 1) { app.person = app.people[n - 1].id }
             for screen in Screen.allCases {
                 app.screen = screen
                 app.openProperty = nil

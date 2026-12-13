@@ -49,6 +49,16 @@ final class AppState: ObservableObject {
         #endif
     }()
 
+    /// Debug check runs only: the family's own figures (TSP_FAMILY_FILE, see FamilyFile), loaded into the throwaway folder
+    /// in place of the made-up sample family. Nil in every other run.
+    static let familyFile: URL? = {
+        #if DEBUG
+        return ThrowawayRun.familyFile(environment: ProcessInfo.processInfo.environment)
+        #else
+        return nil
+        #endif
+    }()
+
     /// Where the data lives: the real folder, or a debug run's throwaway one.
     static let realPaths: AppPaths = throwaway ?? .standard()
     static let samplePaths = SampleHousehold.paths(beside: realPaths)
@@ -100,6 +110,8 @@ final class AppState: ObservableObject {
         // A throwaway run can also start on its own (empty) made-up data, for checks that the sample family turns off,
         // such as backups and restore, without changing any saved setting.
         if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "0" { sample = false }
+        // A check run on the family's figures opens them, never the sample family an earlier run left switched on.
+        if Self.familyFile != nil { sample = false }
         #endif
         sampleMode = sample
         engine = Self.makeEngine(sample: sample)
@@ -107,8 +119,10 @@ final class AppState: ObservableObject {
 
     static func makeEngine(sample: Bool) -> Engine {
         if sample { return SampleHousehold.engine(paths: samplePaths) }
-        // A debug run on a throwaway folder never reads the real keychain.
-        return throwaway != nil ? Engine(paths: realPaths, secrets: MemorySecretStore()) : Engine(paths: realPaths)
+        // A debug run on a throwaway folder never reads the real keychain, and a check on the family's figures reads no files.
+        guard throwaway != nil else { return Engine(paths: realPaths) }
+        let reader: ReadingModel? = familyFile != nil ? FamilyFile.NoReading() : nil
+        return Engine(paths: realPaths, secrets: MemorySecretStore(), model: reader)
     }
 
     func start() async {
@@ -120,6 +134,10 @@ final class AppState: ObservableObject {
                 adopt(outcome)
             } else {
                 try await engine.start()
+                if let file = Self.familyFile {
+                    phase = .working("Opening the family's figures for checks")
+                    try await FamilyFile.load(file, into: engine)
+                }
             }
             #if DEBUG
             if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { locked = false }
@@ -202,10 +220,10 @@ final class AppState: ObservableObject {
     /// The memory page's list, filter and open edit, kept while pages change.
     static let memoryModel = MemoryModel()
 
-    /// The memory page for the data being shown. Its edits are checked as the assistant's saves are; the sample family's
-    /// money check is a stand-in that never leaves the Mac.
+    /// The memory page for the data being shown. Its edits are checked as the assistant's saves are; with the stand-ins
+    /// (standIns) the money check is one that never leaves the Mac.
     var memoryPage: MemoryPage {
-        MemoryPage(engine: engine, check: sampleMode ? DemoAssistant.moneyCheck(db: engine.db, delay: Self.slowCheck) : MoneyCheck(secrets: engine.secrets, db: engine.db))
+        MemoryPage(engine: engine, check: standIns ? DemoAssistant.moneyCheck(db: engine.db, delay: Self.slowCheck) : MoneyCheck(secrets: engine.secrets, db: engine.db))
     }
 
     /// Debug runs only: TSP_SLOW_CHECK=seconds slows the sample family's stand-in check, to try the edit box while it checks.
@@ -251,16 +269,21 @@ final class AppState: ObservableObject {
         Task { await model.reload(with: assistant) }
     }
 
-    /// The assistant for the data being shown. The sample family's is a stand-in that never leaves the Mac.
+    /// The assistant for the data being shown; with the stand-ins (standIns) it never leaves the Mac.
     /// Every request it makes passes the spending guards first (build step 6), and so does each note's money check.
     var assistant: Assistant {
-        Assistant(engine: engine, model: sampleMode ? DemoAssistant() : nil, tools: sampleMode ? DemoAssistant.tools : nil,
+        Assistant(engine: engine, model: standIns ? DemoAssistant() : nil, tools: standIns ? DemoAssistant.tools : nil,
                   beforeEachRequest: Spending.guardCheck(engine.db))
     }
 
-    /// The Ask tab works with the sample family now. With the real data it switches on only after its spending guards
-    /// (build step 6, in place) have been tried in a live check with Harsh's OK (build plan, sections 7 and 10).
-    var assistantOn: Bool { sampleMode }
+    /// The Ask tab works with its stand-in now: the sample family, or a check run on the family's figures. With the real
+    /// data it switches on only after its spending guards (build step 6, in place) have been tried in a live check with
+    /// Harsh's OK (build plan, sections 7 and 10).
+    var assistantOn: Bool { standIns }
+
+    /// The assistant, its note check and the daily news are stand-ins that never reach Claude or spend anything: for the
+    /// sample family, and for a debug check run on the family's figures.
+    var standIns: Bool { sampleMode || Self.familyFile != nil }
 
     /// Which page is showing, whose figures and which item, sent with each question (the plan, step 5a). Only the page
     /// and what is selected go; the assistant looks figures up with its tools.
@@ -396,10 +419,10 @@ final class AppState: ObservableObject {
         }
         // The daily news (build step 8) follows the daily job in a task of its own, so the prices and mail result shows
         // without waiting for it; it runs once a day after 7 AM India time, one run at a time. Like the scheduled check,
-        // it shows nothing while locked. It runs only while the assistant is on: the sample family for now, offline;
+        // it shows nothing while locked. It runs only while the assistant is on: offline with the stand-ins for now;
         // real data once the live check is done.
         if assistantOn {
-            let news = sampleMode ? DailyNews.sample(db: engine.db)
+            let news = standIns ? DailyNews.sample(db: engine.db)
                 : DailyNews(db: engine.db, secrets: engine.secrets, feeds: NewsFeeds(db: engine.db), guardCheck: Spending.guardCheck(engine.db),
                             notes: { [engine] in (try? await engine.memory?.current()) ?? [] })
             Task {

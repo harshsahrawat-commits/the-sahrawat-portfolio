@@ -71,4 +71,11 @@ public enum ThrowawayRun {
         }
         return AppPaths(root: URL(fileURLWithPath: root, isDirectory: true))
     }
+
+    /// The family file a debug check run asked for with TSP_FAMILY_FILE (FamilyFile), only together with a throwaway
+    /// data folder. Nil means: no family file, so a run on the real data can never load one.
+    public static func familyFile(environment: [String: String], real: AppPaths = .standard()) -> URL? {
+        guard dataFolder(environment: environment, real: real) != nil, let file = environment["TSP_FAMILY_FILE"], !file.isEmpty else { return nil }
+        return URL(fileURLWithPath: (file as NSString).expandingTildeInPath)
+    }
 }
