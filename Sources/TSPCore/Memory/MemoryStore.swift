@@ -363,7 +363,7 @@ public final class MemoryStore: @unchecked Sendable {
 
     /// Deletes again any forgotten note that came back (after a restore), and finishes a clean-up that didn't.
     /// Runs at start-up and after every restore.
-    public func reapplyForgotten() async throws {
+    public func reapplyForgotten(afterRestore: Bool = false) async throws {
         try await guarded {
             let list = try self.readForgotten()
             var removed = 0
@@ -379,11 +379,17 @@ public final class MemoryStore: @unchecked Sendable {
                     """, [.text(fingerprints)])
                 removed = Int(count) ?? 0
             }
-            if removed > 0 || list.cleanupPending {
+            if removed > 0 || list.cleanupPending || (afterRestore && !list.forgotten.isEmpty) {
                 try self.updateForgotten { $0.cleanupPending = true }
                 try await self.cleanUp()
             }
         }
+    }
+
+    /// Marks the clean-up as owed when any note was ever forgotten. Called before every restore: a restore writes the
+    /// backup's notes into the change journal even when it then changes nothing, and the clean-up removes them.
+    func markCleanUpBeforeRestore() throws {
+        try updateForgotten { if !$0.forgotten.isEmpty { $0.cleanupPending = true } }
     }
 
     /// Rewrites the memory tables and their indexes, clears their statistics (ANALYZE keeps an empty table's old

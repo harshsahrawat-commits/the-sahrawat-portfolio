@@ -105,8 +105,10 @@ public final class BackupManager: @unchecked Sendable {
         if !ok { throw BackupError.failed("the copy could not be checked") }
     }
 
-    /// Replaces everything with a backup. The passphrase is typed in by Harsh for this restore.
-    public func restore(from image: URL, passphrase: String) throws {
+    /// Replaces everything with a backup. The passphrase is typed in by Harsh for this restore. `database` puts the
+    /// backup's database in place (the engine stages it, brings it up to date and only then swaps it in); the documents
+    /// are copied only after that worked.
+    public func restore(from image: URL, passphrase: String, database: (URL) async throws -> Void) async throws {
         let fm = FileManager.default
         let mount = fm.temporaryDirectory.appendingPathComponent("tsp-restore-\(UUID().uuidString)")
         try fm.createDirectory(at: mount, withIntermediateDirectories: true)
@@ -115,7 +117,7 @@ public final class BackupManager: @unchecked Sendable {
         defer { _ = try? hdiutil(["detach", "-quiet", "-force", mount.path]) }
         let dump = mount.appendingPathComponent("tsp.dump")
         guard fm.fileExists(atPath: dump.path) else { throw BackupError.failed("this is not a TSP backup") }
-        try server.restore(from: dump)
+        try await database(dump)
         let docs = mount.appendingPathComponent("documents")
         if fm.fileExists(atPath: docs.path) {
             for name in (try? fm.contentsOfDirectory(atPath: docs.path)) ?? [] {

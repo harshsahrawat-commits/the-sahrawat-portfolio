@@ -29,6 +29,8 @@ public final class Engine: @unchecked Sendable {
     public var memoryAvailable: Bool { memory != nil }
     private let memoryLock = NSLock()
     private var memoryStore: MemoryStore?
+    /// True while a restore runs, under the same lock.
+    private var isRestoring = false
     let model: ReadingModel
     let batches: BatchReading?
     /// Set only for the made-up sample family: its mailboxes are folders of made-up emails, never real ones.
@@ -65,24 +67,78 @@ public final class Engine: @unchecked Sendable {
         AppLog.shared.note("started")
     }
 
-    /// Replaces everything with a backup, then sets memory up again and deletes anything forgotten since that backup.
+    /// Replaces everything with a backup, brought up to date, then sets memory up again and deletes anything forgotten
+    /// since that backup.
     public func restore(from image: URL, passphrase: String) async throws {
-        try await restoring { try backup.restore(from: image, passphrase: passphrase) }
+        try await restoring { try await backup.restore(from: image, passphrase: passphrase) { dump in try await self.restoreDatabase(from: dump) } }
+    }
+
+    /// Puts a backup's database in place, brought up to date first (issue #56): it is restored into a separate database
+    /// and upgraded there, and swapped in only when both worked. A backup that can't be brought up to date changes
+    /// nothing: the staged copy is dropped and everything is as it was, so the app keeps working and Harsh can try
+    /// another backup.
+    func restoreDatabase(from dump: URL) async throws {
+        try server.stage(from: dump)
+        let staged = DB(socketPath: server.socketPath, user: server.user, database: server.stagedName)
+        do {
+            try await Schema.migrate(staged)
+        } catch {
+            await staged.close()
+            server.dropStaged()
+            AppLog.shared.note("restore: the backup couldn't be brought up to date, so nothing was restored")
+            throw RestoreError.couldNotUpgrade
+        }
+        await staged.close()
+        try server.swapInStaged()
     }
 
     /// A restore that fails part-way may already have swapped the database in, so memory is set up again either way.
     /// Memory is away for the whole restore: the restored database can hold notes forgotten since the backup until
     /// MemorySchema.start deletes them again, so the old store is closed first and the new one is put in place only
-    /// after that.
-    func restoring(_ restore: () throws -> Void) async throws {
+    /// after that. One restore runs at a time: Settings can close and open again while one runs, and a second would drop
+    /// the separate copy the first is about to swap in. It is refused before it touches anything.
+    func restoring(_ restore: () async throws -> Void) async throws {
+        try memoryLock.withLock {
+            guard !isRestoring else { throw RestoreError.alreadyRestoring }
+            isRestoring = true
+        }
+        defer { memoryLock.withLock { isRestoring = false } }
+        // Any restore, even one that ends up changing nothing (a backup that can't be brought up to date, or pg_restore
+        // failing part-way), first writes the backup's notes into PostgreSQL's change journal (WAL). So afterwards the
+        // clean-up always runs when any note was ever forgotten (review round 2 of #86). The mark written here only
+        // covers the app quitting mid-restore; after a restore the clean-up is forced, so neither a mark that couldn't
+        // be saved nor a forget finishing its own clean-up at the same moment can skip it.
+        try? MemoryStore(db: db, paths: paths).markCleanUpBeforeRestore()
         memoryLock.withLock {
             memoryStore?.close()
             memoryStore = nil
         }
-        let result = Result { try restore() }
-        let started = await MemorySchema.start(db, paths: paths)
+        var failure: Error?
+        do { try await restore() } catch { failure = error }
+        // A separate copy left behind would keep the backup's notes in its own files, out of the clean-up's reach.
+        if server.stagedLeftOver { server.dropStaged() }
+        let started: MemoryStore?
+        if server.stagedLeftOver {
+            AppLog.shared.note("memory unavailable: a restore's separate copy couldn't be removed")
+            started = nil
+        } else {
+            started = await MemorySchema.start(db, paths: paths, afterRestore: true)
+        }
         memoryLock.withLock { memoryStore = started }
-        try result.get()
+        if let failure { throw failure }
+    }
+
+    public enum RestoreError: Error, LocalizedError, Equatable {
+        /// The backup couldn't be brought up to date, so nothing was restored and everything is as it was.
+        case couldNotUpgrade
+        /// Another restore is still running; this one touched nothing.
+        case alreadyRestoring
+        public var errorDescription: String? {
+            switch self {
+            case .couldNotUpgrade: return "That backup couldn't be brought up to date, so nothing was restored and everything is as it was. Try a newer backup."
+            case .alreadyRestoring: return "A restore is already running, so this one didn't start. Wait for it to finish, then try again."
+            }
+        }
     }
 
     public func stop() async {

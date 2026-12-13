@@ -366,9 +366,12 @@ final class PipelineTests: XCTestCase {
         XCTAssertNil(bytes.range(of: Data("001234567890".utf8)))
 
         // Wrong passphrase is refused; the right one restores.
-        XCTAssertThrowsError(try engine.backup.restore(from: image, passphrase: "wrong"))
+        do {
+            try await engine.restore(from: image, passphrase: "wrong")
+            XCTFail("a wrong passphrase restored")
+        } catch {}
         try await engine.db.execute("delete from transactions")
-        try engine.backup.restore(from: image, passphrase: "made-up-backup-phrase")
+        try await engine.restore(from: image, passphrase: "made-up-backup-phrase")
         let count = try await engine.db.scalarInt("select count(*) from transactions")
         XCTAssertEqual(count, 3)
     }
