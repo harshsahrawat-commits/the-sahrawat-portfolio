@@ -13,12 +13,14 @@ public enum MemorySchema {
 
     /// Sets memory up and removes again anything forgotten (also after a restore). It never stops the app starting:
     /// on any error memory is unavailable (nil) and everything else carries on.
-    public static func start(_ db: DB, paths: AppPaths) async -> MemoryStore? {
+    /// `afterRestore` runs the clean-up whenever any note was ever forgotten: a restore writes the backup's notes into
+    /// the change journal even when it then changes nothing.
+    public static func start(_ db: DB, paths: AppPaths, afterRestore: Bool = false) async -> MemoryStore? {
         do {
             try await ensure(db)
             let store = MemoryStore(db: db, paths: paths)
             // A forgotten note that can't be removed again must not be shown, so memory stays off until it is.
-            try await store.reapplyForgotten()
+            try await store.reapplyForgotten(afterRestore: afterRestore)
             return store
         } catch {
             AppLog.shared.note("memory unavailable: it could not be set up")
