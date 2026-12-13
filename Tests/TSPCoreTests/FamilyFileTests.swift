@@ -275,8 +275,9 @@ final class FamilyFileTests: XCTestCase {
     /// is told by its own words, the other person's name, with no SELF words, and both are marked as a transfer, so the
     /// money is neither spending nor income, whatever it was for: rent paid to someone in the family is a transfer too
     /// (Harsh, 13 December 2026). Rows are never paired by amount and date (Harsh, 13 December 2026: "We don't always
-    /// have to guess based on that X amount entered on this account and then, on the same day, X amount left"), so
-    /// "NEFT FROM USHA", with a first name only, could be anyone called Usha: it stays income until Harsh files it as a
+    /// have to guess based on that X amount entered on this account and then, on the same day, X amount left"), and only
+    /// a family member's full name counts (Harsh, 13 December 2026, naming the three of them in full: "only look out for
+    /// the following names"), so "NEFT FROM USHA", with a first name alone, stays income until Harsh files it as a
     /// transfer. The next day's check leaves it all as it is.
     func testMoneyBetweenTwoPeoplesAccountsIsATransferOnBothSides() async throws {
         try write(#"""
@@ -300,7 +301,7 @@ final class FamilyFileTests: XCTestCase {
             }
             XCTAssertEqual(rows.first { $0.description == "UPI/SWIGGY/ORDER" }?.isTransfer, false, when)
             XCTAssertEqual(rows.first { $0.description == "NEFT FROM USHA" }?.isTransfer, false, "a first name alone, \(when)")
-            // Spending is only the food; the only money in is the row that names no one in full.
+            // Spending is only the food; the only money in is the row that doesn't name her in full.
             let spent = try await engine.store.categoryTotals(direction: "out", month: "2026-11", person: nil)
             XCTAssertEqual(spent.map(\.total).reduce(0, +), 500, accuracy: 0.001, when)
             let earned = try await engine.store.categoryTotals(direction: "in", month: "2026-11", person: nil)

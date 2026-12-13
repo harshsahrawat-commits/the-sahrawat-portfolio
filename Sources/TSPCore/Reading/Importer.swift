@@ -660,11 +660,19 @@ public struct Importer {
     /// The words a bank prints when money moves to the holder's own account, each as whole words in this order.
     static let transferWords: [[String]] = [["SELF", "TRANSFER"], ["OWN", "ACCOUNT"], ["TO", "SELF"], ["SELF", "A", "C"],
                                             ["OWN", "A", "C"], ["TRF", "TO", "OWN"], ["SWEEP"]]
+    /// The same words as banks also print them, run together.
+    static let joinedTransferWords: Set<String> = ["SELFTRANSFER", "SELFTRF", "TOSELF", "OWNACCOUNT", "OWNAC"]
 
     /// Whether a row's words say the money moved to the holder's own account. Whole words only (issue #130), so
-    /// "UPI/RAMU SWEEPER" isn't a sweep, and "PAID TO SELF HELP GROUP" is a payment to a group, not to the holder.
+    /// "UPI/RAMU SWEEPER" isn't a sweep, and "PAID TO SELF HELP GROUP" is a payment to a group, not to the holder. Words
+    /// run together count too: "SELFTRANSFER", "TOSELF", and a sweep such as "AUTOSWEEP", "SWEEPOUT" or "SWEEPIN" (a
+    /// sweeper or sweeping is not one).
     static func looksLikeTransfer(_ description: String) -> Bool {
         let said = FamilyTransfers.words(description)
+        if said.contains(where: { w in
+            joinedTransferWords.contains(w)
+                || ((w.hasPrefix("SWEEP") || w.hasSuffix("SWEEP")) && !["SWEEPER", "SWEEPING", "SWEEPSTAKE"].contains(where: w.hasPrefix))
+        }) { return true }
         return transferWords.contains { phrase in
             said.indices.contains { i in
                 guard i + phrase.count <= said.count, Array(said[i..<(i + phrase.count)]) == phrase else { return false }

@@ -106,19 +106,23 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(v5, false)
     }
 
-    /// Check 2: "Harsh's row "NEFT FROM USHA SAHRAW" (Mom's name cut short by the bank) is labelled the same." A first
-    /// name alone could be anyone with that name, so it isn't enough.
+    /// Check 2: "Harsh's row with Mom's name, its surname cut short by the bank, is labelled the same." Only a
+    /// family member's full name counts (Harsh, 13 December 2026: "only look out for the following names", naming the
+    /// three of them in full), so her first name alone, with or without a helper's UPI id beside it, does not.
     func testMomsNameCutShortByTheBankIsStillAFamilyTransfer() async throws {
         try await addAccounts()
         try await row(mine, "2026-12-05", "NEFT CR/MADE UP BANK/MEERA TESTKU/household", 10_000, "in")
         try await row(mine, "2026-12-06", "UPI/CR/MEERA/maid@okaxis", 2_000, "in")
+        try await row(mine, "2026-12-07", "NEFT FROM MEERA", 1_000, "in")
         try await engine.markTransfers()
         let v6 = try await saved("NEFT CR/MADE UP BANK/MEERA TESTKU/household")?.isTransfer
         XCTAssertEqual(v6, true)
         let v7 = try await saved("UPI/CR/MEERA/maid@okaxis")?.isTransfer
-        XCTAssertEqual(v7, false, "a first name alone")
+        XCTAssertEqual(v7, false, "a first name beside someone else's UPI id")
+        let bare = try await saved("NEFT FROM MEERA")?.isTransfer
+        XCTAssertEqual(bare, false, "her first name alone")
         let v8 = try await total("in", "2026-12", me)
-        XCTAssertEqual(v8, 2_000)
+        XCTAssertEqual(v8, 3_000, "the two rows that don't name her in full")
     }
 
     /// Check 3: "A row naming the last four digits of the sister's account is a family transfer." Four digits on their
@@ -240,5 +244,104 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(v31, 85_000)
         let v32 = try await total("out", "2026-12", nil)
         XCTAssertEqual(v32, 0)
+    }
+
+    // The builder's self-check of 13 December 2026 found five ways the first version of these rules went wrong. Each
+    // test below fails on that version.
+
+    /// "A payment to an insurer or a school that names someone in the family stays spending": the name says whose policy
+    /// or fees it was, not that the money went to them.
+    func testAPaymentToAnInsurerOrSchoolThatNamesFamilyStaysSpending() async throws {
+        try await addAccounts()
+        try await row(mine, "2026-12-05", "LIC PREMIUM/MEERA TESTKUMAR/POLICY 123", 20_000, "out")
+        try await row(mine, "2026-12-06", "SCHOOL FEES TARA TESTKUMAR", 15_000, "out")
+        try await row(mine, "2026-12-07", "NEFT TO TARA TESTKUMAR", 5_000, "out")
+        try await engine.markTransfers()
+        let premium = try await saved("LIC PREMIUM/MEERA TESTKUMAR/POLICY 123")
+        XCTAssertEqual(premium?.isTransfer, false)
+        XCTAssertEqual(premium?.category, "Insurance")
+        let fees = try await saved("SCHOOL FEES TARA TESTKUMAR")
+        XCTAssertEqual(fees?.isTransfer, false)
+        XCTAssertEqual(fees?.category, "Education")
+        let sent = try await saved("NEFT TO TARA TESTKUMAR")?.isTransfer
+        XCTAssertEqual(sent, true, "money sent to his sister herself")
+        let spent = try await total("out", "2026-12", me)
+        XCTAssertEqual(spent, 35_000)
+    }
+
+    /// "Money Harsh moves between his own two banks, which print only his name, is a transfer on both sides", while a
+    /// salary paid to him by name stays his income.
+    func testMoneyBetweenHarshsOwnTwoBanksIsATransfer() async throws {
+        try await addAccounts()
+        let second = try await store.add("accounts", ["kind": "bank", "institution": "Other Made Up Bank", "number": "001234561234",
+                                                      "person_id": .from(me)], label: "made up")
+        try await row(mine, "2026-12-05", "NEFT DR/KKBK0000/ROHAN TESTKUMAR", 50_000, "out")
+        try await row(second, "2026-12-05", "NEFT CR/HDFC0000/ROHAN TESTKUMAR", 50_000, "in")
+        try await row(second, "2026-12-01", "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR", 80_000, "in")
+        try await engine.markTransfers()
+        let out = try await saved("NEFT DR/KKBK0000/ROHAN TESTKUMAR")?.isTransfer
+        XCTAssertEqual(out, true)
+        let back = try await saved("NEFT CR/HDFC0000/ROHAN TESTKUMAR")?.isTransfer
+        XCTAssertEqual(back, true)
+        let salary = try await saved("NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR")?.isTransfer
+        XCTAssertEqual(salary, false, "his employer is named too")
+        let spent = try await total("out", "2026-12", me)
+        XCTAssertEqual(spent, 0)
+        let earned = try await total("in", "2026-12", nil)
+        XCTAssertEqual(earned, 80_000, "only the salary came in from outside")
+    }
+
+    /// "Paying a family card's bill counts the spending once": the card's purchases are the spending, and the bill paid
+    /// from the bank, with the card's own "payment received" line, is money moved between the family's accounts. A
+    /// refund on the card stays a refund.
+    func testPayingAFamilyCardsBillCountsTheSpendingOnce() async throws {
+        try await addAccounts()
+        let card = try await store.add("accounts", ["kind": "card", "institution": "Made Up Card Bank", "number": "0012345678",
+                                                    "person_id": .from(me)], label: "made up")
+        try await row(mine, "2026-12-10", "CC PAYMENT XXXXXX5678", 30_000, "out")
+        try await row(card, "2026-11-20", "MADE UP STORE PURCHASE", 30_000, "out")
+        try await row(card, "2026-12-10", "PAYMENT RECEIVED THANK YOU", 30_000, "in")
+        try await row(card, "2026-12-12", "REFUND MADE UP STORE", 500, "in")
+        try await engine.markTransfers()
+        let paid = try await saved("CC PAYMENT XXXXXX5678")?.isTransfer
+        XCTAssertEqual(paid, true)
+        let received = try await saved("PAYMENT RECEIVED THANK YOU")?.isTransfer
+        XCTAssertEqual(received, true)
+        let refund = try await saved("REFUND MADE UP STORE")?.isTransfer
+        XCTAssertEqual(refund, false)
+        let decemberOut = try await total("out", "2026-12", nil)
+        XCTAssertEqual(decemberOut, 0, "the bill is not spent twice")
+        let novemberOut = try await total("out", "2026-11", nil)
+        XCTAssertEqual(novemberOut, 30_000, "the purchase is the spending")
+        let decemberIn = try await total("in", "2026-12", nil)
+        XCTAssertEqual(decemberIn, 500, "only the refund is money in")
+    }
+
+    /// "Self and sweep words run together still count": "AUTOSWEEP", "SWEEPOUT" and "IMPS/SELFTRANSFER" are transfers;
+    /// "SWEEPERS" is not.
+    func testTransferWordsRunTogetherStillCount() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "AUTOSWEEP TO TD 1234", 50_000, "out"),
+            ("2026-12-04", "SWEEPOUT TO FD", 20_000, "out"),
+            ("2026-12-05", "IMPS/SELFTRANSFER/123", 9_000, "out"),
+            ("2026-12-06", "UPI/MADE UP SWEEPERS/CLEANING", 1_000, "out"),
+        ])
+        for words in ["AUTOSWEEP TO TD 1234", "SWEEPOUT TO FD", "IMPS/SELFTRANSFER/123"] {
+            let moved = try await saved(words)?.isTransfer
+            XCTAssertEqual(moved, true, words)
+        }
+        let cleaning = try await saved("UPI/MADE UP SWEEPERS/CLEANING")?.isTransfer
+        XCTAssertEqual(cleaning, false)
+        let spent = try await total("out", "2026-12", mother)
+        XCTAssertEqual(spent, 1_000)
+    }
+
+    /// "One X before an account's last four digits is not its number": "UPI/TAX1111" is not the sister's account.
+    func testOneXBeforeFourDigitsIsNotAnAccountNumber() async throws {
+        try await addAccounts()
+        try await row(hers, "2026-12-05", "UPI/TAX1111/MADE UP SHOP", 400, "out")
+        try await engine.markTransfers()
+        let shop = try await saved("UPI/TAX1111/MADE UP SHOP")?.isTransfer
+        XCTAssertEqual(shop, false)
     }
 }

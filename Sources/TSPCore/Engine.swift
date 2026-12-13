@@ -289,21 +289,24 @@ public final class Engine: @unchecked Sendable {
     }
 
     /// Money moved between the family's own accounts is "Transferred money between family members" (FamilyTransfers),
-    /// not income or spending. Each row is judged by its own words: it names another family member or another family
-    /// account, or says the money went to the holder's own account. A row is never paired with another by amount and date
+    /// not income or spending. Each row is judged by its own words: it names someone in the family or another family
+    /// account, says the money went to the holder's own account, or is a family card's payment received. A row is never paired with another by amount and date
     /// (Harsh, 13 December 2026), so a row from someone outside the family keeps counting whatever else moved that day. A
     /// category Harsh chose decides alone, and a row filed as "Transfer" gets the transfer mark too (issue #124). The
     /// change is one undoable step in History.
     public func markTransfers() async throws {
-        struct Row: Decodable { let id: Int; let accountId: Int; let description: String; let category: String?; let categoryBy: String? }
+        struct Row: Decodable {
+            let id: Int; let accountId: Int; let description: String; let direction: String; let category: String?; let categoryBy: String?
+        }
         let rows = try await db.rows(Row.self, """
-        select t.id, t.account_id, t.description, t.category, t.category_by from transactions t
+        select t.id, t.account_id, t.description, t.direction, t.category, t.category_by from transactions t
         where not t.is_transfer and (t.category = 'Transfer' or coalesce(t.category_by, '') <> 'you')
         """)
         guard !rows.isEmpty else { return }
         let family = try await FamilyTransfers.Family.load(db)
         let marked = rows.filter {
-            $0.category == "Transfer" || FamilyTransfers.isFamilyTransfer($0.description, accountId: $0.accountId, family: family)
+            $0.category == "Transfer" || FamilyTransfers.isFamilyTransfer($0.description, accountId: $0.accountId, direction: $0.direction,
+                                                                          category: $0.category, family: family)
         }
         guard !marked.isEmpty else { return }
         _ = try await db.batch("Marked transfers between family members", source: "manual") { tx in
