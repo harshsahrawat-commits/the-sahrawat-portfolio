@@ -248,12 +248,15 @@ final class RestoreUpgradeTests: XCTestCase {
 
         try await engine.restoring {
             try engine.server.stage(from: backup)
-            do {
-                try await engine.restore(from: image, passphrase: "a mistyped made-up phrase")
-                XCTFail("a second restore ran")
-            } catch {
-                XCTAssertEqual(error as? Engine.RestoreError, .alreadyRestoring)
-                XCTAssertEqual(error.localizedDescription, "A restore is already running, so this one didn't start. Wait for it to finish, then try again.")
+            // Pressed twice: being refused once doesn't let the next press through while the first still runs.
+            for press in ["second", "third"] {
+                do {
+                    try await engine.restore(from: image, passphrase: "a mistyped made-up phrase")
+                    XCTFail("the \(press) restore ran")
+                } catch {
+                    XCTAssertEqual(error as? Engine.RestoreError, .alreadyRestoring, "the \(press) restore")
+                    XCTAssertEqual(error.localizedDescription, "A restore is already running, so this one didn't start. Wait for it to finish, then try again.")
+                }
             }
             XCTAssertTrue(engine.server.stagedLeftOver, "the first restore's separate copy is still there")
             XCTAssertFalse(engine.memoryAvailable, "memory stays away until the first restore ends")
