@@ -16,9 +16,10 @@ DerivedData/
 .claude/settings.local.json
 .claude/worktrees/
 
-# Personal papers kept beside the code on the Mac
+# Personal papers kept beside the code on the Mac, and the family file made from them for checks
 /Finance_docs/
 /finance_docs/
+family-for-app-checks*.json
 
 # Statements, papers, documents, photos and scans of papers, saved emails, archives
 *.pdf

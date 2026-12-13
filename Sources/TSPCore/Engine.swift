@@ -377,7 +377,8 @@ public final class Engine: @unchecked Sendable {
         if people.isEmpty {
             items.append(.init(id: "people", kind: .people, title: "Add the family", detail: "So the app can tell whose statement is whose", refId: nil))
         }
-        if !isSample && !hasClaudeKey {
+        // A stand-in reader (the sample family, a check run on the family's figures) needs no key.
+        if model is ClaudeClient && !hasClaudeKey {
             items.append(.init(id: "key", kind: .key, title: "Claude key missing", detail: "Files can't be read yet", refId: nil))
         }
         for d in (try? await db.rows(DocumentRow.self, "select * from documents where status in ('locked','failed') order by added_at desc limit 20")) ?? [] {

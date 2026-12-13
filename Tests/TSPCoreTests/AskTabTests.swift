@@ -24,7 +24,7 @@ final class AskTabTests: XCTestCase {
 
         let first = try await assistant.ask(.init("What is the family worth today?", pageNote: AssistantInstructions.pageNote(page: "Home", person: nil)))
         XCTAssertEqual(first.ending, .answered)
-        XCTAssertTrue(first.answer.contains("The sample family is worth ₹"), first.answer)
+        XCTAssertTrue(first.answer.contains("The family is worth ₹"), first.answer)
         XCTAssertEqual(first.dollars, 0, "the stand-in costs nothing")
         let chat = try XCTUnwrap(first.chat)
         let newest = try await assistant.newestChat(since: started)
