@@ -409,6 +409,13 @@ enum Snapshots {
                 NSApp.terminate(nil)
                 return
             }
+            // The set of screens can be taken narrow (TSP_SNAPSHOT_WIDTH, in points) and for one person (TSP_SNAPSHOT_PERSON,
+            // 1 for the first in the family's order), since a check looks at every screen both ways.
+            let env = ProcessInfo.processInfo.environment
+            if let width = env["TSP_SNAPSHOT_WIDTH"].flatMap(Double.init), let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) {
+                w.setContentSize(NSSize(width: width, height: 900))
+            }
+            if let n = env["TSP_SNAPSHOT_PERSON"].flatMap(Int.init), app.people.indices.contains(n - 1) { app.person = app.people[n - 1].id }
             for screen in Screen.allCases {
                 app.screen = screen
                 app.openProperty = nil
