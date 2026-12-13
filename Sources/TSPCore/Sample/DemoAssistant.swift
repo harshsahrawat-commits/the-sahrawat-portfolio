@@ -17,6 +17,12 @@ public struct DemoAssistant: AssistantModel {
     /// take that many seconds, for trying the edit box while it says "Checking…".
     public static func moneyCheck(db: SQLRunner, delay: Double = 0) -> MoneyCheck { MoneyCheck(call: DemoMoneyCall(delay: delay), db: db) }
 
+    /// The writer of a new chat's short title for the sample family: a stand-in that picks a few plain words out of the
+    /// question on the Mac, so the chat list can be tried, and checked, without a key and without spending anything.
+    public static func titler(db: SQLRunner, guardCheck: @escaping @Sendable () async throws -> Void = {}) -> ChatTitler {
+        ChatTitler(call: DemoTitleCall(), db: db, guardCheck: guardCheck)
+    }
+
     public func reply(_ request: AssistantRequest, onText: @escaping @Sendable (String) -> Void) async throws -> AssistantReply {
         let last = request.messages.last { $0.role != "system" }
         let asked = request.messages.last { $0.role == "user" && !$0.text.isEmpty }?.text ?? ""
@@ -134,6 +140,29 @@ public struct DemoAssistant: AssistantModel {
             return "The family is worth \(Money.full(net)) today, after what it owes. (This is a stand-in assistant, not Claude.)"
         }
         return "I looked that up, but I'm only a stand-in, so I can't say more."
+    }
+}
+
+/// The sample family's stand-in for Haiku's chat title: the first four words of the question that aren't everyday filler,
+/// the first one capitalised ("Which deposits mature in the next 90 days?" becomes "Deposits mature 90 days"). It never
+/// leaves the Mac and costs nothing.
+struct DemoTitleCall: ClaudeCall {
+    static let filler: Set<String> = [
+        "a", "an", "the", "of", "to", "for", "in", "on", "at", "and", "or", "with", "from", "about", "is", "are", "was", "were",
+        "do", "does", "did", "i", "we", "me", "us", "my", "our", "we're", "i'm", "what", "what's", "which", "how", "when", "can",
+        "could", "will", "would",
+        "should", "next", "this", "that", "any", "it", "please", "tell", "show", "give",
+    ]
+
+    func send(_ body: JSONValue) async throws -> StreamCollector.Answer {
+        let asked = JSONValue.parse(body["messages"]?.array?.first?["content"]?.string ?? "")?["question"]?.string ?? ""
+        let words = asked.split(whereSeparator: \.isWhitespace)
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { !$0.isEmpty && !Self.filler.contains($0.lowercased()) }
+            .prefix(4)
+        let title = words.joined(separator: " ")
+        let text = JSONValue.object(["title": .string(title.prefix(1).uppercased() + title.dropFirst())]).encodedString()
+        return StreamCollector.Answer(text: text, usage: TokenUsage(), model: "stand-in", stopReason: "end_turn")
     }
 }
 

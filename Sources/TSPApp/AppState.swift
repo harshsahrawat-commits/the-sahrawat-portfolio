@@ -273,6 +273,7 @@ final class AppState: ObservableObject {
     /// Every request it makes passes the spending guards first (build step 6), and so does each note's money check.
     var assistant: Assistant {
         Assistant(engine: engine, model: standIns ? DemoAssistant() : nil, tools: standIns ? DemoAssistant.tools : nil,
+                  titler: standIns ? DemoAssistant.titler(db: engine.db, guardCheck: Spending.guardCheck(engine.db)) : nil,
                   beforeEachRequest: Spending.guardCheck(engine.db))
     }
 

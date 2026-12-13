@@ -125,6 +125,13 @@ final class AskModel: ObservableObject {
             // in Needs you (a warning, or the pause with its button).
             _ = changesBefore
             await after()
+            // A new chat's first answer is on show, so its short title comes last, apart from the answer: the list shows
+            // the title when it arrives, and the first words stay if it can't be made (a spending limit, or no answer
+            // from Claude). A question that was stopped, or the app locking, stops it too.
+            if chatBefore == nil, let chat = chatAfter, !Task.isCancelled,
+               await assistant.titleNewChat(chat, firstQuestion: text) != nil {
+                saved()
+            }
         }
     }
 

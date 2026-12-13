@@ -353,7 +353,8 @@ enum Snapshots {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 AppState.askModel.newChat()
                 AppState.askModel.draft = "Remember that Riya prefers paper statements"
-                AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {}
+                // As the Ask tab sends it: the list of chats reloads when the chat is saved and again when its short title lands.
+                AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {} saved: { app.chatList += 1 }
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 capture(to: out.appendingPathComponent("ask-noted-full.png"))
                 // One person's figures, at full width.
