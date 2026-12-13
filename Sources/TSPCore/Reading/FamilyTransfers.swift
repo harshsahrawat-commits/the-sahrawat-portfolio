@@ -219,9 +219,11 @@ public enum FamilyTransfers {
     }
 
     /// Whether a categorizer's key is only the holder's own name, whole or cut short ("ROHAN TESTKU" in Rohan's account).
+    /// It holds the holder's first name: the surname alone, or with an initial ("M TESTKUMAR"), may be anyone in the family.
     static func holderOnly(_ key: String, _ holder: [String]) -> Bool {
         let named = key.split(separator: " ").map(String.init).filter { $0.count >= 3 }
-        return !named.isEmpty && named.allSatisfy { w in holder.contains { cutShort(w, of: $0) } }
+        guard let first = holder.first, named.contains(where: { cutShort($0, of: first) }) else { return false }
+        return named.allSatisfy { w in holder.contains { cutShort(w, of: $0) } }
     }
 
     /// "TESTKUMAR", or the bank's cut-short "TESTKU": the whole part, or its first four letters or more.

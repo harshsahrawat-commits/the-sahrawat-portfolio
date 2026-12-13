@@ -440,6 +440,9 @@ final class FamilyTransfersTests: XCTestCase {
                         "CAS PRES CHQ/MADE UP TRADERS"].map(Categorizer.merchantKey), ["TARA", "MADE UP TRADERS", "MADE UP FINANCE", "MADE UP TRADERS"])
         let filed = Categorizer(rules: try await engine.db.rows(CategoryRule.self, "select * from category_rules"))
         XCTAssertEqual(filed.categorize(description: "NEFT CR/ROHAN TESTKU/MADE UP TENANT", direction: "in", holder: ["MEERA", "TESTKUMAR"]).category, "Transfer")
+        // The holder's own name, not the family's surname: "M TESTKUMAR" may be anyone in the family (check 6).
+        XCTAssertEqual(["ROHAN TESTKU", "TESTKUMAR ROHAN", "M TESTKUMAR", "ROHAN TESTKUMAR TARA"].map { FamilyTransfers.holderOnly($0, ["ROHAN", "TESTKUMAR"]) },
+                       [true, true, false, false])
     }
 
     /// "A category Harsh chose beats the transfer words": a sweep he filed as "Investments" stays his investment next
