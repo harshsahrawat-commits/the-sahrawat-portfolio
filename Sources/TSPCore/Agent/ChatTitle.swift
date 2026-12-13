@@ -44,9 +44,11 @@ public struct ChatTitler: Sendable {
     /// stay, whatever the reason; it never throws.
     @discardableResult
     public func title(chat: Int, firstQuestion: String) async -> String? {
-        let asked = String(firstQuestion.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.longestQuestion))
-        // A secret the fixed words catch is never sent again, not even to be named.
-        guard !asked.isEmpty, !SecretGuard.holdsSecret(asked) else { return nil }
+        let whole = firstQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A secret the fixed words catch, anywhere in the question, is never sent again, not even to be named.
+        guard !whole.isEmpty, !SecretGuard.holdsSecret(whole) else { return nil }
+        // Email addresses are hidden in the whole question first and the cut comes after, so a cut can never leave half of one.
+        let asked = String(MemoryTools.clean(whole).prefix(Self.longestQuestion))
         // Only the app's own first words are ever replaced: a title Harsh typed, or one already replaced, is left alone,
         // and so is a chat that is gone, before anything is sent.
         let provisional = Assistant.title(for: firstQuestion)

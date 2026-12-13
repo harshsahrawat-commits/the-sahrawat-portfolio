@@ -102,6 +102,20 @@ final class ChatTitleTests: XCTestCase {
         XCTAssertTrue(question.hasPrefix(sent))
     }
 
+    /// An email address near the cut is hidden before the cut, so half of one is never sent as typed.
+    func testAnEmailAddressAtTheCutIsNeverSentInPieces() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        let question = "Gold coins " + String(repeating: "ab ", count: 189) + "mail riya.sharma@example.com please"
+        XCTAssertTrue(String(question.prefix(ChatTitler.longestQuestion)).contains("riya.sharma@"), "the cut falls inside the address")
+        let id = try await chat(t, asking: question)
+        let call = StandInCall(answer(#"{"title": "Gold coins"}"#))
+        _ = await ChatTitler(call: call, db: t.db).title(chat: id, firstQuestion: question)
+        let sent = try XCTUnwrap(JSONValue.parse(call.bodies.first?["messages"]?.array?.first?["content"]?.string ?? "")?["question"]?.string)
+        XCTAssertLessThanOrEqual(sent.count, ChatTitler.longestQuestion)
+        XCTAssertTrue(sent.contains("[email address]"))
+        for piece in ["riya", "sharma", "@exa"] { XCTAssertFalse(sent.contains(piece), "\(piece) must not be sent") }
+    }
+
     /// Nothing but the first question goes, even from a chat the assistant answered with figures, a page note and notes.
     func testNothingElseOfTheChatIsSent() async throws {
         let root = URL(fileURLWithPath: "/tmp/tspc-\(UUID().uuidString.prefix(6))", isDirectory: true)
@@ -222,6 +236,65 @@ final class ChatTitleTests: XCTestCase {
         let title = await task.value
         XCTAssertNil(title)
         XCTAssertTrue(call.bodies.isEmpty)
+    }
+
+    // MARK: When the Ask tab asks for a title
+
+    /// A real assistant on a throwaway engine whose answers are made up, with the title call stood in for.
+    func assistantAndEngine(_ call: StandInCall) async throws -> (Assistant, Engine, URL) {
+        let root = URL(fileURLWithPath: "/tmp/tspc-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        let engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        let model = StandInAssistant([], repeating: StandInAssistant.say("Sunflower answer with made-up figures."))
+        return (Assistant(engine: engine, model: model, today: { "2026-11-15" }, titler: ChatTitler(call: call, db: engine.db)), engine, root)
+    }
+
+    /// The first question of a new chat, once answered, is titled.
+    func testTheAskTabTitlesAChatsFirstAnsweredQuestion() async throws {
+        let call = StandInCall(answer(#"{"title": "Flat near Sector 150"}"#))
+        let (assistant, engine, root) = try await assistantAndEngine(call)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let first = try await assistant.ask(.init(Self.flat))
+        let chat = try XCTUnwrap(first.chat)
+        let title = await assistant.titleAfterQuestion(chatBefore: nil, chatAfter: chat, firstQuestion: Self.flat, answered: true)
+        XCTAssertEqual(title, "Flat near Sector 150")
+        let titles = try await assistant.chats().map(\.title)
+        XCTAssertEqual(titles, ["Flat near Sector 150"])
+        await engine.stop()
+    }
+
+    /// A first question that got no answer (Claude declined, nothing came back, it was cut short or failed) sends nothing:
+    /// the first words stay, and no money is spent on a title for a question nobody answered.
+    func testAFirstQuestionWithNoAnswerIsNotSentForATitle() async throws {
+        let call = StandInCall(answer(#"{"title": "Flat near Sector 150"}"#))
+        let (assistant, engine, root) = try await assistantAndEngine(call)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let first = try await assistant.ask(.init(Self.flat))
+        let chat = try XCTUnwrap(first.chat)
+        let title = await assistant.titleAfterQuestion(chatBefore: nil, chatAfter: chat, firstQuestion: Self.flat, answered: false)
+        XCTAssertNil(title)
+        XCTAssertTrue(call.bodies.isEmpty)
+        let titles = try await assistant.chats().map(\.title)
+        XCTAssertEqual(titles, ["We're thinking of buying a flat near Sector"])
+        await engine.stop()
+    }
+
+    /// A question asked in a chat that already existed is never sent for a title, even with the words of the chat's own
+    /// first question (a question put back after it failed): the chat keeps its title.
+    func testAQuestionInASavedChatIsNotSentForATitle() async throws {
+        let call = StandInCall(answer(#"{"title": "Flat near Sector 150"}"#))
+        let (assistant, engine, root) = try await assistantAndEngine(call)
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let first = try await assistant.ask(.init(Self.flat))
+        let chat = try XCTUnwrap(first.chat)
+        let title = await assistant.titleAfterQuestion(chatBefore: chat, chatAfter: chat, firstQuestion: Self.flat, answered: true)
+        XCTAssertNil(title)
+        XCTAssertTrue(call.bodies.isEmpty)
+        // And a question whose chat was never saved has nothing to title.
+        let unsaved = await assistant.titleAfterQuestion(chatBefore: nil, chatAfter: nil, firstQuestion: Self.flat, answered: true)
+        XCTAssertNil(unsaved)
+        XCTAssertTrue(call.bodies.isEmpty)
+        await engine.stop()
     }
 
     // MARK: Whose words

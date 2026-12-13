@@ -283,6 +283,16 @@ public struct Assistant: Sendable {
         await titler.title(chat: chat, firstQuestion: firstQuestion)
     }
 
+    /// What the Ask tab does when a question has finished: a chat's first question, when it was answered, gets its chat a short
+    /// title. A question in a chat that already existed, one that got no answer (Claude declined, nothing came back, it was
+    /// cut short or failed) and one whose chat was not saved send nothing, and the first words stay. A question that was
+    /// stopped is stopped by the title step itself.
+    @discardableResult
+    public func titleAfterQuestion(chatBefore: Int?, chatAfter: Int?, firstQuestion: String, answered: Bool) async -> String? {
+        guard chatBefore == nil, answered, let chat = chatAfter else { return nil }
+        return await titleNewChat(chat, firstQuestion: firstQuestion)
+    }
+
     /// A chat in the Your Chats list.
     public struct ChatSummary: Decodable, Identifiable, Sendable {
         public let id: Int
