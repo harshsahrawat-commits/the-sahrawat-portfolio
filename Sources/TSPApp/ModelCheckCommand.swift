@@ -48,7 +48,7 @@ enum ModelCheckCommand {
         let done = DispatchSemaphore(value: 0)
         Task.detached {
             do { try await work() } catch {
-                print("The model test stopped: \(error.localizedDescription)")
+                print("The check stopped: \(error.localizedDescription)")
                 exit(1)
             }
             done.signal()
