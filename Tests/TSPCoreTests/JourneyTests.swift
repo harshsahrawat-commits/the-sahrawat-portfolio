@@ -189,21 +189,22 @@ struct JourneyTests {
 
     // MARK: Journey 16
 
-    @Test("Everyone's view is Harsh's, Mom's and his sister's views added together, for everything that has an owner")
+    @Test("Everyone's view is Harsh's, Mom's and his sister's views added together, and anything with no owner waits in Needs you until Harsh says whose it is")
     func everyoneAddsUpFromEachPerson() async throws {
         try await Household.run { home in
             // Harsh: a deposit typed in, and half of the family flat. Mom: her bank statement, her loan, the other half
             // of the flat. His sister: a deposit typed in. No property papers yet, so the flat's figure is made up
-            // (Harsh, 2026-12-13: simulate numbers where no paper exists). An item with no owner counts under Everyone
-            // and in nobody's own view; how it should show is open in issue #27, so every item here has an owner.
+            // (Harsh, 2026-12-13: simulate numbers where no paper exists). The flat is added with its two owners, as
+            // every item has an owner (issue #27, option A).
             try await home.addDeposit(for: home.harsh, bank: "Test Bank", amount: 100_000, from: "2026-01-01", to: Papers.tenYearsOn)
             try await home.addDeposit(for: home.sister, bank: "Other Bank", amount: 75_000, from: "2026-02-01", to: Papers.tenYearsOn)
             try await home.read("mom-sbi-october.pdf", Papers.october.printed, answer: Papers.momsBankAnswer(Papers.october))
             try await home.read("mom-loan-october.pdf", Papers.loanPrinted("31/10/2026", "3,00,000.00"),
                                 answer: Papers.momsLoanAnswer(asOf: "2026-10-31", owed: 300_000))
-            let flat = try await home.engine.store.add("properties", ["name": "Family flat", "kind": "flat", "value": 8_000_000], label: "Add property")
-            try await home.engine.store.setPropertyOwners(flat, owners: [PropertyOwner(personId: home.harsh, share: 50),
-                                                                         PropertyOwner(personId: home.mom, share: 50)])
+            _ = try await home.engine.store.addProperty(["name": "Family flat", "kind": "flat", "value": 8_000_000],
+                                                        owners: [PropertyOwner(personId: home.harsh, share: 50), PropertyOwner(personId: home.mom, share: 50)],
+                                                        label: "Add property")
+            #expect(try await home.cards(.owner).isEmpty)
 
             let everyone = try await home.snapshot(nil)
             let people = try await [home.snapshot(home.harsh), home.snapshot(home.mom), home.snapshot(home.sister)]
@@ -220,6 +221,25 @@ struct JourneyTests {
             #expect(people[2].net == 75_000)
             // Mom's view shows none of Harsh's or his sister's deposits.
             #expect(people[1].value("fd") == 0)
+
+            // A gold coin from before every item needed an owner (or from a paper whose holder TSP couldn't match) counts
+            // under Everyone but in nobody's own view, so the views stop adding up and Needs you asks "Who owns this?"
+            // (Harsh, 13 December 2026, issue #27: option A).
+            let coin = try await home.engine.store.add("metals", ["metal": "gold", "form": "coin", "description": "Gold coin", "value": 200_000],
+                                                       label: "A gold coin saved before owners were needed")
+            let asking = try await home.cards(.owner)
+            #expect(asking.map(\.refId) == [coin])
+            #expect(asking.first?.title == "Who owns this?")
+            #expect(asking.first?.detail == "Gold coin, worth ₹2,00,000")
+            #expect(try await home.netWorth(nil) == 7_926_500 + 200_000)
+            #expect(try await home.netWorth(home.mom) == people[1].net)
+
+            // Harsh presses Mother on the card: the coin is hers, the card goes, and the views add up again.
+            try await home.engine.store.setOwner("metals", id: coin, person: home.mom, words: asking.first?.detail)
+            #expect(try await home.cards(.owner).isEmpty)
+            let after = try await [home.snapshot(home.harsh), home.snapshot(home.mom), home.snapshot(home.sister)]
+            #expect(after[1].net == people[1].net + 200_000)
+            #expect(try await home.netWorth(nil) == after.map(\.net).reduce(0, +))
         }
     }
 

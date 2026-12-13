@@ -2,12 +2,14 @@ import Foundation
 
 /// One item on the "Needs you" list.
 public struct NeedsYou: Identifiable, Hashable, Sendable {
-    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured, spending, pausedMonth, pausedDay, newsBrief, newsItem, newsFailed, lookAgain }
+    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured, spending, pausedMonth, pausedDay, newsBrief, newsItem, newsFailed, lookAgain, owner }
     public var id: String
     public var kind: Kind
     public var title: String
     public var detail: String?
     public var refId: Int?
+    /// For "Who owns this?": the table the item is in (refId is its row).
+    public var table: String? = nil
 }
 
 /// Starts the private database and wires every part together. The app talks only to this.
@@ -387,6 +389,10 @@ public final class Engine: @unchecked Sendable {
         }
         for r in (try? await store.openReviews()) ?? [] {
             items.append(.init(id: "rev\(r.id)", kind: .notSure, title: r.message, detail: r.fileName, refId: r.id))
+        }
+        // Every item has an owner (issue #27, option A): one without asks here until Harsh says whose it is.
+        for u in (try? await Ownership.unowned(db)) ?? [] {
+            items.append(.init(id: "owner-\(u.table)-\(u.id)", kind: .owner, title: "Who owns this?", detail: u.words, refId: u.id, table: u.table))
         }
         for m in (try? await store.mailboxes()) ?? [] where ["reconnect", "choose", "error"].contains(m.status) {
             let title = m.status == "choose" ? "Pick money senders" : (m.status == "reconnect" ? "Sign in again" : "Mailbox problem")

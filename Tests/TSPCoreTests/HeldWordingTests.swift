@@ -36,6 +36,8 @@ final class HeldWordingTests: XCTestCase {
         }
         func n(_ v: Int) -> JSONValue { .number(Double(v)) }
 
+        // Every item has an owner (issue #27, option A): an add names one, and an owner is never emptied, so those
+        // edits leave the owner as it is.
         // Deposits.
         try await ask("save_deposit", ["action": "add", "bank": "Made Up Bank", "put_in": 100000, "rate": 7.25, "start": "2026-01-01",
                                        "maturity": "2027-01-01", "at_maturity": 107250, "interest_paid": "cumulative", "number": "FD-0001",
@@ -44,26 +46,26 @@ final class HeldWordingTests: XCTestCase {
                                        "maturity": "2027-02-01", "at_maturity": 6500, "interest_paid": "quarterly", "closed": true,
                                        "number": "FD-0002", "person": "Me", "note": "Made up note"])
         try await ask("save_deposit", ["action": "edit", "id": n(fd), "rate": .null, "start": .null, "maturity": .null, "at_maturity": .null,
-                                       "interest_paid": .null, "number": .null, "person": .null, "note": .null])
+                                       "interest_paid": .null, "number": .null, "note": .null])
         // Holdings.
         try await ask("save_holding", ["action": "add", "name": "Example US Share", "kind": "stock_us", "symbol": "EXUS", "units": 10,
                                        "avg_price": 150, "total_paid": 1500, "units_as_of": "2026-11-01", "person": "Me"])
         try await ask("save_holding", ["action": "add", "name": "Example Gold Fund", "kind": "mutual_fund", "isin": "INF000000001", "units": 50.5,
-                                       "plan": "direct", "metal": "gold"])
+                                       "plan": "direct", "metal": "gold", "person": "Me"])
         try await ask("save_holding", ["action": "edit", "id": n(us), "name": "Example US Share Two", "symbol": "EXU2", "units": 12, "avg_price": 160,
                                        "total_paid": 1920, "units_as_of": "2026-11-10"])
         try await ask("save_holding", ["action": "edit", "id": n(fund), "kind": "etf", "currency": "INR", "plan": "regular", "metal": "silver",
-                                       "isin": .null, "symbol": .null, "units_as_of": .null, "person": .null])
+                                       "isin": .null, "symbol": .null, "units_as_of": .null])
         // Accounts and balances.
         try await ask("save_account_or_balance", ["action": "add", "bank": "Made Up Bank", "kind": "wallet", "name": "Spending", "number": "0000",
                                                   "person": "Me", "note": "Made up note"])
         try await ask("save_account_or_balance", ["action": "edit", "id": n(bank), "bank": "Made Up Bank Two", "kind": "cash", "name": "Home cash",
-                                                  "number": .null, "person": .null, "note": .null])
+                                                  "number": .null, "note": .null])
         try await ask("save_account_or_balance", ["action": "record_balance", "account_id": n(bank), "balance": 2500.5, "on": "2026-11-10"])
         // Loans.
         try await ask("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Made Up Bank", "kind": "home", "still_owed": 100000,
                                               "as_of": "2026-11-01", "borrowed": 500000, "rate": 8.4, "emi": 4500, "emi_day": 5,
-                                              "start": "2020-01-01", "ends": "2035-01-01", "property_id": n(flat)])
+                                              "start": "2020-01-01", "ends": "2035-01-01", "property_id": n(flat), "person": "Me"])
         try await ask("save_loan_or_policy", ["what": "loan", "action": "edit", "id": n(loan), "kind": "home", "emi_day": 5, "start": "2026-01-01",
                                               "property_id": n(flat), "still_owed": 190000, "emi": 5000])
         try await ask("save_loan_or_policy", ["what": "loan", "action": "edit", "id": n(loan), "emi_day": .null, "property_id": .null,
@@ -75,10 +77,10 @@ final class HeldWordingTests: XCTestCase {
         try await ask("save_loan_or_policy", ["what": "policy", "action": "edit", "id": n(policy), "kind": "life", "how_often": "single",
                                               "cash_value": 25000, "person": "Me"])
         try await ask("save_loan_or_policy", ["what": "policy", "action": "edit", "id": n(policy), "next_due": .null, "cash_value": .null,
-                                              "person": .null, "plan": .null])
+                                              "plan": .null])
         // Properties.
         try await ask("save_property", ["action": "add", "name": "Made Up Plot", "kind": "plot", "city": "Made Up City", "area": 200,
-                                        "area_unit": "gaj", "bought_on": "2015-06-01", "paid": 2000000, "worth": 3500000, "worth_on": "2026-11-01"])
+                                        "area_unit": "gaj", "bought_on": "2015-06-01", "paid": 2000000, "worth": 3500000, "worth_on": "2026-11-01", "owner": "Me"])
         try await ask("save_property", ["action": "add", "name": "Made Up Shop", "kind": "shop", "rent_a_month": 15000, "tenant": "Made Up Tenant",
                                         "property_tax_a_year": 4200, "tax_due": "2026-12-27", "owner": "Me"])
         try await ask("save_property", ["action": "edit", "id": n(flat), "kind": "house", "area_unit": "sqft", "rent_a_month": 18000,
