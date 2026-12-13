@@ -60,6 +60,22 @@ final class FamilyTransfersTests: XCTestCase {
         try await store.categoryTotals(direction: direction, month: month, person: person).map(\.total).reduce(0, +)
     }
 
+    /// Checks what the Spending ("out") or Income ("in") page adds up for one month, for one person or everyone (nil).
+    func adds(_ direction: String, _ month: String, _ person: Int?, to want: Double, _ why: String = "",
+              file: StaticString = #filePath, line: UInt = #line) async throws {
+        let got = try await total(direction, month, person)
+        XCTAssertEqual(got, want, why, file: file, line: line)
+    }
+
+    /// Checks each saved row's transfer mark: true for money moved within the family, false for money that still counts
+    /// as spending or income.
+    func marks(_ want: KeyValuePairs<String, Bool>, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let rows = try await store.transactions(person: nil)
+        for (words, marked) in want {
+            XCTAssertEqual(rows.first { $0.description == words }?.isTransfer, marked, words, file: file, line: line)
+        }
+    }
+
     /// Reads one made-up bank statement for a person the way a read file is saved, with Harsh's remembered categories,
     /// then runs the transfer check that follows every read.
     func read(_ person: Int, ref: String, _ rows: [(date: String, words: String, amount: Double, direction: String)]) async throws {
@@ -92,18 +108,14 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(moved?.isTransfer, true)
         XCTAssertEqual(moved?.category, "Transfer")
         XCTAssertEqual(FamilyTransfers.shown(moved?.category), "Transferred money between family members")
-        let v1 = try await total("out", "2026-12", mother)
-        XCTAssertEqual(v1, 1_500, "only the groceries are Mom's spending")
-        let v2 = try await total("in", "2026-12", me)
-        XCTAssertEqual(v2, 0)
-        let v3 = try await total("out", "2026-12", nil)
-        XCTAssertEqual(v3, 1_500)
+        try await adds("out", "2026-12", mother, to: 1_500, "only the groceries are Mom's spending")
+        try await adds("in", "2026-12", me, to: 0)
+        try await adds("out", "2026-12", nil, to: 1_500)
         // Undo puts the row back as it was.
         let v4 = try await store.batches().first { $0.label == "Marked transfers between family members" }
         let mark = try XCTUnwrap(v4)
         _ = try await store.undo(batch: mark.id)
-        let v5 = try await saved("NEFT TO ROHAN TESTKUMAR")?.isTransfer
-        XCTAssertEqual(v5, false)
+        try await marks(["NEFT TO ROHAN TESTKUMAR": false])
     }
 
     /// Check 2: "Harsh's row with Mom's name, its surname cut short by the bank, is labelled the same." Only a
@@ -115,14 +127,10 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(mine, "2026-12-06", "UPI/CR/MEERA/maid@okaxis", 2_000, "in")
         try await row(mine, "2026-12-07", "NEFT FROM MEERA", 1_000, "in")
         try await engine.markTransfers()
-        let v6 = try await saved("NEFT CR/MADE UP BANK/MEERA TESTKU/household")?.isTransfer
-        XCTAssertEqual(v6, true)
-        let v7 = try await saved("UPI/CR/MEERA/maid@okaxis")?.isTransfer
-        XCTAssertEqual(v7, false, "a first name beside someone else's UPI id")
-        let bare = try await saved("NEFT FROM MEERA")?.isTransfer
-        XCTAssertEqual(bare, false, "her first name alone")
-        let v8 = try await total("in", "2026-12", me)
-        XCTAssertEqual(v8, 3_000, "the two rows that don't name her in full")
+        try await marks(["NEFT CR/MADE UP BANK/MEERA TESTKU/household": true,
+                         "UPI/CR/MEERA/maid@okaxis": false,  // a first name beside someone else's UPI id
+                         "NEFT FROM MEERA": false])  // her first name alone
+        try await adds("in", "2026-12", me, to: 3_000, "the two rows that don't name her in full")
     }
 
     /// Check 3: "A row naming the last four digits of the sister's account is a family transfer." Four digits on their
@@ -133,14 +141,8 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(hers, "2026-12-06", "TRANSFER TO 000000001111", 3_000, "out")
         try await row(hers, "2026-12-07", "UPI/REF 1111/MADE UP SHOP", 700, "out")
         try await engine.markTransfers()
-        let v9 = try await saved("IMPS/P2A/TO A/C XXXXXXXX1111/gift")?.isTransfer
-        XCTAssertEqual(v9, true)
-        let v10 = try await saved("TRANSFER TO 000000001111")?.isTransfer
-        XCTAssertEqual(v10, true)
-        let v11 = try await saved("UPI/REF 1111/MADE UP SHOP")?.isTransfer
-        XCTAssertEqual(v11, false)
-        let v12 = try await total("out", "2026-12", mother)
-        XCTAssertEqual(v12, 700)
+        try await marks(["IMPS/P2A/TO A/C XXXXXXXX1111/gift": true, "TRANSFER TO 000000001111": true, "UPI/REF 1111/MADE UP SHOP": false])
+        try await adds("out", "2026-12", mother, to: 700)
     }
 
     /// Check 4: "Mom and the sister each sending Harsh the same amount the same day are judged by their own words, never
@@ -151,16 +153,11 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(sisters, "2026-12-05", "IMPS/P2A/ROHAN TESTKUMAR/rent", 5_000, "out")
         try await row(mine, "2026-12-05", "UPI/CR/RAMU KUMAR/ramu@okaxis", 5_000, "in")
         try await engine.markTransfers()
-        let v13 = try await saved("NEFT TO ROHAN TESTKUMAR")?.isTransfer
-        XCTAssertEqual(v13, true)
-        let v14 = try await saved("IMPS/P2A/ROHAN TESTKUMAR/rent")?.isTransfer
-        XCTAssertEqual(v14, true, "rent paid to family is a transfer")
-        let v15 = try await saved("UPI/CR/RAMU KUMAR/ramu@okaxis")?.isTransfer
-        XCTAssertEqual(v15, false)
-        let v16 = try await total("in", "2026-12", me)
-        XCTAssertEqual(v16, 5_000, "Ramu's payment is Harsh's income")
-        let v17 = try await total("out", "2026-12", nil)
-        XCTAssertEqual(v17, 0)
+        try await marks(["NEFT TO ROHAN TESTKUMAR": true,
+                         "IMPS/P2A/ROHAN TESTKUMAR/rent": true,  // rent paid to family is a transfer
+                         "UPI/CR/RAMU KUMAR/ramu@okaxis": false])
+        try await adds("in", "2026-12", me, to: 5_000, "Ramu's payment is Harsh's income")
+        try await adds("out", "2026-12", nil, to: 0)
     }
 
     /// Check 5: ""UPI/RAMU SWEEPER" and "PAID TO SELF HELP GROUP" stay spending; "AUTO SWEEP" and "SELF TRANSFER" are
@@ -172,18 +169,13 @@ final class FamilyTransfersTests: XCTestCase {
             ("2026-12-05", "AUTO SWEEP TO FD", 50_000, "out"),
             ("2026-12-06", "SELF TRANSFER TO OWN ACCOUNT", 9_000, "out"),
         ])
-        for words in ["UPI/RAMU SWEEPER/CLEANING", "UPI/PAID TO SELF HELP GROUP"] {
-            let v18 = try await saved(words)?.isTransfer
-            XCTAssertEqual(v18, false, words)
-        }
+        try await marks(["UPI/RAMU SWEEPER/CLEANING": false, "UPI/PAID TO SELF HELP GROUP": false,
+                         "AUTO SWEEP TO FD": true, "SELF TRANSFER TO OWN ACCOUNT": true])
         for words in ["AUTO SWEEP TO FD", "SELF TRANSFER TO OWN ACCOUNT"] {
-            let v19 = try await saved(words)?.isTransfer
-            XCTAssertEqual(v19, true, words)
             let v20 = try await saved(words)?.category
             XCTAssertEqual(v20, "Transfer", words)
         }
-        let v21 = try await total("out", "2026-12", mother)
-        XCTAssertEqual(v21, 2_700)
+        try await adds("out", "2026-12", mother, to: 2_700)
         XCTAssertFalse(Importer.looksLikeTransfer("UPI/RAMU SWEEPER/CLEANING"))
         XCTAssertFalse(Importer.looksLikeTransfer("UPI/PAID TO SELF HELP GROUP"))
         XCTAssertTrue(Importer.looksLikeTransfer("AUTO SWEEP"))
@@ -199,8 +191,7 @@ final class FamilyTransfersTests: XCTestCase {
         let first = try XCTUnwrap(v22)
         XCTAssertFalse(first.isTransfer, "an initial alone doesn't name anyone in the family")
         _ = try await engine.setCategory(transaction: first, category: "Transfer", rememberSimilar: true)
-        let v23 = try await total("out", "2026-12", mother)
-        XCTAssertEqual(v23, 0)
+        try await adds("out", "2026-12", mother, to: 0)
         // History says it in Harsh's words too (the Mac check of 13 December 2026 found "Category: Transfer" there).
         let filed = try await store.batches().first?.label
         XCTAssertEqual(filed, "Category: Transferred money between family members")
@@ -210,8 +201,7 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(next?.category, "Transfer")
         XCTAssertEqual(next?.categoryBy, "you", "it follows Harsh's own choice")
         XCTAssertEqual(next?.isTransfer, true)
-        let v24 = try await total("out", "2027-01", mother)
-        XCTAssertEqual(v24, 0)
+        try await adds("out", "2027-01", mother, to: 0)
 
         // A row filed as "Transfer" that missed the mark (as rows read before this fix did) gets it from the next check.
         let account = try XCTUnwrap(next?.accountId)
@@ -222,8 +212,7 @@ final class FamilyTransfersTests: XCTestCase {
         let fixed = try await store.transactions(person: nil).first { $0.id == old }
         XCTAssertEqual(fixed?.isTransfer, true)
         XCTAssertEqual(fixed?.categoryBy, "you")
-        let v25 = try await total("out", "2027-01", mother)
-        XCTAssertEqual(v25, 0)
+        try await adds("out", "2027-01", mother, to: 0)
     }
 
     /// Check 7: "Mom's salary stays her income." Her own name on her own account's rows doesn't make them transfers.
@@ -235,18 +224,11 @@ final class FamilyTransfersTests: XCTestCase {
         try await engine.markTransfers()
         let v26 = try await saved("SALARY CREDIT MEERA TESTKUMAR")?.category
         XCTAssertEqual(v26, "Salary")
-        let v27 = try await saved("SALARY CREDIT MEERA TESTKUMAR")?.isTransfer
-        XCTAssertEqual(v27, false)
-        let v28 = try await saved("NEFT CR/PENSION/MEERA TESTKUMAR")?.isTransfer
-        XCTAssertEqual(v28, false)
-        let v29 = try await saved("NEFT TO TARA TESTKUMAR")?.isTransfer
-        XCTAssertEqual(v29, true, "what she sends on to her daughter")
-        let v30 = try await total("in", "2026-12", mother)
-        XCTAssertEqual(v30, 85_000)
-        let v31 = try await total("in", "2026-12", nil)
-        XCTAssertEqual(v31, 85_000)
-        let v32 = try await total("out", "2026-12", nil)
-        XCTAssertEqual(v32, 0)
+        try await marks(["SALARY CREDIT MEERA TESTKUMAR": false, "NEFT CR/PENSION/MEERA TESTKUMAR": false,
+                         "NEFT TO TARA TESTKUMAR": true])  // what she sends on to her daughter
+        try await adds("in", "2026-12", mother, to: 85_000)
+        try await adds("in", "2026-12", nil, to: 85_000)
+        try await adds("out", "2026-12", nil, to: 0)
     }
 
     // The builder's self-check of 13 December 2026 found five ways the first version of these rules went wrong. Each
@@ -266,10 +248,8 @@ final class FamilyTransfersTests: XCTestCase {
         let fees = try await saved("SCHOOL FEES TARA TESTKUMAR")
         XCTAssertEqual(fees?.isTransfer, false)
         XCTAssertEqual(fees?.category, "Education")
-        let sent = try await saved("NEFT TO TARA TESTKUMAR")?.isTransfer
-        XCTAssertEqual(sent, true, "money sent to his sister herself")
-        let spent = try await total("out", "2026-12", me)
-        XCTAssertEqual(spent, 35_000)
+        try await marks(["NEFT TO TARA TESTKUMAR": true])  // money sent to his sister herself
+        try await adds("out", "2026-12", me, to: 35_000)
     }
 
     /// "Money Harsh moves between his own two banks, which print only his name, is a transfer on both sides", while a
@@ -282,16 +262,10 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(second, "2026-12-05", "NEFT CR/HDFC0000/ROHAN TESTKUMAR", 50_000, "in")
         try await row(second, "2026-12-01", "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR", 80_000, "in")
         try await engine.markTransfers()
-        let out = try await saved("NEFT DR/KKBK0000/ROHAN TESTKUMAR")?.isTransfer
-        XCTAssertEqual(out, true)
-        let back = try await saved("NEFT CR/HDFC0000/ROHAN TESTKUMAR")?.isTransfer
-        XCTAssertEqual(back, true)
-        let salary = try await saved("NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR")?.isTransfer
-        XCTAssertEqual(salary, false, "his employer is named too")
-        let spent = try await total("out", "2026-12", me)
-        XCTAssertEqual(spent, 0)
-        let earned = try await total("in", "2026-12", nil)
-        XCTAssertEqual(earned, 80_000, "only the salary came in from outside")
+        try await marks(["NEFT DR/KKBK0000/ROHAN TESTKUMAR": true, "NEFT CR/HDFC0000/ROHAN TESTKUMAR": true,
+                         "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR": false])  // his employer is named too
+        try await adds("out", "2026-12", me, to: 0)
+        try await adds("in", "2026-12", nil, to: 80_000, "only the salary came in from outside")
     }
 
     /// "Paying a family card's bill counts the spending once": the card's purchases are the spending, and the bill paid
@@ -306,18 +280,10 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(card, "2026-12-10", "PAYMENT RECEIVED THANK YOU", 30_000, "in")
         try await row(card, "2026-12-12", "REFUND MADE UP STORE", 500, "in")
         try await engine.markTransfers()
-        let paid = try await saved("CC PAYMENT XXXXXX5678")?.isTransfer
-        XCTAssertEqual(paid, true)
-        let received = try await saved("PAYMENT RECEIVED THANK YOU")?.isTransfer
-        XCTAssertEqual(received, true)
-        let refund = try await saved("REFUND MADE UP STORE")?.isTransfer
-        XCTAssertEqual(refund, false)
-        let decemberOut = try await total("out", "2026-12", nil)
-        XCTAssertEqual(decemberOut, 0, "the bill is not spent twice")
-        let novemberOut = try await total("out", "2026-11", nil)
-        XCTAssertEqual(novemberOut, 30_000, "the purchase is the spending")
-        let decemberIn = try await total("in", "2026-12", nil)
-        XCTAssertEqual(decemberIn, 500, "only the refund is money in")
+        try await marks(["CC PAYMENT XXXXXX5678": true, "PAYMENT RECEIVED THANK YOU": true, "REFUND MADE UP STORE": false])
+        try await adds("out", "2026-12", nil, to: 0, "the bill is not spent twice")
+        try await adds("out", "2026-11", nil, to: 30_000, "the purchase is the spending")
+        try await adds("in", "2026-12", nil, to: 500, "only the refund is money in")
     }
 
     /// "Self and sweep words run together still count": "AUTOSWEEP", "SWEEPOUT" and "IMPS/SELFTRANSFER" are transfers;
@@ -329,14 +295,9 @@ final class FamilyTransfersTests: XCTestCase {
             ("2026-12-05", "IMPS/SELFTRANSFER/123", 9_000, "out"),
             ("2026-12-06", "UPI/MADE UP SWEEPERS/CLEANING", 1_000, "out"),
         ])
-        for words in ["AUTOSWEEP TO TD 1234", "SWEEPOUT TO FD", "IMPS/SELFTRANSFER/123"] {
-            let moved = try await saved(words)?.isTransfer
-            XCTAssertEqual(moved, true, words)
-        }
-        let cleaning = try await saved("UPI/MADE UP SWEEPERS/CLEANING")?.isTransfer
-        XCTAssertEqual(cleaning, false)
-        let spent = try await total("out", "2026-12", mother)
-        XCTAssertEqual(spent, 1_000)
+        try await marks(["AUTOSWEEP TO TD 1234": true, "SWEEPOUT TO FD": true, "IMPS/SELFTRANSFER/123": true,
+                         "UPI/MADE UP SWEEPERS/CLEANING": false])
+        try await adds("out", "2026-12", mother, to: 1_000)
     }
 
     // The check in the running app on 13 December 2026 found two more ways a family move was missed. Each test below
@@ -351,16 +312,11 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(hers, "2026-12-06", "IMPS/TARA TES TKUMAR", 6_000, "out")
         try await row(hers, "2026-12-07", "NEFT CR/MEERA TESTKUMAR/KUM AR TRADERS", 9_000, "in")
         try await engine.markTransfers()
-        let own = try await saved("NEFT CR/MEERA TESTKUMAR/MEERA TEST KUMAR")?.isTransfer
-        XCTAssertEqual(own, true, "her own name twice, nothing else")
-        let toTara = try await saved("IMPS/TARA TES TKUMAR")?.isTransfer
-        XCTAssertEqual(toTara, true)
-        let traders = try await saved("NEFT CR/MEERA TESTKUMAR/KUM AR TRADERS")?.isTransfer
-        XCTAssertEqual(traders, false, "a payer outside the family is named too")
-        let earned = try await total("in", "2026-12", mother)
-        XCTAssertEqual(earned, 9_000)
-        let spent = try await total("out", "2026-12", mother)
-        XCTAssertEqual(spent, 0)
+        try await marks(["NEFT CR/MEERA TESTKUMAR/MEERA TEST KUMAR": true,  // her own name twice, nothing else
+                         "IMPS/TARA TES TKUMAR": true,
+                         "NEFT CR/MEERA TESTKUMAR/KUM AR TRADERS": false])  // a payer outside the family is named too
+        try await adds("in", "2026-12", mother, to: 9_000)
+        try await adds("out", "2026-12", mother, to: 0)
     }
 
     /// "A cheque between Mom's own two banks, with only her name on it, is a transfer on both sides": cheque and clearing
@@ -373,16 +329,10 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(second, "2026-12-07", "CHQ DEP/CTS INWARD/MEERA TESTKUMAR", 70_000, "in")
         try await row(second, "2026-12-08", "CHEQUE DEPOSIT/MADE UP TRADERS/MEERA TESTKUMAR", 12_000, "in")
         try await engine.markTransfers()
-        let paid = try await saved("CHQ PAID/CLG/MEERA TESTKUMAR")?.isTransfer
-        XCTAssertEqual(paid, true)
-        let deposited = try await saved("CHQ DEP/CTS INWARD/MEERA TESTKUMAR")?.isTransfer
-        XCTAssertEqual(deposited, true)
-        let traders = try await saved("CHEQUE DEPOSIT/MADE UP TRADERS/MEERA TESTKUMAR")?.isTransfer
-        XCTAssertEqual(traders, false, "a cheque from a payer outside the family")
-        let earned = try await total("in", "2026-12", mother)
-        XCTAssertEqual(earned, 12_000)
-        let spent = try await total("out", "2026-12", mother)
-        XCTAssertEqual(spent, 0)
+        try await marks(["CHQ PAID/CLG/MEERA TESTKUMAR": true, "CHQ DEP/CTS INWARD/MEERA TESTKUMAR": true,
+                         "CHEQUE DEPOSIT/MADE UP TRADERS/MEERA TESTKUMAR": false])  // a cheque from a payer outside the family
+        try await adds("in", "2026-12", mother, to: 12_000)
+        try await adds("out", "2026-12", mother, to: 0)
     }
 
     /// "One X before an account's last four digits is not its number": "UPI/TAX1111" is not the sister's account.
@@ -390,7 +340,6 @@ final class FamilyTransfersTests: XCTestCase {
         try await addAccounts()
         try await row(hers, "2026-12-05", "UPI/TAX1111/MADE UP SHOP", 400, "out")
         try await engine.markTransfers()
-        let shop = try await saved("UPI/TAX1111/MADE UP SHOP")?.isTransfer
-        XCTAssertEqual(shop, false)
+        try await marks(["UPI/TAX1111/MADE UP SHOP": false])
     }
 }
