@@ -31,10 +31,11 @@ public enum Dates {
         parseISO(iso).map { formatter("EEEE d MMMM yyyy").string(from: $0) } ?? iso
     }
 
-    /// Friendly short date: "10 Nov" this year, "10 Nov 2025" otherwise.
-    public static func short(_ iso: String?) -> String {
+    /// Friendly short date: "10 Nov" in the same year as `today`, "10 Nov 2025" otherwise. Code that is given the day it
+    /// works on passes it, so its words don't depend on the computer's clock.
+    public static func short(_ iso: String?, today: String = Dates.today()) -> String {
         guard let d = parseISO(iso) else { return "—" }
-        let sameYear = calendar.component(.year, from: d) == calendar.component(.year, from: Date())
+        let sameYear = parseISO(today).map { calendar.component(.year, from: $0) } == calendar.component(.year, from: d)
         return formatter(sameYear ? "d MMM" : "d MMM yyyy").string(from: d)
     }
 
