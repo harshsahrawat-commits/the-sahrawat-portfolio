@@ -78,15 +78,17 @@ public struct Assistant: Sendable {
     let memory: @Sendable () async -> String
     let today: @Sendable () -> String
     public let limits: Limits
+    /// Writes a new chat's short title after its first answer (`titleNewChat`).
+    let titler: ChatTitler
     /// Runs before every request. The spending guards (step 6) stop a request by throwing here.
     let beforeEachRequest: @Sendable () async throws -> Void
 
     /// `tools` defaults to the standard set, whose memory checks get `beforeEachRequest` as their spending guard;
-    /// `memory` defaults to every current note (MemoryTools.slot).
+    /// `memory` defaults to every current note (MemoryTools.slot); `titler` defaults to Haiku, behind the same guard.
     public init(engine: Engine, model: AssistantModel? = nil, tools: [AgentTool]? = nil,
                 instructions: String = AssistantInstructions.text, memory: (@Sendable () async -> String)? = nil,
                 today: @escaping @Sendable () -> String = { Dates.today() }, limits: Limits = Limits(),
-                beforeEachRequest: @escaping @Sendable () async throws -> Void = {}) {
+                titler: ChatTitler? = nil, beforeEachRequest: @escaping @Sendable () async throws -> Void = {}) {
         self.engine = engine
         self.model = model ?? ClaudeAssistantClient(secrets: engine.secrets)
         self.tools = ToolRunner(tools: tools ?? Self.standardTools(beforeEachRequest: beforeEachRequest))
@@ -94,6 +96,7 @@ public struct Assistant: Sendable {
         self.memory = memory ?? { await MemoryTools.slot(engine, today: today()) }
         self.today = today
         self.limits = limits
+        self.titler = titler ?? ChatTitler(secrets: engine.secrets, db: engine.db, guardCheck: beforeEachRequest)
         self.beforeEachRequest = beforeEachRequest
     }
 
@@ -264,11 +267,30 @@ public struct Assistant: Sendable {
 
     // MARK: Your Chats
 
-    /// A chat's short title from its first question: its first words, on the Mac.
+    /// A chat's first title, from its first question: its first words, made on the Mac when the chat is saved. After the
+    /// chat's first answer `titleNewChat` replaces it with Haiku's few words, and keeps it if that can't be done.
     public static func title(for question: String) -> String {
         let words = question.split(whereSeparator: \.isWhitespace).prefix(8).joined(separator: " ")
         let short = words.count > 60 ? String(words.prefix(57)) + "..." : words
         return short.isEmpty ? "New chat" : short
+    }
+
+    /// Gives a new chat a short title from Haiku, once, after its first answer (see `ChatTitler`): returns the title when
+    /// it replaced the first words, and nil when they stay (a spending guard was reached, Claude couldn't be used, or the
+    /// chat was renamed meanwhile). It never throws and never changes anything else about the chat.
+    @discardableResult
+    public func titleNewChat(_ chat: Int, firstQuestion: String) async -> String? {
+        await titler.title(chat: chat, firstQuestion: firstQuestion)
+    }
+
+    /// What the Ask tab does when a question has finished: a chat's first question, when it was answered, gets its chat a short
+    /// title. A question in a chat that already existed, one that got no answer (Claude declined, nothing came back, it was
+    /// cut short or failed) and one whose chat was not saved send nothing, and the first words stay. A question that was
+    /// stopped is stopped by the title step itself.
+    @discardableResult
+    public func titleAfterQuestion(chatBefore: Int?, chatAfter: Int?, firstQuestion: String, answered: Bool) async -> String? {
+        guard chatBefore == nil, answered, let chat = chatAfter else { return nil }
+        return await titleNewChat(chat, firstQuestion: firstQuestion)
     }
 
     /// A chat in the Your Chats list.

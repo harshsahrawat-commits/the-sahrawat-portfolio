@@ -342,6 +342,60 @@ enum Snapshots {
                 NSApp.terminate(nil)
                 return
             }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_TITLES"] == "1" {
+                // Short chat titles, on whatever the run opened (the family's own figures in a check run, so no sample family is
+                // loaded): two chats begun in the Ask tab through the tab's own send, each photographed in the tab and then on
+                // Your Chats, where the side menu scrolls its list of chats into view; then the list for one person's figures,
+                // a saved chat opened (its own row marked), and both again in a narrower window.
+                app.locked = false
+                let defaults = UserDefaults.standard
+                defaults.set("ask", forKey: "tsp.sideTab"); defaults.set(true, forKey: "tsp.needsOpen"); defaults.set(true, forKey: "tsp.chatsOpen")
+                app.screen = .home
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                for (n, question) in ["Which deposits mature in the next 90 days?", "What do we have to pay in the next month?"].enumerated() {
+                    app.chatScreen = false
+                    AppState.askModel.newChat()
+                    AppState.askModel.draft = question
+                    AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {} saved: { app.chatList += 1 }
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    capture(to: out.appendingPathComponent("titles-ask-\(n + 1).png"))
+                    app.openChat(nil)
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    capture(to: out.appendingPathComponent("titles-list-\(n + 1).png"))
+                }
+                app.person = app.people.dropFirst().first?.id
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("titles-list-person.png"))
+                app.person = nil
+                // The older chat (the one with the two-line title) opened, so its own row is the marked one.
+                let saved = (try? await app.assistant.chats()) ?? []
+                if let older = saved.last {
+                    app.chatScreen = false
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    app.openChat(older.id)
+                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                    capture(to: out.appendingPathComponent("titles-open.png"))
+                }
+                if let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) {
+                    w.setContentSize(NSSize(width: 1100, height: 820))
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    // The list scrolls into view only when Your Chats opens, so close it and open it again after the window shrank.
+                    app.chatScreen = false
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    app.openChat(nil)
+                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                    capture(to: out.appendingPathComponent("titles-list-narrow.png"))
+                    if let older = saved.last {
+                        app.chatScreen = false
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        app.openChat(older.id)
+                        try? await Task.sleep(nanoseconds: 1_800_000_000)
+                        capture(to: out.appendingPathComponent("titles-open-narrow.png"))
+                    }
+                }
+                NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_ASK"] == "1" {
                 // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
                 // the chat at a full and a narrow width, for everyone and for one person.
@@ -353,7 +407,8 @@ enum Snapshots {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 AppState.askModel.newChat()
                 AppState.askModel.draft = "Remember that Riya prefers paper statements"
-                AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {}
+                // As the Ask tab sends it: the list of chats reloads when the chat is saved and again when its short title lands.
+                AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {} saved: { app.chatList += 1 }
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 capture(to: out.appendingPathComponent("ask-noted-full.png"))
                 // One person's figures, at full width.
