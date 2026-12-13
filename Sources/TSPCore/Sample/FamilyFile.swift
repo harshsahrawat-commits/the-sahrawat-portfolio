@@ -35,6 +35,20 @@ public enum FamilyFile {
 
     static func problem(_ text: String) -> DatabaseError { .message("The family file: \(text)") }
 
+    /// A part that holds several items is a list, even with one item in it, so nothing in the file is skipped without a
+    /// word. A part left out (or null) has no items.
+    static func list(_ value: JSONValue?, at place: String) throws -> [JSONValue] {
+        guard let value, !value.isNull else { return [] }
+        guard let items = value.array else { throw problem("\(place) isn't a list; put its items in square brackets [ ].") }
+        return items
+    }
+
+    /// The names an item may give, when the app has no table to check them against.
+    static func only(_ allowed: Set<String>, in values: [String: JSONValue], at place: String, of what: String) throws {
+        let unknown = Set(values.keys).subtracting(allowed).sorted()
+        guard unknown.isEmpty else { throw problem("\(place) has \(unknown.joined(separator: ", ")), which \(what) doesn't have.") }
+    }
+
     /// The reader for a check run on the family's figures. It reads nothing, so a check never sends a file to Claude or
     /// spends anything, and the app asks for no Claude key; reading is checked on the sample family's made-up files.
     public struct NoReading: ReadingModel {
@@ -102,14 +116,14 @@ public enum FamilyFile {
                 }
             }
             for table in tables {
-                for (n, item) in (file[table]?.array ?? []).enumerated() {
+                for (n, item) in try list(file[table], at: table).enumerated() {
                     let place = "\(table), item \(n + 1)"
                     guard var values = item.object else { throw problem("\(place) isn't a set of names and values.") }
                     try noIds(values, at: place)
                     let ref = values.removeValue(forKey: "ref")?.string
-                    let balances = table == "accounts" ? values.removeValue(forKey: "balances")?.array ?? [] : []
-                    let rows = table == "accounts" ? values.removeValue(forKey: "transactions")?.array ?? [] : []
-                    let owners = table == "properties" ? values.removeValue(forKey: "owners")?.array ?? [] : []
+                    let balances = try table == "accounts" ? list(values.removeValue(forKey: "balances"), at: "\(place), balances") : []
+                    let rows = try table == "accounts" ? list(values.removeValue(forKey: "transactions"), at: "\(place), transactions") : []
+                    let owners = try table == "properties" ? list(values.removeValue(forKey: "owners"), at: "\(place), owners") : []
                     for link in links {
                         guard let named = values.removeValue(forKey: link.key) else { continue }
                         guard let id = named.string.flatMap({ refs[link.table]?[$0] }) else {
@@ -127,15 +141,17 @@ public enum FamilyFile {
                     }
                     for (m, owner) in owners.enumerated() {
                         let at = "\(place), owner \(m + 1)"
-                        guard let who = owner["person"]?.string, let person = refs["people"]?[who] else {
+                        guard let given = owner.object else { throw problem("\(at) isn't a set of names and values.") }
+                        try only(["person", "share"], in: given, at: at, of: "an owner")
+                        guard let who = given["person"]?.string, let person = refs["people"]?[who] else {
                             throw problem("\(at) names a person who isn't earlier in the file.")
                         }
                         _ = try await save("property_owners", ["property_id": .number(Double(id)), "person_id": .number(Double(person)),
-                                                               "share": owner["share"] ?? 100], at: at)
+                                                               "share": given["share"] ?? 100], at: at)
                         summary.records += 1
                     }
                     for (m, balance) in balances.enumerated() {
-                        var v = balance.object ?? [:]
+                        guard var v = balance.object else { throw problem("\(place), balance \(m + 1) isn't a set of names and values.") }
                         try noIds(v, at: "\(place), balance \(m + 1)")
                         v["account_id"] = .number(Double(id))
                         _ = try await save("balances", v, at: "\(place), balance \(m + 1)")
@@ -153,14 +169,21 @@ public enum FamilyFile {
                         v["account_id"] = .number(Double(id))
                         v["date"] = .string(date)
                         v["amount"] = .number(amount)
-                        // Money moved between the family's own accounts is a transfer, whatever category the file gives.
-                        let transfer = v["is_transfer"]?.bool ?? Importer.looksLikeTransfer(description)
-                        v["is_transfer"] = .bool(transfer)
-                        if v["category"] == nil {
+                        // Money moved between the family's own accounts is a transfer, kept out of income and spending, and
+                        // its category is "Transfer": as everywhere in the app, the flag and the category go together. A row
+                        // is one when the file says is_transfer or gives the category "Transfer", or when its words say so.
+                        if let given = v["category"], !given.isNull, given.string == nil { throw problem("\(at) has a category that isn't words.") }
+                        if let given = v["is_transfer"], !given.isNull, given.bool == nil { throw problem("\(at) has an is_transfer that isn't true or false.") }
+                        var category = v["category"]?.string
+                        if category == nil {
                             let sorted = categorizer.categorize(description: description, direction: direction)
-                            v["category"] = .string(transfer ? "Transfer" : sorted.category)
-                            v["category_by"] = .string(transfer ? "rule" : sorted.by)
+                            category = sorted.category
+                            v["category_by"] = .string(sorted.by)
                         }
+                        let transfer = v["is_transfer"]?.bool == true || category == "Transfer" || Importer.looksLikeTransfer(description)
+                        if transfer && category != "Transfer" { v["category_by"] = .string("rule") }
+                        v["category"] = .string(transfer ? "Transfer" : category ?? "Other")
+                        v["is_transfer"] = .bool(transfer)
                         // The same key a read statement gives its rows, so reading that statement in a check finds them saved.
                         let tail = v["balance_after"]?.double.map { "b" + Importer.r2($0) } ?? v["ref"]?.string.map { "r" + Importer.norm($0) }
                             ?? "d" + Importer.norm(description).prefix(40)
@@ -174,7 +197,9 @@ public enum FamilyFile {
                 }
             }
             // Dollar rates for US holdings until the first live price check (market data, outside the change history).
-            for (n, rate) in (file["fx_rates"]?.array ?? []).enumerated() {
+            for (n, rate) in try list(file["fx_rates"], at: "fx_rates").enumerated() {
+                guard let given = rate.object else { throw problem("fx_rates, item \(n + 1) isn't a set of names and values.") }
+                try only(["pair", "date", "rate"], in: given, at: "fx_rates, item \(n + 1)", of: "a dollar rate")
                 guard let pair = rate["pair"]?.string, let date = rate["date"]?.string.flatMap(Dates.normalize), let value = rate["rate"]?.double else {
                     throw problem("fx_rates, item \(n + 1) needs a pair, a date and a rate.")
                 }
