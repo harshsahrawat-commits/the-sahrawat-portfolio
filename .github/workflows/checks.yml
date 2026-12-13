@@ -2,12 +2,23 @@
 # They build the app and run every test on made-up data only: no secrets, no
 # keychain, no real files. Each test makes its own throwaway PostgreSQL under
 # /tmp. Live tests (TSP_LIVE, TSP_LIVE_CLAUDE) stay off here.
+#
+# When it runs: on every pull request, on every push to main, and once each morning
+# on main at 7:00 AM India time (cron 30 1 * * *, in UTC), so a change that merged
+# overnight, or something in GitHub's own machines that moved, shows up as a red run
+# the same morning. The user journeys run inside swift test, so each of those runs
+# covers them. A failing morning run is never re-run until it passes: its cause is
+# found, or taken to Harsh as a question (working rules, "Checks before code"; the
+# test that sometimes fails is issue #112). GitHub starts a scheduled run a few
+# minutes late when it is busy, and it always reads the default branch.
 name: Checks
 
 on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "30 1 * * *"
   workflow_dispatch:
 
 permissions:
