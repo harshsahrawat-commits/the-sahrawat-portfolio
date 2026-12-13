@@ -4,9 +4,10 @@ import Testing
 
 /// Harsh's named user journeys (the journey map he approved on 13 December 2026). Each test is one scene a person goes
 /// through in the app, from a paper arriving to the figure Harsh trusts, told in plain steps. The expected answers come
-/// from decisions already recorded, never from the code. They run on every pull request and each morning on main, on
-/// made-up papers shaped like the family's real ones (the repository is public, so real papers never go into git), with
-/// a stand-in for Claude that answers the way Claude reads those papers.
+/// from decisions already recorded, never from the code. They run with the rest of the tests in GitHub's "Checks"
+/// (.github/workflows/checks.yml), on made-up papers shaped like the family's real ones (the repository is public, so real
+/// papers never go into git), with a stand-in for Claude that answers the way Claude reads those papers. Deposits that
+/// must still be running are dated ten years after the day the journey runs, so no journey goes red on its own one day.
 @Suite("Harsh's journeys", .serialized)
 struct JourneyTests {
 
@@ -16,7 +17,7 @@ struct JourneyTests {
     func momsBankStatementCountsOnce() async throws {
         try await Household.run { home in
             // Harsh has typed in one fixed deposit of his own, so there is a total to compare against.
-            try await home.addDeposit(for: home.harsh, bank: "Test Bank", amount: 100_000, from: "2026-01-01", to: "2036-01-01")
+            try await home.addDeposit(for: home.harsh, bank: "Test Bank", amount: 100_000, from: "2026-01-01", to: Papers.tenYearsOn)
             #expect(try await home.netWorth(nil) == 100_000)
             #expect(try await home.netWorth(home.mom) == 0)
 
@@ -114,7 +115,7 @@ struct JourneyTests {
     @Test("Mom's fixed deposit matures, keeps counting, and Needs you asks whether it was closed or renewed")
     func momsDepositMatures() async throws {
         try await Household.run { home in
-            // Mom's deposit summary lists three deposits: two matured on 15 November 2026, one runs to 2036.
+            // Mom's deposit summary lists three deposits: two matured on 15 November 2026, one runs ten more years.
             home.reader.answer = { _ in Papers.momsDepositsAnswer }
             let file = try home.paper("mom-sbi-deposits.pdf", Papers.depositsPrinted)
             let read = await home.engine.upload([file])
@@ -144,7 +145,7 @@ struct JourneyTests {
             // The second was renewed: Harsh changes its dates on the Fixed deposits page. It keeps counting, and nothing
             // waits for him any more.
             try await home.engine.store.edit("fixed_deposits", id: second.id,
-                                             ["start_date": "2026-11-15", "maturity_date": "2036-11-15"], label: "Edit fixed deposit")
+                                             ["start_date": "2026-11-15", "maturity_date": .string(Papers.tenYearsOn)], label: "Edit fixed deposit")
             #expect(try await home.deposits(home.mom) == 450_000)
             #expect(try await home.netWorth(nil) == 450_000)
             #expect(try await home.cards(.matured).isEmpty)
@@ -250,6 +251,12 @@ enum Papers {
 
     static let account = "001234567890"   // on scripts/made-up-values.txt
 
+    /// Ten years after the day the journey runs, as "yyyy-MM-dd": a deposit that matures then is still running.
+    static var tenYearsOn: String { Dates.iso(Dates.calendar.date(byAdding: .year, value: 10, to: Date())!) }
+
+    /// "yyyy-MM-dd" as a bank prints it, "dd/MM/yyyy".
+    static func printedDate(_ iso: String) -> String { iso.split(separator: "-").reversed().joined(separator: "/") }
+
     static func lines(_ period: String, _ opening: String, _ rows: [String], _ closing: String) -> [String] {
         ["State Bank of India", "Statement of Account", "Customer Name : MEERA TESTKUMAR", "Account No: \(account)",
          "Period: \(period)", "Opening Balance \(opening)"] + rows + ["Closing Balance \(closing)"]
@@ -302,12 +309,12 @@ enum Papers {
         ]
     }
 
-    static let depositsPrinted = [
-        "State Bank of India", "Term Deposit Summary", "Depositor : MEERA TESTKUMAR", "As on 01/12/2026",
-        "Deposit TD-0101 amount 2,00,000.00 at 7.00% from 15/11/2023 to 15/11/2026, interest paid quarterly",
-        "Deposit TD-0102 amount 1,50,000.00 at 7.10% from 15/11/2024 to 15/11/2026, interest paid quarterly",
-        "Deposit TD-0103 amount 3,00,000.00 at 7.25% from 31/03/2026 to 31/03/2036, interest paid quarterly",
-    ]
+    static var depositsPrinted: [String] {
+        ["State Bank of India", "Term Deposit Summary", "Depositor : MEERA TESTKUMAR", "As on 01/12/2026",
+         "Deposit TD-0101 amount 2,00,000.00 at 7.00% from 15/11/2023 to 15/11/2026, interest paid quarterly",
+         "Deposit TD-0102 amount 1,50,000.00 at 7.10% from 15/11/2024 to 15/11/2026, interest paid quarterly",
+         "Deposit TD-0103 amount 3,00,000.00 at 7.25% from 31/03/2026 to \(printedDate(tenYearsOn)), interest paid quarterly"]
+    }
 
     static var momsDepositsAnswer: JSONValue {
         func deposit(_ ref: String, _ amount: Double, _ rate: Double, _ start: String, _ end: String) -> JSONValue {
@@ -319,7 +326,7 @@ enum Papers {
             "period_start": nil, "period_end": nil, "statement_total": nil, "accounts": [], "transactions": [],
             "fixed_deposits": [deposit("TD-0101", 200_000, 7.0, "2023-11-15", "2026-11-15"),
                                deposit("TD-0102", 150_000, 7.1, "2024-11-15", "2026-11-15"),
-                               deposit("TD-0103", 300_000, 7.25, "2026-03-31", "2036-03-31")],
+                               deposit("TD-0103", 300_000, 7.25, "2026-03-31", tenYearsOn)],
             "holdings": [], "investment_transactions": [], "insurance_policies": [], "loans": [], "ppf_accounts": [], "unsure": [],
         ]
     }
