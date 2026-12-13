@@ -285,6 +285,21 @@ final class WiderSearchTests: XCTestCase {
             ("Lost an order [w2].", "Lost an order (From the wider web: two.example.org).", 1),
             ("Lost an order [W7].", "Lost an order (From the wider web).", 0),
             ("Results [Q2 FY27] are out.", "Results [Q2 FY27] are out.", 0),
+            ("Lost an order (W1–W3).", "Lost an order (From the wider web: one.example.org, two.example.org, three.example.org).", 3),
+            ("Lost an order (W1 and W2).", "Lost an order (From the wider web: one.example.org, two.example.org).", 2),
+            ("Lost an order (W1 to W3).", "Lost an order (From the wider web: one.example.org, two.example.org, three.example.org).", 3),
+            ("Lost an order (W1—3).", "Lost an order (From the wider web: one.example.org, two.example.org, three.example.org).", 3),
+            ("Lost an order (W1, W2 and W3).", "Lost an order (From the wider web: one.example.org, two.example.org, three.example.org).", 3),
+            ("Lost an order (W1/W2).", "Lost an order (From the wider web: one.example.org, two.example.org).", 2),
+            ("Lost an order (W1 W2).", "Lost an order (From the wider web: one.example.org, two.example.org).", 2),
+            ("Lost an order [W1, 3].", "Lost an order (From the wider web: one.example.org, three.example.org).", 2),
+            ("Lost an order [W1 through W3].", "Lost an order (From the wider web: one.example.org, two.example.org, three.example.org).", 3),
+            ("Lost an order ( w2 ).", "Lost an order (From the wider web: two.example.org).", 1),
+            ("Lost an order (W7–W9).", "Lost an order (From the wider web).", 0),
+            ("Lost an order (two days ago, W2).", "Lost an order (two days ago, (From the wider web: two.example.org)).", 1),
+            ("W1 says it lost an order.", "(From the wider web: one.example.org) says it lost an order.", 1),
+            ("According to W1 and W2, it lost an order.", "According to (From the wider web: one.example.org, two.example.org), it lost an order.", 2),
+            ("Results in W52 (up 3%) and (FY27) are out.", "Results in W52 (up 3%) and (FY27) are out.", 0),
         ] {
             let r = ResearchRoom.mark(text, items)
             XCTAssertEqual(r.text, marked)
@@ -307,6 +322,16 @@ final class WiderSearchTests: XCTestCase {
             }
         }
         await engine.stop()
+    }
+
+    /// From the review: the kept mark is the first real id after the cut, however it is written, never a "W52" of the story.
+    func testACutKeepsTheNextRealIdNotAWordThatLooksLikeOne() {
+        let items = [Self.item("One", "https://one.example.org/a"), Self.item("Two", "https://two.example.org/b")]
+        for (text, kept) in [("Lost an order in W52 of the year (W1–W2).", "Lost an… (W1–W2)"), ("Lost an order, says W2.", "Lost an… W2"),
+                             ("Lost an order in W52.", "Lost an…"), ("Lost an (W1 and W2) order.", "Lost an… (W1 and W2)"), ("Short [W1].", "Short… [W1]")] {
+            XCTAssertEqual(ResearchRoom.cut(text, 8, items), kept)
+        }
+        XCTAssertEqual(ResearchRoom.cut("Won [W1].", 9, items), "Won [W1].")
     }
 
     /// From the self-check: a dropped site stays out when its address is tucked inside another one (Google's Indian

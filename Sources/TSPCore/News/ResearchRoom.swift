@@ -196,7 +196,7 @@ public struct ResearchRoom: Sendable {
         }
         // The app, not Claude, names the site of each point taken from the wider web, so it can't pass for a trusted one.
         // The answer is cut to its length first, so a cut never takes a mark away.
-        let marked = Self.mark(Self.cut(texts.joined().trimmingCharacters(in: .whitespacesAndNewlines), cutShort ? 2900 : 3000), outside.items)
+        let marked = Self.mark(Self.cut(texts.joined().trimmingCharacters(in: .whitespacesAndNewlines), cutShort ? 2900 : 3000, outside.items), outside.items)
         // Each source once, the ones the answer cites first; links only to web pages. Every wider web story the answer
         // uses keeps its link, however many pages are cited.
         var seen = Set<String>()
@@ -212,12 +212,16 @@ public struct ResearchRoom: Sendable {
         return Finding(answer: text, sources: sources, searches: searched, sent: sent, widerNote: outside.note)
     }
 
-    /// A wider web id, or several, as the room may write them: "[W2]", "[W1, W3]", "[W1; W2]", "[W1-W3]" or "(W2)".
-    static let ids = #"(?:\[[^\[\]]*\b[Ww]\d+\b[^\[\]]*\]|\([Ww]\d+(?:[\s,;&-]+[Ww]\d+)*\))"#
+    /// What may stand between two ids.
+    private static let joined = #"(?:\s|[,;&+/\-‐‑‒–—−]|\b(?:to|and|or|through)\b)+"#
+
+    /// A wider web id, or several, however the room writes them: "[W2]", "[W1; W3]", "(W1–W3)", "(W1 and W2)", or with no
+    /// brackets at all. It is asked for "[W2]", but a point written another way must not lose its mark.
+    static let ids = #"(?:\[[^\[\]]*\b[Ww]\d+\b[^\[\]]*\]|\(\s*[Ww]\d+(?:"# + joined + #"[Ww]?\d+)*\s*\)|\bW\d+(?:"# + joined + #"W\d+)*\b)"#
 
     /// The answer's first `most` letters. When that cuts a line short, the mark that follows on the same line is kept, so
     /// the last point still says where it came from.
-    static func cut(_ text: String, _ most: Int) -> String {
+    static func cut(_ text: String, _ most: Int, _ items: [WiderSearch.Item]) -> String {
         guard text.count > most else { return text }
         var end = text.index(text.startIndex, offsetBy: most)
         // Never inside a mark.
@@ -226,9 +230,15 @@ public struct ResearchRoom: Sendable {
             if r.upperBound > end { end = r.lowerBound }
             from = r.upperBound
         }
-        let line = text[end...].prefix { !$0.isNewline }
-        let mark = line.range(of: "(?:\(ids)\\s*)+", options: .regularExpression).map { " " + line[$0].trimmingCharacters(in: .whitespaces) }
-        return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines) + "…" + (mark ?? "")
+        let line = String(text[end...].prefix { !$0.isNewline })
+        // The first id that names an item, or that stands in brackets; a "W52" of the story is passed over.
+        var kept = "", at = line.startIndex
+        while kept.isEmpty, let r = line.range(of: "(?:\(ids)\\s*)+", options: .regularExpression, range: at..<line.endIndex) {
+            let found = line[r].trimmingCharacters(in: .whitespaces)
+            if mark(found, items).text != found { kept = " " + found }
+            at = r.upperBound
+        }
+        return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines) + "…" + kept
     }
 
     /// Turns each id the room wrote after a point into the site it came from, and gives the items used, in order. A point
@@ -248,19 +258,24 @@ public struct ResearchRoom: Sendable {
             var marks: [String] = []
             if !trusted.isEmpty { marks.append("(\(trusted.joined(separator: ", ")))") }
             if !wider.isEmpty { marks.append("(From the wider web: \(wider.joined(separator: ", ")))") }
-            if named.isEmpty, !items.isEmpty { marks.append("(From the wider web)") }
+            // A "W52" in plain text that names no item is a word of the story, not an id.
+            if named.isEmpty, rest[r].hasPrefix("W") { marks.append(String(rest[r])) }
+            else if named.isEmpty, !items.isEmpty { marks.append("(From the wider web)") }
             out += rest[..<r.lowerBound] + marks.joined(separator: " ")
             rest = rest[r.upperBound...]
         }
         return (out + rest, used)
     }
 
-    /// The item numbers in a mark, "W1-W3" being all three; only those from 1 to `most`.
+    /// The item numbers in a mark, "W1-W3" being all three; only those from 1 to `most`. In a mark that holds nothing but
+    /// ids, a later number may stand without its W ("[W1, 3]").
     private static func numbers(_ mark: Substring, most: Int) -> [Int] {
         var out: [Int] = []
-        for m in mark.matches(of: #/\b[Ww](\d+)\b(?:\s*(?:-|–|—|to)\s*[Ww]?(\d+)\b)?/#) {
-            guard let first = Int(m.1) else { continue }
-            let last = min(m.2.flatMap { Int($0) } ?? first, most)
+        let inner = mark.trimmingCharacters(in: CharacterSet(charactersIn: "[]() "))
+        let onlyIds = inner.range(of: #"^[Ww]\d+(?:"# + joined + #"[Ww]?\d+)*$"#, options: .regularExpression) != nil
+        for m in inner.matches(of: #/\b([Ww]?)(\d+)\b(?:\s*(?:-|‐|‑|‒|–|—|−|to|through)\s*[Ww]?(\d+)\b)?/#) {
+            guard onlyIds || !m.1.isEmpty, let first = Int(m.2) else { continue }
+            let last = min(m.3.flatMap { Int($0) } ?? first, most)
             if first >= 1, first <= last { out += (first...last).filter { !out.contains($0) } }
         }
         return out
