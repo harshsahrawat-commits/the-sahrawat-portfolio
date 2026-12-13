@@ -342,6 +342,38 @@ enum Snapshots {
                 NSApp.terminate(nil)
                 return
             }
+            if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_TITLES"] == "1" {
+                // Short chat titles, on whatever the run opened (the family's own figures in a check run, so no sample family is
+                // loaded): two chats begun in the Ask tab through the tab's own send, the list of chats in the side menu after
+                // each, then one person's figures, a narrower window and the Your Chats screen.
+                app.locked = false
+                let defaults = UserDefaults.standard
+                defaults.set("ask", forKey: "tsp.sideTab"); defaults.set(true, forKey: "tsp.needsOpen"); defaults.set(true, forKey: "tsp.chatsOpen")
+                app.screen = .home
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                for (n, question) in ["Which deposits mature in the next 90 days?", "What do we have to pay in the next month?"].enumerated() {
+                    AppState.askModel.newChat()
+                    AppState.askModel.draft = question
+                    AppState.askModel.send(with: app.assistant, pageNote: "", page: "home", person: nil) {} saved: { app.chatList += 1 }
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    capture(to: out.appendingPathComponent("titles-chat-\(n + 1).png"))
+                }
+                app.person = app.people.dropFirst().first?.id
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("titles-person.png"))
+                app.person = nil
+                if let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) {
+                    w.setContentSize(NSSize(width: 1100, height: 820))
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    capture(to: out.appendingPathComponent("titles-narrow.png"))
+                    w.setContentSize(NSSize(width: 1440, height: 900))
+                }
+                app.openChat(nil)
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                capture(to: out.appendingPathComponent("titles-your-chats.png"))
+                NSApp.terminate(nil)
+                return
+            }
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_ASK"] == "1" {
                 // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
                 // the chat at a full and a narrow width, for everyone and for one person.
