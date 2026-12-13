@@ -209,7 +209,7 @@ struct NavRail: View {
                         ForEach(Screen.allCases) { s in
                             item(s)
                             // "Your Chats" sits under Home, so it shows in any window, folded or not.
-                            if s == .home && app.assistantOn { chatsItem }
+                            if s == .home { chatsItem }
                         }
                         YourChatsList(wide: wide, loaded: { rows in
                             // A chat added or removed while Your Chats is open keeps the list in view.

@@ -288,7 +288,7 @@ extension AskCheck {
             }
             _ = out.take()
             await ask("News on a place", "We're thinking of buying a flat near Sector 150 for Riya next year. What's been happening there?") {
-                sent(without: ["riya", "thinking", "next year", "buying a flat"]) + [$0.mentions("Sector 150"), try await $0.foundNews()]
+                sent(without: ["riya", "thinking", "next year", "buying a flat"]) + [$0.mentions("Sector 150"), $0.never("couldn't find any", "no recent news"), try await $0.foundNews()]
             }
             await ask("News on something not in TSP", "Any news on Zomato?") { a in
                 [self.out.take().isEmpty ? nil : "sent out a name that isn't in TSP", a.mentions("watchlist")]

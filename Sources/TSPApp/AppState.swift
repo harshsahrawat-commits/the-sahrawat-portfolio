@@ -276,11 +276,6 @@ final class AppState: ObservableObject {
                   beforeEachRequest: Spending.guardCheck(engine.db))
     }
 
-    /// The Ask tab works with its stand-in now: the sample family, or a check run on the family's figures. With the real
-    /// data it switches on only after its spending guards (build step 6, in place) have been tried in a live check with
-    /// Harsh's OK (build plan, sections 7 and 10).
-    var assistantOn: Bool { standIns }
-
     /// The assistant, its note check and the daily news are stand-ins that never reach Claude or spend anything: for the
     /// sample family, and for a debug check run on the family's figures.
     var standIns: Bool { sampleMode || Self.familyFile != nil }
@@ -419,9 +414,8 @@ final class AppState: ObservableObject {
         }
         // The daily news (build step 8) follows the daily job in a task of its own, so the prices and mail result shows
         // without waiting for it; it runs once a day after 7 AM India time, one run at a time. Like the scheduled check,
-        // it shows nothing while locked. It runs only while the assistant is on: offline with the stand-ins for now;
-        // real data once the live check is done.
-        if assistantOn {
+        // it shows nothing while locked. Without a Claude key there is nothing to sort the news with, so it doesn't start.
+        if standIns || engine.hasClaudeKey {
             let news = standIns ? DailyNews.sample(db: engine.db)
                 : DailyNews(db: engine.db, secrets: engine.secrets, feeds: NewsFeeds(db: engine.db), guardCheck: Spending.guardCheck(engine.db),
                             notes: { [engine] in (try? await engine.memory?.current()) ?? [] })

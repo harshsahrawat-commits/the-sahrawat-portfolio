@@ -19,7 +19,7 @@ struct WatchlistView: View {
             }
             if items.isEmpty {
                 EmptyState(icon: "eye", title: "Nothing on your watchlist yet",
-                           detail: "Add a share, fund, gold or a property area you're thinking of buying. The daily news will cover it too, once that's switched on.")
+                           detail: "Add a share, fund, gold or a property area you're thinking of buying. The daily news covers it too.")
                     .tile()
             } else {
                 HStack(alignment: .top, spacing: 20) {

@@ -213,34 +213,30 @@ struct AskPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !app.assistantOn {
-                offNote
-            } else {
-                ScrollViewReader { reader in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if ask.messages.isEmpty && !ask.busy { starters }
-                            let cards = cardsAfter
-                            ForEach(shown(cards)) { m in turn(m, cards: cards) }
-                            if let q = ask.asking { asking(q) }
-                            if let p = ask.problem {
-                                Text(p).font(.small).foregroundStyle(Color.ink)
-                                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.coral.opacity(0.25)))
-                            }
-                            Color.clear.frame(height: 1).id("end")
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if ask.messages.isEmpty && !ask.busy { starters }
+                        let cards = cardsAfter
+                        ForEach(shown(cards)) { m in turn(m, cards: cards) }
+                        if let q = ask.asking { asking(q) }
+                        if let p = ask.problem {
+                            Text(p).font(.small).foregroundStyle(Color.ink)
+                                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(Color.coral.opacity(0.25)))
                         }
-                        .padding(.trailing, 4)
+                        Color.clear.frame(height: 1).id("end")
                     }
-                    .onChange(of: ask.streamed) { _, _ in reader.scrollTo("end", anchor: .bottom) }
-                    .onChange(of: ask.messages.count) { _, _ in reader.scrollTo("end", anchor: .bottom) }
+                    .padding(.trailing, 4)
                 }
-                Spacer(minLength: 0)
-                composer
+                .onChange(of: ask.streamed) { _, _ in reader.scrollTo("end", anchor: .bottom) }
+                .onChange(of: ask.messages.count) { _, _ in reader.scrollTo("end", anchor: .bottom) }
             }
+            Spacer(minLength: 0)
+            composer
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .task(id: "\(app.refresh)") { if app.assistantOn { await ask.reload(with: app.assistant) } }
+        .task(id: "\(app.refresh)") { await ask.reload(with: app.assistant) }
     }
 
     /// What Harsh sees: his questions and the assistant's words. Notes from the app and tool results stay out of view.
@@ -286,21 +282,12 @@ struct AskPanel: View {
         }
     }
 
-    var offNote: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("The assistant is almost ready").font(.tsp(16, 800))
-            Text("It switches on once its spending limits are in place, so a question can never cost more than you allow. Until then you can try it with the sample family, from Settings.")
-                .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 8)
-    }
-
     var starters: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Ask about anything in TSP").font(.tsp(16, 800))
             Text(full ? "It looks things up in your records, for everyone or for the person chosen at the top."
                       : "It knows which page you're on and whose figures are showing.").font(.small).foregroundStyle(Color.muted)
-            ForEach(["What is the family worth today?", "Which deposits mature in the next 90 days?", "Watch Example Share for me"], id: \.self) { s in
+            ForEach(["What is the family worth today?", "Which deposits mature in the next 90 days?", "What do we have to pay in the next month?"], id: \.self) { s in
                 Button { ask.draft = s; ask.draftFromNews = false } label: {
                     Text(s).font(.tsp(13.5, 650)).multilineTextAlignment(.leading)
                         .padding(.horizontal, 10).padding(.vertical, 7)
@@ -554,7 +541,7 @@ struct YourChatsList: View {
                 }
                 .padding(.horizontal, 12).padding(.top, 14)
                 .onAppear { shown() }
-                if open && app.assistantOn {
+                if open {
                     row(icon: "plus", title: "New chat", on: app.chatScreen && chatsModel.chat == nil) { app.openChat(nil) }
                     TextField("Search chats", text: $search)
                         .textFieldStyle(.plain).font(.tsp(13, 600))
@@ -570,8 +557,6 @@ struct YourChatsList: View {
                             row(icon: "doc", title: h.title ?? "Chat", detail: h.snippet, on: false) { app.openChat(h.chatId) }
                         }
                     }
-                } else if open {
-                    Text("Your chats show here once the assistant is on.").font(.small).foregroundStyle(Color.muted).padding(.horizontal, 12)
                 }
             }
             // A folded menu shows no list: its "Your Chats" item under Home opens the chats.
@@ -628,14 +613,13 @@ struct YourChatsList: View {
     }
 
     func load() async {
-        guard app.assistantOn else { chats = []; loaded(0); return }
         chats = (try? await app.assistant.chats()) ?? []
         loaded(chats.count)
     }
 
     func find() async {
         let words = search.trimmingCharacters(in: .whitespaces)
-        guard !words.isEmpty, app.assistantOn else { hits = []; return }
+        guard !words.isEmpty else { hits = []; return }
         try? await Task.sleep(nanoseconds: 250_000_000)   // waits for typing to pause
         guard !Task.isCancelled else { return }
         hits = (try? await ChatSearch.find(words, limit: 20, in: app.engine.db)) ?? []
