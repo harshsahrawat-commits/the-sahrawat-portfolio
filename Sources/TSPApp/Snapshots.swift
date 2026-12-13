@@ -345,8 +345,8 @@ enum Snapshots {
             if ProcessInfo.processInfo.environment["TSP_SNAPSHOT_TITLES"] == "1" {
                 // Short chat titles, on whatever the run opened (the family's own figures in a check run, so no sample family is
                 // loaded): two chats begun in the Ask tab through the tab's own send, each photographed in the tab and then on
-                // Your Chats, where the side menu scrolls its list of chats into view; then the list for one person's figures
-                // and in a narrower window.
+                // Your Chats, where the side menu scrolls its list of chats into view; then the list for one person's figures,
+                // a saved chat opened (its own row marked), and both again in a narrower window.
                 app.locked = false
                 let defaults = UserDefaults.standard
                 defaults.set("ask", forKey: "tsp.sideTab"); defaults.set(true, forKey: "tsp.needsOpen"); defaults.set(true, forKey: "tsp.chatsOpen")
@@ -367,10 +367,31 @@ enum Snapshots {
                 try? await Task.sleep(nanoseconds: 1_600_000_000)
                 capture(to: out.appendingPathComponent("titles-list-person.png"))
                 app.person = nil
+                // The older chat (the one with the two-line title) opened, so its own row is the marked one.
+                let saved = (try? await app.assistant.chats()) ?? []
+                if let older = saved.last {
+                    app.chatScreen = false
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    app.openChat(older.id)
+                    try? await Task.sleep(nanoseconds: 1_800_000_000)
+                    capture(to: out.appendingPathComponent("titles-open.png"))
+                }
                 if let w = NSApp.windows.first(where: { $0.isVisible && $0.sheetParent == nil }) {
                     w.setContentSize(NSSize(width: 1100, height: 820))
-                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    // The list scrolls into view only when Your Chats opens, so close it and open it again after the window shrank.
+                    app.chatScreen = false
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    app.openChat(nil)
+                    try? await Task.sleep(nanoseconds: 1_800_000_000)
                     capture(to: out.appendingPathComponent("titles-list-narrow.png"))
+                    if let older = saved.last {
+                        app.chatScreen = false
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        app.openChat(older.id)
+                        try? await Task.sleep(nanoseconds: 1_800_000_000)
+                        capture(to: out.appendingPathComponent("titles-open-narrow.png"))
+                    }
                 }
                 NSApp.terminate(nil)
                 return
