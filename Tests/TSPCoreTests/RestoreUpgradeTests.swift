@@ -195,6 +195,85 @@ final class RestoreUpgradeTests: XCTestCase {
         XCTAssertTrue(engine.memoryAvailable)
     }
 
+    // MARK: - From review round 3 of #86
+
+    /// The app quits part-way through a restore, after the backup's notes went into the change journal and before memory
+    /// was set up again. The next start finishes the clean-up, so a note forgotten since the backup leaves no trace.
+    func testQuittingDuringARestoreLeavesNoForgottenWordsAfterTheNextStart() async throws {
+        let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tspu-\(UUID().uuidString.prefix(6))", isDirectory: true))
+        addTeardownBlock { try? FileManager.default.removeItem(at: paths.root) }
+        let engine = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+        addTeardownBlock { await engine.stop() }
+        let marker = "WOMBATLANTERN" + String((0..<8).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZ".randomElement()! })
+        let note = try await XCTUnwrap(engine.memory).remember(person: nil, kind: .fact, body: "The made-up spare key is under \(marker)",
+                                                              source: "chat", by: .you, on: "2026-01-01")
+        guard case .saved(let id) = note else { return XCTFail("the made-up note wasn't saved: \(note)") }
+        let backup = paths.root.appendingPathComponent("made-up.dump")
+        try engine.server.dump(to: backup)
+        try await XCTUnwrap(engine.memory).forget(id)
+        XCTAssertEqual(try filesHolding(marker, in: paths.database), [], "forgetting cleans")
+
+        struct Quit: Error {}
+        do {
+            try await engine.restoring {
+                try engine.server.stage(from: backup)
+                engine.server.dropStaged()
+                // The app quits here: its database stops, so nothing after this can clean up.
+                engine.server.stop()
+                throw Quit()
+            }
+            XCTFail("the restore went through")
+        } catch { XCTAssertTrue(error is Quit, "\(error)") }
+        XCTAssertFalse(try filesHolding(marker, in: paths.database).isEmpty, "the words are in the change journal when the app quits")
+        await engine.stop()
+
+        let again = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await again.start()
+        addTeardownBlock { await again.stop() }
+        XCTAssertTrue(again.memoryAvailable)
+        XCTAssertEqual(try filesHolding(marker, in: paths.database), [], "the next start finishes the clean-up")
+        await again.stop()
+    }
+
+    /// Settings can close while a restore runs (the screen locks), and then its Restore button can be pressed again. The
+    /// second restore is refused before it touches anything, so the first one's separate copy is still there to swap in.
+    func testASecondRestoreIsRefusedWhileOneIsRunning() async throws {
+        let (engine, paths) = try await backupEngine()
+        _ = try await engine.store!.add("people", ["name": "Kabira Testname", "label": "Mother"], label: "made up")
+        let backup = paths.root.appendingPathComponent("made-up.dump")
+        try engine.server.dump(to: backup)
+        let image = try engine.backup.backUp(to: drive(paths))
+        try await engine.db.execute("delete from people where label = 'Mother'")
+
+        try await engine.restoring {
+            try engine.server.stage(from: backup)
+            do {
+                try await engine.restore(from: image, passphrase: "a mistyped made-up phrase")
+                XCTFail("a second restore ran")
+            } catch {
+                XCTAssertEqual(error as? Engine.RestoreError, .alreadyRestoring)
+                XCTAssertEqual(error.localizedDescription, "A restore is already running, so this one didn't start. Wait for it to finish, then try again.")
+            }
+            XCTAssertTrue(engine.server.stagedLeftOver, "the first restore's separate copy is still there")
+            XCTAssertFalse(engine.memoryAvailable, "memory stays away until the first restore ends")
+            try engine.server.swapInStaged()
+        }
+        var mother = try await engine.db.scalarInt("select count(*)::int from people where label = 'Mother'")
+        XCTAssertEqual(mother, 1, "the first restore went through")
+        XCTAssertTrue(engine.memoryAvailable)
+
+        // Once no restore is running, another can start, also after one that failed.
+        do {
+            try await engine.restore(from: image, passphrase: "a mistyped made-up phrase")
+            XCTFail("a mistyped phrase opened the backup")
+        } catch { XCTAssertNil(error as? Engine.RestoreError, "\(error)") }
+        try await engine.db.execute("delete from people where label = 'Mother'")
+        try await engine.restore(from: image, passphrase: "made-up-backup-phrase")
+        mother = try await engine.db.scalarInt("select count(*)::int from people where label = 'Mother'")
+        XCTAssertEqual(mother, 1)
+    }
+
     /// An engine on a throwaway folder with a made-up backup passphrase.
     private func backupEngine() async throws -> (Engine, AppPaths) {
         let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tspu-\(UUID().uuidString.prefix(6))", isDirectory: true))
