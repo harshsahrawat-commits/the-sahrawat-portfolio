@@ -8,7 +8,9 @@ public struct DemoAssistant: AssistantModel {
 
     /// The assistant's tools for the sample family. The money check that guards a note is a stand-in too: the Mac's own
     /// checks still refuse amounts and secrets, and nothing is sent to Claude.
-    public static var tools: [AgentTool] { Assistant.tools { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) } }
+    public static var tools: [AgentTool] {
+        Assistant.tools(check: { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) }, research: { ResearchRoom(db: $0.engine.db, call: DemoResearchCall()) })
+    }
 
     /// The money check for the sample family's memory page: the stand-in, after the Mac's own checks. `delay` makes it
     /// take that many seconds, for trying the edit box while it says "Checking…".
@@ -24,6 +26,10 @@ public struct DemoAssistant: AssistantModel {
             // A note the app refused: say so, and why.
             if answer["is_error"] == true, results.content.count == 1, question.hasPrefix("remember") {
                 return try await say("That wasn't saved: \(text) (This is the sample family's stand-in assistant, not Claude.)", onText)
+            }
+            // A news look-up for something not in TSP: offer the watchlist first, as Claude is told to.
+            if answer["is_error"] == true, text.contains("isn't in TSP yet") {
+                return try await say("That isn't in TSP yet, so I can't look up news on it. Shall I add it to your watchlist first? (This is the sample family's stand-in assistant, not Claude.)", onText)
             }
             // "Remove ... from the watchlist": after looking the watchlist up, ask to remove its first item.
             if question.contains("remove"), question.contains("watchlist"), let items = JSONValue.parse(text)?["items"]?.array,
@@ -66,6 +72,13 @@ public struct DemoAssistant: AssistantModel {
         if question.contains("deposit") || question.contains("fd") {
             return Self.use("find_records", ["kind": "deposits"], round: round)
         }
+        // "Any news on Infosys?": a look-up through the research room (its sample stand-in), with the name as typed.
+        if let range = typed.range(of: #"news (on|about|for) "#, options: [.regularExpression, .caseInsensitive]) {
+            let name = typed[range.upperBound...].split(whereSeparator: { "?.!".contains($0) }).first.map(String.init)?
+                .replacingOccurrences(of: #"\s+(this|today|lately|recently).*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            return Self.use("look_up_news", ["names": [.string(name)], "topic": "latest"], round: round)
+        }
         if question.contains("watch") {
             return Self.use("change_watchlist", ["action": "add", "kind": "share", "name": "Example Share", "code": "EXMPL.NS",
                                                  "reason": "You asked me to watch it"], round: round)
@@ -91,6 +104,10 @@ public struct DemoAssistant: AssistantModel {
     /// One plain line from a tool's answer.
     static func summary(of result: String) -> String {
         let value = JSONValue.parse(result)
+        if let answer = value?["answer"]?.string {
+            let from = (value?["sources"]?.array ?? []).compactMap { $0["title"]?.string }.joined(separator: "; ")
+            return "From a news look-up: \(answer)\(from.isEmpty ? "" : " Source: \(from).") (This is the sample family's stand-in assistant, not Claude.)"
+        }
         if value?["held"] == true, let question = value?["question"]?.string {
             return "The app is asking you below: \(question) Press Yes or No. (This is the sample family's stand-in assistant, not Claude.)"
         }
