@@ -26,7 +26,11 @@ public struct WiderSearch: Sendable {
         self.calendar = calendar
     }
 
-    struct Item: Equatable, Sendable { var title: String; var url: String; var site: String; var date: String; var excerpt: String }
+    struct Item: Equatable, Sendable {
+        var title: String; var url: String; var site: String; var date: String; var excerpt: String
+        /// Found by Firecrawl, but on one of the 15 trusted sites.
+        var trusted: Bool { WiderSearch.under(site, ResearchRoom.trustedSites) }
+    }
     struct Outcome: Equatable, Sendable {
         var items: [Item]
         /// Why the wider web wasn't searched, or not for every name; nil when it was.
@@ -40,10 +44,11 @@ public struct WiderSearch: Sendable {
     static let results = 10
 
     /// The 11 sites Harsh dropped on 2026-12-13, after each one's terms were checked, with the other addresses two of
-    /// them also use. An address under one of these (uk.finance.yahoo.com) is left out too.
+    /// them also use. An address under one of these (uk.finance.yahoo.com) is left out too, and so is all of yahoo.com,
+    /// because Yahoo serves its finance stories there as well, under the same terms.
     static let droppedSites = [
         "economictimes.indiatimes.com", "economictimes.com", "timesofindia.indiatimes.com", "timesofindia.com", "business-standard.com",
-        "moneycontrol.com", "cnbctv18.com", "financialexpress.com", "apnews.com", "cnbc.com", "reuters.com", "finance.yahoo.com", "morningstar.in",
+        "moneycontrol.com", "cnbctv18.com", "financialexpress.com", "apnews.com", "cnbc.com", "reuters.com", "yahoo.com", "morningstar.in",
     ]
 
     // MARK: The key
@@ -73,6 +78,12 @@ public struct WiderSearch: Sendable {
         try secrets.delete(service: SecretService.firecrawlKey, account: account)
     }
 
+    /// What Harsh is told when there is no key to search with: either none is saved, or the Mac didn't hand it over.
+    static func noKeyNote(saved: Bool) -> String {
+        saved ? "The wider web wasn't searched: the Mac's keychain didn't give TSP the saved Firecrawl key. Harsh can try again and press Allow if the Mac asks."
+            : "The wider web wasn't searched: it isn't set up yet. Harsh can add a Firecrawl key in Settings, under Wider web search."
+    }
+
     /// Read for each look-up and never kept.
     static func key(_ secrets: SecretStore) -> String? {
         secrets.read(service: SecretService.firecrawlKey, account: account).flatMap { $0.isEmpty ? nil : $0 }
@@ -84,7 +95,7 @@ public struct WiderSearch: Sendable {
     /// note saying the wider web wasn't searched. It stops at the first failure and keeps what came in before it.
     func search(_ names: [String], topic: ResearchRoom.Topic) async -> Outcome {
         guard let key = Self.key(secrets) else {
-            return Outcome(items: [], note: "The wider web wasn't searched: it isn't set up yet. Harsh can add a Firecrawl key in Settings, under Wider web search.")
+            return Outcome(items: [], note: Self.noKeyNote(saved: Self.hasKey(secrets)))
         }
         var items: [Item] = []
         var seen = Set<String>()
@@ -111,8 +122,16 @@ public struct WiderSearch: Sendable {
             throw error
         }
         if let used = answer["creditsUsed"]?.double, used >= 0, used < 1000 { await adjust(month, by: Int(used.rounded(.up)) - Self.creditsPerSearch) }
-        guard let news = answer["data"]?["news"]?.array else { throw WiderError.unavailable }
-        return news.compactMap(Self.item)
+        return try Self.news(answer).compactMap(Self.item)
+    }
+
+    /// The results in an answer. A search that worked and found nothing may come back with no news list at all.
+    static func news(_ answer: JSONValue) throws -> [JSONValue] {
+        guard answer["success"] != .bool(false) else { throw WiderError.unavailable }
+        let list = answer["data"]?["news"]
+        if let found = list?.array { return found }
+        guard answer["success"] == .bool(true), list == nil || list == .null, answer["data"]?.array == nil else { throw WiderError.unavailable }
+        return []
     }
 
     /// The whole request. `name` has already met the outgoing check.
@@ -121,13 +140,26 @@ public struct WiderSearch: Sendable {
          "country": "IN", "tbs": "qdr:m", "enrichment": false]
     }
 
-    /// A result worth passing on: a web page on a site that can be told and isn't one of the dropped ones. A link that
-    /// goes through Google hides its site, so it is left out.
+    /// Whether a site is one of these, or an address under one of them.
+    static func under(_ site: String, _ sites: [String]) -> Bool { sites.contains { site == $0 || site.hasSuffix("." + $0) } }
+
+    /// Whether an address hides the site its story is from: a link through Google (in any country) or an AMP copy, or one
+    /// that carries a dropped site's address inside it.
+    static func hides(_ link: String, site: String) -> Bool {
+        if under(site, ["ampproject.org"]) || site.range(of: #"(^|\.)google\.(com?\.)?[a-z]{2,3}$"#, options: .regularExpression) != nil { return true }
+        let once = link.removingPercentEncoding ?? link
+        let plain = (once.removingPercentEncoding ?? once).lowercased()
+        return droppedSites.contains {
+            plain.range(of: #"(?<![a-z0-9-])"# + NSRegularExpression.escapedPattern(for: $0) + #"(?![a-z0-9-]|\.[a-z])"#, options: .regularExpression) != nil
+        }
+    }
+
+    /// A result worth passing on: a web page on a site that can be told and isn't one of the dropped ones.
     static func item(_ r: JSONValue) -> Item? {
         guard let link = r["url"]?.string, link.count <= 500, let url = DailyNews.webURL(link), var site = url.host?.lowercased(),
               let title = r["title"]?.string.map({ tidy($0, 200) }), !title.isEmpty else { return nil }
         while site.hasSuffix(".") { site.removeLast() }
-        guard !(droppedSites + ["google.com"]).contains(where: { site == $0 || site.hasSuffix("." + $0) }) else { return nil }
+        guard !under(site, droppedSites), !hides(link, site: site) else { return nil }
         return Item(title: title, url: url.absoluteString, site: site.hasPrefix("www.") ? String(site.dropFirst(4)) : site,
                     date: tidy(r["date"]?.string ?? "", 40), excerpt: tidy(r["snippet"]?.string ?? "", 400))
     }

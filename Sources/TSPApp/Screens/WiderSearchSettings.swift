@@ -34,7 +34,7 @@ struct WiderSearchSettings: View {
                 Text("\(used.formatted()) of \(WiderSearch.monthlyCredits.formatted()) free credits used this month. Each name searched uses \(WiderSearch.creditsPerSearch). At the limit the wider search stops until the 1st, so it never costs money.")
                     .font(.small).fixedSize(horizontal: false, vertical: true)
             }
-            Text("Firecrawl gets only the name of a holding or watchlist item and the topic, such as \"results\". It never gets your words, an amount or anyone's name.")
+            Text("Firecrawl gets only the name of a holding or watchlist item (for a property area, its locality and city) and the topic, such as \"results\". It never gets your words, an amount or anyone's name.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
         }
         .task(id: app.refresh) { await load() }

@@ -139,7 +139,7 @@ final class WiderSearchTests: XCTestCase {
         XCTAssertEqual(given.map { $0["title"]?.string }, ["Kept story", "Kept too"])
         XCTAssertFalse((claude.bodies.first?.encodedString() ?? "").contains("Dropped story"))
         // Each point from the wider web is marked by the app with its site, and its link is among the sources.
-        XCTAssertEqual(finding.answer, "Made-up: an order was won (From the wider web: example.org), and more (From the wider web: notreuters.com). Nothing else .")
+        XCTAssertEqual(finding.answer, "Made-up: an order was won (From the wider web: example.org), and more (From the wider web: notreuters.com). Nothing else (From the wider web).")
         XCTAssertEqual(finding.sources.map(\.url), ["https://example.com/made-up/news", "https://www.example.org/kept", "https://notreuters.com/kept"])
         XCTAssertEqual(finding.sources.dropFirst().first?.title, "From the wider web: Kept story")
         XCTAssertNil(finding.widerNote)
@@ -267,6 +267,103 @@ final class WiderSearchTests: XCTestCase {
         XCTAssertNil(again.note)
         used = try await next.creditsUsed()
         XCTAssertEqual(used, 2)
+        await engine.stop()
+    }
+
+    static func item(_ title: String, _ url: String) -> WiderSearch.Item {
+        WiderSearch.item(["title": .string(title), "url": .string(url), "date": "2 days ago"])!
+    }
+
+    /// From the self-check: however the room writes the ids, a point from the wider web is never shown without a mark,
+    /// not even with an id that names nothing. Other square brackets are left as they are.
+    func testAPointFromTheWiderWebIsNeverLeftUnmarked() {
+        let items = [Self.item("One", "https://one.example.org/a"), Self.item("Two", "https://two.example.org/b"), Self.item("Three", "https://three.example.org/c")]
+        for (text, marked, used) in [
+            ("Lost an order [W1; W2].", "Lost an order (From the wider web: one.example.org, two.example.org).", 2),
+            ("Lost an order [W1 and W2].", "Lost an order (From the wider web: one.example.org, two.example.org).", 2),
+            ("Lost an order [W1-W3].", "Lost an order (From the wider web: one.example.org, two.example.org, three.example.org).", 3),
+            ("Lost an order [w2].", "Lost an order (From the wider web: two.example.org).", 1),
+            ("Lost an order [W7].", "Lost an order (From the wider web).", 0),
+            ("Results [Q2 FY27] are out.", "Results [Q2 FY27] are out.", 0),
+        ] {
+            let r = ResearchRoom.mark(text, items)
+            XCTAssertEqual(r.text, marked)
+            XCTAssertEqual(r.used.count, used, text)
+        }
+    }
+
+    /// From the self-check: an answer cut at its length limit keeps the mark of the point it was cut in.
+    func testALongAnswerCutShortKeepsItsMark() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        for length in [2880, 2990, 2997, 2998, 2999, 3000, 3001] {
+            for stop in ["end_turn", "max_tokens"] {
+                let long = String(repeating: "x", count: length) + " [W1]. More words after it.\nA next line [W9]."
+                let claude = ResearchRoomTests.StandIn([ResearchRoomTests.answer(long, stop: stop)])
+                let finding = try await room(engine, claude, Firecrawl(Self.oneStory)).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
+                XCTAssertTrue(finding.answer.contains("(From the wider web: example.org)"), "\(length) \(stop): \(finding.answer.suffix(80))")
+                XCTAssertTrue(finding.sources.contains { $0.url == "https://www.example.org/made-up/order" }, "\(length)")
+                XCTAssertLessThan(finding.answer.count, 3200)
+            }
+        }
+        await engine.stop()
+    }
+
+    /// From the self-check: a dropped site stays out when its address is tucked inside another one (Google's Indian
+    /// address, an AMP copy, Yahoo's other finance address), and a site that only looks similar is kept.
+    func testADroppedSiteHiddenInAnotherAddressIsLeftOut() {
+        for url in ["https://www.google.co.in/url?q=https://example.org/a", "https://news.google.com/read/abc",
+                    "https://www-moneycontrol-com.cdn.ampproject.org/c/s/www.moneycontrol.com/news/a", "https://example.org/go?to=https%3A%2F%2Fwww.reuters.com%2Fa",
+                    "https://www.yahoo.com/finance/news/a", "https://in.yahoo.com/finance/a"] {
+            XCTAssertNil(WiderSearch.item(["title": "Made up", "url": .string(url)]), url)
+        }
+        for url in ["https://notreuters.com/a", "https://www.example.org/google-results", "https://blog.google/products/a", "https://example.org/why-cnbc-matters"] {
+            XCTAssertNotNil(WiderSearch.item(["title": "Made up", "url": .string(url)]), url)
+        }
+    }
+
+    /// From the self-check: a search that finds nothing is not a failure, whichever way Firecrawl says so, and the next
+    /// name is still searched; an answer that isn't a success is a failure.
+    func testASearchThatFindsNothingIsNotAFailure() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        for empty: JSONValue in [["success": true, "data": [:], "creditsUsed": 0], ["success": true, "data": ["news": .null], "creditsUsed": 0], ["success": true, "creditsUsed": 0]] {
+            let call = Firecrawl(.success(empty), Self.oneStory)
+            let outcome = await wider(engine, call).search(["Example HDFC Mid Cap Fund", "Example Share Limited"], topic: .latest)
+            XCTAssertNil(outcome.note)
+            XCTAssertEqual(outcome.items.count, 1)
+        }
+        let failed = await wider(engine, Firecrawl(.success(["success": false, "error": "made up"]))).search(["Example Share Limited"], topic: .latest)
+        XCTAssertTrue(failed.note?.hasPrefix("The wider web search didn't run: ") ?? false, failed.note ?? "")
+        await engine.stop()
+    }
+
+    /// From the self-check: a story Firecrawl found on one of the 15 trusted sites carries that site's name, not the
+    /// wider-web mark.
+    func testAStoryFromATrustedSiteIsNotMarkedAsTheWiderWeb() {
+        let items = [Self.item("Trusted", "https://www.livemint.com/a"), Self.item("Open", "https://example.org/b")]
+        XCTAssertEqual(items.map(\.trusted), [true, false])
+        XCTAssertEqual(ResearchRoom.mark("One [W1]. Two [W2]. Both [W1, W2].", items).text,
+                       "One (livemint.com). Two (From the wider web: example.org). Both (livemint.com) (From the wider web: example.org).")
+        let given = JSONValue.parse(ResearchRoom.content(names: ["A"], topic: .latest, today: today, wider: items))?["wider_web"]?.array ?? []
+        XCTAssertEqual(given.map { $0["trusted"] }, [true, false])
+    }
+
+    /// From the self-check: when the Mac doesn't hand over a saved key, Harsh is told that, not to add one.
+    func testAKeyTheKeychainWontGiveIsNotCalledMissing() {
+        XCTAssertTrue(WiderSearch.noKeyNote(saved: false).contains("isn't set up yet"))
+        XCTAssertEqual(WiderSearch.noKeyNote(saved: true), "The wider web wasn't searched: the Mac's keychain didn't give TSP the saved Firecrawl key. Harsh can try again and press Allow if the Mac asks.")
+    }
+
+    /// From the self-check: every wider-web story an answer uses has its link, however many trusted pages it cites.
+    func testTheWiderWebLinksAreNotCrowdedOut() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let citations: [JSONValue] = (1...12).map { ["type": "web_search_result_location", "url": .string("https://example.com/cited/\($0)"), "title": "Cited"] }
+        let claude = ResearchRoomTests.StandIn([["stop_reason": "end_turn", "content": [["type": "text", "text": "Made up [W1].", "citations": .array(citations)]], "usage": [:]]])
+        let finding = try await room(engine, claude, Firecrawl(Self.oneStory)).lookUp(names: ["Example Share Limited"], topic: .latest, today: today)
+        XCTAssertEqual(finding.sources.count, 8)
+        XCTAssertEqual(finding.sources.last?.url, "https://www.example.org/made-up/order")
         await engine.stop()
     }
 

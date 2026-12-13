@@ -36,6 +36,7 @@ All secrets live only in the Mac keychain, typed in by Harsh:
 | Keychain item | What |
 |---|---|
 | `finance-platform-claude-key` | Claude API key (added with the Terminal command in Settings) |
+| `tsp.firecrawl-key` | Firecrawl key for the wider web part of a news look-up (Settings, Wider web search) |
 | `tsp.google-client` | Google desktop sign-in client ID and secret |
 | `tsp.mail` | Gmail sign-in passes and the Yahoo app password, one per mailbox |
 | `tsp.pdf-password` | Statement passwords, saved by name |
@@ -54,7 +55,7 @@ self-made "TSP Signing", otherwise for this Mac only. If a certificate is there 
 and the script shows codesign's error.
 
 Keychain boxes after an update: macOS asks once for each keychain item the new build opens (the Claude key, each
-mailbox, the PDF passwords, the backup passphrase, Google sign-in); choose "Always Allow" each time. With "TSP Signing" or no certificate, it asks again
+mailbox, the PDF passwords, the backup passphrase, Google sign-in, the Firecrawl key); choose "Always Allow" each time. With "TSP Signing" or no certificate, it asks again
 after every update that changes the code: macOS ties "Always Allow" to that exact build unless the certificate is
 Apple-issued (tested 2026-11-12). With the "Apple Development" certificate (made 2026-11-12), the first build signed
 with it asks once per item; later updates are expected not to ask again, which the second such update will confirm.
