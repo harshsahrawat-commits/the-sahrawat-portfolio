@@ -238,6 +238,26 @@ final class ChatTitleTests: XCTestCase {
         XCTAssertTrue(call.bodies.isEmpty)
     }
 
+    /// ... and one stopped while the spending check is still running, which then passes, sends nothing either.
+    func testAQuestionStoppedDuringTheSpendingCheckSendsNoTitleRequest() async throws {
+        let t = try TestDatabase(); defer { t.close() }
+        let id = try await chat(t)
+        let call = StandInCall(answer(#"{"title": "Flat near Sector 150"}"#))
+        let gate = Gate()
+        let titler = ChatTitler(call: call, db: t.db, guardCheck: { await gate.pass() })
+        let running = Task { await titler.title(chat: id, firstQuestion: Self.flat) }
+        try await gate.untilHeld()
+        running.cancel()
+        gate.release()
+        let title = await running.value
+        XCTAssertNil(title)
+        XCTAssertTrue(call.bodies.isEmpty)
+        let kept = try await titleOf(t, id)
+        XCTAssertEqual(kept, Assistant.title(for: Self.flat))
+        let rows = try await costs(t)
+        XCTAssertTrue(rows.isEmpty, "nothing was sent, so nothing was spent")
+    }
+
     // MARK: When the Ask tab asks for a title
 
     /// A real assistant on a throwaway engine whose answers are made up, with the title call stood in for.
