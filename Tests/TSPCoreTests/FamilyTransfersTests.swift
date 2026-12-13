@@ -305,6 +305,43 @@ final class FamilyTransfersTests: XCTestCase {
         try await adds("out", "2026-12", mother, to: 0)
     }
 
+    /// Check 5: ""UPI/RAMU SWEEPER" and "PAID TO SELF HELP GROUP" stay spending; "AUTO SWEEP" and "SELF TRANSFER" are
+    /// transfers" (issue #130), when the statement is read and after the check that follows.
+    func testTransferWordsCountOnlyAsWholeWords() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "UPI/RAMU SWEEPER/CLEANING", 2_000, "out"),
+            ("2026-12-04", "UPI/PAID TO SELF HELP GROUP", 700, "out"),
+            ("2026-12-05", "AUTO SWEEP TO FD", 50_000, "out"),
+            ("2026-12-06", "SELF TRANSFER TO OWN ACCOUNT", 9_000, "out"),
+        ])
+        try await marks(["UPI/RAMU SWEEPER/CLEANING": false, "UPI/PAID TO SELF HELP GROUP": false,
+                         "AUTO SWEEP TO FD": true, "SELF TRANSFER TO OWN ACCOUNT": true])
+        for words in ["AUTO SWEEP TO FD", "SELF TRANSFER TO OWN ACCOUNT"] {
+            let v20 = try await saved(words)?.category
+            XCTAssertEqual(v20, "Transfer", words)
+        }
+        try await adds("out", "2026-12", mother, to: 2_700)
+        XCTAssertFalse(Importer.looksLikeTransfer("UPI/RAMU SWEEPER/CLEANING"))
+        XCTAssertFalse(Importer.looksLikeTransfer("UPI/PAID TO SELF HELP GROUP"))
+        XCTAssertTrue(Importer.looksLikeTransfer("AUTO SWEEP"))
+        XCTAssertTrue(Importer.looksLikeTransfer("IMPS-SELF TRANSFER-123"))
+        XCTAssertTrue(Importer.looksLikeTransfer("TRF TO OWN A/C"))
+    }
+
+    /// "Self and sweep words run together still count": "AUTOSWEEP", "SWEEPOUT" and "IMPS/SELFTRANSFER" are transfers;
+    /// "SWEEPERS" is not.
+    func testTransferWordsRunTogetherStillCount() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "AUTOSWEEP TO TD 1234", 50_000, "out"),
+            ("2026-12-04", "SWEEPOUT TO FD", 20_000, "out"),
+            ("2026-12-05", "IMPS/SELFTRANSFER/123", 9_000, "out"),
+            ("2026-12-06", "UPI/MADE UP SWEEPERS/CLEANING", 1_000, "out"),
+        ])
+        try await marks(["AUTOSWEEP TO TD 1234": true, "SWEEPOUT TO FD": true, "IMPS/SELFTRANSFER/123": true,
+                         "UPI/MADE UP SWEEPERS/CLEANING": false])
+        try await adds("out", "2026-12", mother, to: 1_000)
+    }
+
     /// "One X before an account's last four digits is not its number": "UPI/TAX1111" is not the sister's account.
     func testOneXBeforeFourDigitsIsNotAnAccountNumber() async throws {
         try await addAccounts()
