@@ -414,6 +414,7 @@ final class AppState: ObservableObject {
         Task {
             guard let item = await DailyNews.item(engine.db, id: id) else { return }
             Self.askModel.draft = "About this news from \(item.source): \"\(item.title)\". "
+            Self.askModel.draftFromNews = true
             UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
@@ -427,6 +428,7 @@ final class AppState: ObservableObject {
                 return
             }
             Self.askModel.draft = LookAgain.askDraft(note.body)
+            Self.askModel.draftFromNews = false
             UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
