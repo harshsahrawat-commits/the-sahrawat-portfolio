@@ -99,6 +99,11 @@ a few dollars) with Haiku, Sonnet and Fable, scores every answer against the kno
 its re-reads) and writes a plain report to `~/Library/Application Support/TSP/model-tests`. `--full` reads every sample
 file. Running it from the app means macOS asks about the Claude key for this app only.
 
+**Ask live check.** The same way, with `--ask-check`: about 45 questions with known answers to the real assistant, real news
+look-ups and one daily news run, on the made-up sample family only. It costs about $1.50 and stops at $7. `--only news` (or
+`figures`, `changes`, `notes`, `tricks`) runs one group. Run it, with Harsh's OK, after a change to the assistant's
+instructions or tools.
+
 A debug build can open straight on the sample family in a throwaway folder:
 
 ```bash

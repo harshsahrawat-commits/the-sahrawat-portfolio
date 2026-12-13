@@ -147,6 +147,7 @@ final class ResearchRoomTests: XCTestCase {
         XCTAssertEqual(call.asked.count, 2)
         let open = ResearchRoom.trustedSites.filter { !closed.contains($0) }
         XCTAssertEqual(call.asked.last, open + open)
+        XCTAssertEqual(finding.closedSites, closed, "and the answer can say which weren't searched")
 
         let none = Closed(ResearchRoom.trustedSites)
         do {

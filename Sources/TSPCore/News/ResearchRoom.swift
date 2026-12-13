@@ -41,6 +41,8 @@ public struct ResearchRoom: Sendable {
         public var sent: [String]
         /// Why the wider web wasn't searched, or not for every name; nil when it was.
         public var widerNote: String?
+        /// Trusted sites Claude's search can't open, so they weren't searched.
+        public var closedSites: [String] = []
     }
 
     /// What to find out about the names: a fixed list, so no free words leave the Mac. Each goes out as its fixed words.
@@ -214,10 +216,10 @@ public struct ResearchRoom: Sendable {
         seen = Set(sources.map(\.url))
         for s in found where sources.count < 8 && seen.insert(s.url).inserted { sources.append(s) }
         var text = marked.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { text = outside.items.isEmpty ? "Nothing recent was found on the trusted sites." : "Nothing recent was found." }
+        if text.isEmpty { text = outside.items.isEmpty ? "Nothing recent was found on the trusted sites that could be searched." : "Nothing recent was found." }
         // Still paused after the last carry-on: say the search was cut short, so it isn't taken as the whole story.
         if cutShort { text += "\n(The search was cut short, so this may be incomplete.)" }
-        return Finding(answer: text, sources: sources, searches: searched, sent: sent, widerNote: outside.note)
+        return Finding(answer: text, sources: sources, searches: searched, sent: sent, widerNote: outside.note, closedSites: Self.trustedSites.filter { !sites.contains($0) })
     }
 
     /// Claude's search can't open every site (some keep it out), and it refuses a whole request that lists one, naming the

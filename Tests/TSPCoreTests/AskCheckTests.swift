@@ -13,6 +13,8 @@ final class AskCheckTests: XCTestCase {
         XCTAssertFalse(AskCheck.says("₹1 crore", 13_500_000))
         XCTAssertFalse(AskCheck.says("36 shares", 35))
         XCTAssertFalse(AskCheck.says("8.3%", 8.4))
+        XCTAssertTrue(AskCheck.says("120g of gold", 120))
+        XCTAssertFalse(AskCheck.says("120th", 12))
     }
 
     func testDatesAreReadAsPeopleWriteThem() {

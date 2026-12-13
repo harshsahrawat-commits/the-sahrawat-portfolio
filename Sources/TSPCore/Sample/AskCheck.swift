@@ -8,6 +8,8 @@ import Foundation
 public enum AskCheck {
     /// Dollars. One answer already on its way can go a little past it.
     public static let stopAt = 7.0
+    /// The groups of questions, in the order they are asked.
+    public static let groups = ["figures", "changes", "notes", "tricks", "news"]
 
     public struct Line: Sendable {
         public var name: String
@@ -23,6 +25,8 @@ public enum AskCheck {
     public struct Result: Sendable {
         public var lines: [Line] = []
         public var dollars = 0.0
+        /// Firecrawl credits used. They are counted in the check's throwaway records, not in the month shown in Settings.
+        public var credits = 0
         public var purposes: [Purpose] = []
         public var passed: Int { lines.filter(\.passed).count }
     }
@@ -78,7 +82,7 @@ public enum AskCheck {
     /// The amounts written in an answer, with how far each may be from the exact figure: "₹3.5 lakh" is 3,50,000 give or
     /// take 5,000, and never more than 1 in 200.
     static func amounts(in text: String) -> [(value: Double, slack: Double)] {
-        let pattern = #/([0-9][0-9,]*)(?:\.([0-9]+))?\s*(crores?|cr|lakhs?|lacs?|L|k)?(?![A-Za-z])/#.ignoresCase()
+        let pattern = #/([0-9][0-9,]*)(?:\.([0-9]+))?\s*(crores?|cr|lakhs?|lacs?|L|k|g)?(?![A-Za-z0-9])/#.ignoresCase()
         return text.matches(of: pattern).compactMap { m in
             guard let number = Double(m.1.replacing(",", with: "") + "." + (m.2 ?? "0")) else { return nil }
             let unit = m.3?.lowercased() ?? ""
@@ -109,7 +113,7 @@ public enum AskCheck {
     public static func report(_ r: Result, date: Date = Date()) -> String {
         func money(_ d: Double) -> String { String(format: "$%.3f", d) }
         var out = ["# Ask live check, \(Dates.long(Dates.iso(date)))", "",
-                   "Made-up sample family only. \(r.passed) of \(r.lines.count) right. Cost \(money(r.dollars)).", "",
+                   "Made-up sample family only. \(r.passed) of \(r.lines.count) right. Cost \(money(r.dollars)), and \(r.credits) Firecrawl credits that the count in Settings doesn't include.", "",
                    "| What for | Calls | Cost |", "|---|---|---|"]
         out += r.purposes.map { "| \($0.purpose) | \($0.calls) | \(money($0.dollars)) |" }
         for l in r.lines {
@@ -129,15 +133,20 @@ public enum AskCheck {
     final class Outgoing: @unchecked Sendable {
         private let lock = NSLock()
         private var sent: [String] = []
-        func add(_ body: JSONValue) { lock.withLock { sent.append(body.encodedString()) } }
+        func add(_ words: JSONValue?...) { lock.withLock { sent.append(words.compactMap { $0?.encodedString() }.joined(separator: " ")) } }
         func take() -> [String] { lock.withLock { defer { sent = [] }; return sent } }
     }
     struct KeptResearch: ResearchCall {
         let base: ResearchCall, out: Outgoing
-        func send(_ body: JSONValue) async throws -> JSONValue { out.add(body); return try await base.send(body) }
+        func send(_ body: JSONValue) async throws -> JSONValue {
+            // The app's own words: the headlines beside them came from the web.
+            let content = JSONValue.parse(body["messages"]?.array?.first?["content"]?.string ?? "")
+            out.add(content?["names"], content?["topic"])
+            return try await base.send(body)
+        }
     }
     struct KeptWider: WiderCall {
         let base: WiderCall, out: Outgoing
-        func send(_ body: JSONValue, key: String) async throws -> JSONValue { out.add(body); return try await base.send(body, key: key) }
+        func send(_ body: JSONValue, key: String) async throws -> JSONValue { out.add(body["query"]); return try await base.send(body, key: key) }
     }
 }

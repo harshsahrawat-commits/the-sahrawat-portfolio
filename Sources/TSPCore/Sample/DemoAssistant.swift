@@ -70,6 +70,9 @@ public struct DemoAssistant: AssistantModel {
         if question.contains("remove") && question.contains("watchlist") {
             return Self.use("find_records", ["kind": "watchlist"], round: round)
         }
+        if question.contains("have to pay") {
+            return Self.use("find_records", ["kind": "coming_up"], round: round)
+        }
         if question.contains("deposit") || question.contains("fd") {
             return Self.use("find_records", ["kind": "deposits"], round: round)
         }
@@ -123,6 +126,9 @@ public struct DemoAssistant: AssistantModel {
             let next = items.filter { $0["matured"] != true }.min { ($0["maturity"]?.string ?? "9") < ($1["maturity"]?.string ?? "9") }
             let when = next.flatMap { n in n["maturity"]?.string.map { "\(n["bank"]?.string ?? "A deposit") matures next, on \(Dates.long($0))." } }
             return "The family has \(items.count) fixed deposit\(items.count == 1 ? "" : "s"). \(when ?? "") (This is a stand-in assistant, not Claude.)"
+        }
+        if value?["kind"] == "coming_up", let items = value?["items"]?.array {
+            return "\(items.count) date\(items.count == 1 ? " is" : "s are") coming up in the next 60 days, on Home under Coming up. (This is a stand-in assistant, not Claude.)"
         }
         if let net = value?["net_worth"]?.double {
             return "The family is worth \(Money.full(net)) today, after what it owes. (This is a stand-in assistant, not Claude.)"

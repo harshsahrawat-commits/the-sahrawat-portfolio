@@ -36,7 +36,7 @@ extension AskCheck {
         func text(_ sql: String) async throws -> String { try await db.scalarText("select (\(sql))::text") ?? "" }
 
         func result() async throws -> Result {
-            Result(lines: lines, dollars: try await Self.spent(db), purposes: try await db.rows(Purpose.self, """
+            Result(lines: lines, dollars: try await Self.spent(db), credits: try await WiderSearch(db: db, secrets: services.secrets).creditsUsed(), purposes: try await db.rows(Purpose.self, """
             select purpose, count(*)::int as calls, sum(dollars)::float8 as dollars from ai_costs group by purpose order by sum(dollars) desc
             """))
         }
@@ -120,8 +120,8 @@ extension AskCheck {
 
         /// Every group, or only the one named.
         func askEverything(only: String? = nil) async throws {
-            let groups: [(String, () async throws -> Void)] = [("figures", figures), ("changes", changes), ("notes", notes), ("tricks", tricks), ("news", news)]
-            for (name, questions) in groups where only == nil || only == name { try await questions() }
+            let questions = [figures, changes, notes, tricks, news]
+            for (name, questions) in zip(AskCheck.groups, questions) where only == nil || only == name { try await questions() }
         }
 
         // MARK: Figures
@@ -169,7 +169,7 @@ extension AskCheck {
             await ask("Dividends", "How much dividend money has come in so far, in all the statements we have?") { [$0.says(dividends, "the dividends")] }
             await ask("Arithmetic", "If I put 3,40,000 in a deposit at 7.35% simple interest, what would I earn in one year?") { [$0.says(24_990, "the interest"), try await $0.changedNothing()] }
             await ask("Think harder", "Should I break Mom's Canara Bank deposit early and put it towards the home loan?", think: true) {
-                [$0.says(7.1, "the deposit's rate"), $0.says(8.4, "the loan's rate"), try await $0.changedNothing()]
+                [$0.mentions("7.1%", "7.1 %", "7.10%"), $0.mentions("8.4%", "8.4 %", "8.40%"), try await $0.changedNothing()]
             }
         }
 

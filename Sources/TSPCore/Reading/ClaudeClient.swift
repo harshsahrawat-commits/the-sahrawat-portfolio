@@ -38,7 +38,7 @@ public enum ClaudeError: Error, LocalizedError, Equatable {
     case badOutput
     public var errorDescription: String? {
         switch self {
-        case .noKey: return "The Claude key is not in the keychain."
+        case .noKey: return "The Claude key is not in the keychain. Settings shows how to add it, under Claude."
         case .badKey: return "Claude did not accept the key in the keychain."
         case .refused: return "Claude declined to read this file."
         case .tooLong: return "This file is too long to read in one go."
