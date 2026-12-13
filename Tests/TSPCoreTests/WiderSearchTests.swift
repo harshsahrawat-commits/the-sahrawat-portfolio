@@ -344,6 +344,7 @@ final class WiderSearchTests: XCTestCase {
             ("Won [10 Dec – W99].", "Won (From the wider web).", []),
             ("Won [Mint, W1–W3].", "Won [Mint, \(label(1, 2, 3))].", [1, 2, 3]),
             ("Won [W1,3].", "Won \(label(1, 3)).", [1, 3]), ("Won (W1,2).", "Won \(label(1, 2)).", [1, 2]),
+            ("Won [W3, 1].", "Won \(label(3, 1)).", [3, 1]), ("Won [W3, 0].", "Won [\(label(3)), 0].", [3]),
             ("Won [W1;3].", "Won \(label(1, 3)).", [1, 3]), ("Won [W10-W12, W2].", "Won \(label(10, 11, 12, 2)).", [10, 11, 12, 2]),
             ("It won, says W1\nW2 reports a loss.", "It won, says \(label(1))\n\(label(2)) reports a loss.", [1, 2]),
             ("It won, says W1 -\nW3 reports a loss.", "It won, says \(label(1)) -\n\(label(3)) reports a loss.", [1, 3]),

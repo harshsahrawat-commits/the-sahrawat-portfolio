@@ -277,23 +277,22 @@ public struct ResearchRoom: Sendable {
     }
 
     /// The item numbers in a list of ids, "W1-W3" being all three; only those from 1 to `most`. Nil when it isn't only a
-    /// list: a number without its W counts only in "W1-3" or after a comma, "and" or the like, and only when it carries on
-    /// upwards within the items, so a date such as "5/10" or a year is never read as a story.
+    /// list: a number without its W counts only in "W1-3" or after a comma, "and" or the like, and only when it is one
+    /// of the items, so a date such as "5/10" or a year is never read as a story.
     private static func numbers(_ text: Substring, most: Int) -> [Int]? {
         guard text.range(of: "^\(list)$", options: .regularExpression) != nil else { return nil }
-        var out: [Int] = [], before = 0, at = text.startIndex
+        var out: [Int] = [], at = text.startIndex
         // No word boundaries here: Swift's treat "1,3" as one number.
         for m in text.matches(of: #/([Ww]?)(\d+)(?:[ \t]*(?:[-‐‑‒–—−]|to|through)[ \t]*([Ww]?)(\d+))?/#) {
             let first = Int(m.2) ?? .max, last = m.4.map { Int($0) ?? .max } ?? first
             if m.1.isEmpty {
                 let gap = text[at..<m.range.lowerBound].trimmingCharacters(in: .whitespaces)
-                guard m.4 == nil, first > before, first <= most, [",", ";", "&", "+", "and", "or", ", and", ", or"].contains(gap) else { return nil }
+                guard m.4 == nil, first >= 1, first <= most, [",", ";", "&", "+", "and", "or", ", and", ", or"].contains(gap) else { return nil }
             } else if m.3?.isEmpty == true {
                 guard last > first, last <= most else { return nil }
             }
             let low = max(min(first, last), 1), high = min(max(first, last), most)
             if low <= high { out += (low...high).filter { !out.contains($0) } }
-            before = last
             at = m.range.upperBound
         }
         return out
