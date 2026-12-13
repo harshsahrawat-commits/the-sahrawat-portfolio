@@ -1,0 +1,22 @@
+# The morning run: the whole "Checks" workflow, once each day on main at 7:00 AM
+# India time (cron 30 1 * * *, in UTC), journeys included. It lives in its own file so
+# that GitHub switching off a quiet repository's scheduled workflows (after 60 days with
+# no activity) can stop only this run and never the three required pull request
+# checks. If it stops, enable it again under Actions, "Morning run". GitHub starts a
+# scheduled run a few minutes late when it is busy and always reads the default branch.
+# A failing morning run is never re-run until it passes (working rules, "Checks before
+# code"); scripts/test-morning-run.sh keeps this file as described.
+name: Morning run
+
+on:
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    uses: ./.github/workflows/checks.yml
