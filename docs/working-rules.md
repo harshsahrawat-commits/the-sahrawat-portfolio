@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-11 at be64f8e
+verified: 2026-12-13 at aaa3406
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -72,6 +72,9 @@ The owner is a product manager, an electrical engineer fluent with AI, not a cod
 - **One test per check, written first.** Name it by the check's sentence, run it, see it fail, then build until it passes. A bug fix starts with a test that fails on the code as it stands.
 - **Never change an expected answer to make a test pass.** A check that looks wrong goes to the owner as a question; a product choice the owner has not made is asked, not guessed.
 - **A test that sometimes fails is never skipped, slowed with a pause or rerun until it passes.** Find the cause, or take it to the owner as a question. The reason: the owner reads only passed or failed, and a rerun until green hides a real bug (the owner, 8 December 2026, after Anthropic's Claude Code team).
+- **Test a change the way a real user would.** When a change affects what a person sees or does, use it in a real browser before merging, signed in as each kind of user it touches, and say in the pull request what you did.
+- **Keep a short list of named user journeys as a standing check.** Each journey is one test titled by its scene, such as "A customer refunds an order and the owner sees it". Its steps are plain sentences, and its expected answers come from decisions already recorded. A new flow adds a step to a journey, or a new journey, in the same pull request, and a bug that slipped past review gets a journey step or a test that would have caught it.
+- **The journeys run on every pull request and once each morning on `main`,** and a failing journey is never retried until it passes. The reason: separate pieces can each pass their own tests and still break what a person does across them, and the morning run points at whatever merged overnight.
 - **Every pull request lists what it checked in plain sentences, each with passed or failed,** so the owner can read what the code does without reading code.
 - The reason: when the agent that writes the code also writes the expected answers, its tests copy the code, mistakes included.
 
