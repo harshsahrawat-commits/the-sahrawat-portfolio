@@ -111,7 +111,7 @@ struct TransactionList: View {
                     if t.notSure { NotSureBadge() }
                     Text(t.description).font(.tsp(13, 600)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
-                    if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = t.category { Chip(text: c, size: 11) }
+                    if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = FamilyTransfers.shown(t.category) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
                         .font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -131,7 +131,7 @@ struct CategoryMenu: View {
         let options = (transaction.direction == "in" ? Categorizer.incomeCategories : Categorizer.spendingCategories) + ["Transfer"]
         Menu {
             ForEach(options, id: \.self) { c in
-                Button(c) {
+                Button(FamilyTransfers.shown(c) ?? c) {
                     app.perform("Saved. Similar ones changed too.") {
                         _ = try await app.engine.setCategory(transaction: transaction, category: c, rememberSimilar: true)
                     }
@@ -139,7 +139,7 @@ struct CategoryMenu: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(transaction.category ?? "Other").font(.tsp(11.5, 800))
+                Text(FamilyTransfers.shown(transaction.category) ?? "Other").font(.tsp(11.5, 800))
                 if transaction.categoryBy == "guess" { Text("?").font(.tsp(11.5, 800)) }
             }
             .padding(.horizontal, 8).padding(.vertical, 2)

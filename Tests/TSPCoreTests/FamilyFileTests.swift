@@ -271,10 +271,13 @@ final class FamilyFileTests: XCTestCase {
         XCTAssertEqual(spent.last?.total ?? 0, 700, accuracy: 0.001)
     }
 
-    /// Money one person sends to another's account shows up twice in the file, once going out and once coming in. The
-    /// app's pair check finds the two rows by the other person's name, with no SELF words, and marks both as a transfer,
-    /// so the money is neither spending nor income, whatever it was for: rent paid to someone in the family is a transfer
-    /// too (Harsh, 13 December 2026). The next day's pair check leaves it all as it is.
+    /// Money one person sends to another's account shows up twice in the file, once going out and once coming in. Each row
+    /// is told by its own words, the other person's name, with no SELF words, and both are marked as a transfer, so the
+    /// money is neither spending nor income, whatever it was for: rent paid to someone in the family is a transfer too
+    /// (Harsh, 13 December 2026). Rows are never paired by amount and date (Harsh, 13 December 2026: "We don't always
+    /// have to guess based on that X amount entered on this account and then, on the same day, X amount left"), so
+    /// "NEFT FROM USHA", with a first name only, could be anyone called Usha: it stays income until Harsh files it as a
+    /// transfer. The next day's check leaves it all as it is.
     func testMoneyBetweenTwoPeoplesAccountsIsATransferOnBothSides() async throws {
         try write(#"""
         {"format": "tsp-family-file-1",
@@ -290,25 +293,26 @@ final class FamilyFileTests: XCTestCase {
         """#)
         func checkPaired(_ when: String) async throws {
             let rows = try await engine.store.transactions(person: nil)
-            for words in ["NEFT TO KAVI EXAMPLE", "NEFT FROM USHA", "NEFT TO KAVI EXAMPLE FOR RENT", "NEFT FROM USHA EXAMPLE"] {
+            for words in ["NEFT TO KAVI EXAMPLE", "NEFT TO KAVI EXAMPLE FOR RENT", "NEFT FROM USHA EXAMPLE"] {
                 let row = rows.first { $0.description == words }
                 XCTAssertEqual(row?.isTransfer, true, "\(words), \(when)")
                 XCTAssertEqual(row?.category, "Transfer", "\(words), \(when)")
             }
             XCTAssertEqual(rows.first { $0.description == "UPI/SWIGGY/ORDER" }?.isTransfer, false, when)
-            // Spending is only the food; nothing came in from outside the family.
+            XCTAssertEqual(rows.first { $0.description == "NEFT FROM USHA" }?.isTransfer, false, "a first name alone, \(when)")
+            // Spending is only the food; the only money in is the row that names no one in full.
             let spent = try await engine.store.categoryTotals(direction: "out", month: "2026-11", person: nil)
             XCTAssertEqual(spent.map(\.total).reduce(0, +), 500, accuracy: 0.001, when)
             let earned = try await engine.store.categoryTotals(direction: "in", month: "2026-11", person: nil)
-            XCTAssertEqual(earned.map(\.total).reduce(0, +), 0, accuracy: 0.001, when)
+            XCTAssertEqual(earned.map(\.total).reduce(0, +), 10000, accuracy: 0.001, when)
         }
 
-        // Loading the file pairs them on its own.
+        // Loading the file marks them on its own.
         _ = try await FamilyFile.load(file, into: engine)
         try await checkPaired("straight after loading")
-        // The daily work runs the same pair check again, and it changes nothing.
+        // The daily work runs the same check again, and it changes nothing.
         try await engine.markTransfers()
-        try await checkPaired("after the next day's pair check")
+        try await checkPaired("after the next day's check")
     }
 
     /// A check run on the family's figures reads no file and asks for no Claude key, so it never calls Claude; the real

@@ -172,8 +172,9 @@ public enum FamilyFile {
                         // Money moved between the family's own accounts is a transfer, kept out of income and spending, and
                         // its category is "Transfer": as everywhere in the app, the flag and the category go together. The
                         // app decides, as it does for a read statement: a row is a transfer when its category is "Transfer"
-                        // or its words say so, and the pair check below finds the rest (Harsh, 13 December 2026: money moved
-                        // between the family's accounts is always a transfer). The file sets no is_transfer of its own; only
+                        // or its words say so, and the check below finds the rows that name another family member or account
+                        // (Harsh, 13 December 2026: money moved between the family's accounts is always a transfer, told by
+                        // the row's own words, never by pairing amounts). The file sets no is_transfer of its own; only
                         // a category marked as Harsh's own ("category_by": "you") decides alone, as it does in the app.
                         if let given = v["category"], !given.isNull, given.string == nil { throw problem("\(at) has a category that isn't words.") }
                         if v["is_transfer"] != nil {
@@ -215,7 +216,7 @@ public enum FamilyFile {
             }
         }
 
-        // Money moved between the family's own accounts is a transfer, not income or spending.
+        // Money moved between the family's own accounts is a transfer, not income or spending: each row by its own words.
         try? await engine.markTransfers()
         // The papers give no net worth history, so the past year's line is made up, ending at today's total from the file.
         try await SampleHousehold.netWorthHistory(engine, today: today, people: people)

@@ -286,6 +286,38 @@ struct JourneyTests {
             #expect(try await home.netWorth(nil) == 151_500)
         }
     }
+
+    // MARK: Money moved between the family
+
+    @Test("Mom sends Harsh money: it shows as transferred money between family members and counts as neither her spending nor his income")
+    func momSendsHarshMoney() async throws {
+        try await Household.run { home in
+            // Mom's December statement arrives first: her pension, groceries, and money she sent Harsh.
+            try await home.read("mom-sbi-december.pdf", Papers.momSendsMoney.printed, answer: Papers.momsBankAnswer(Papers.momSendsMoney))
+            let sent = try #require(try await home.row("NEFT TO HARSH TESTKUMAR"))
+            #expect(sent.isTransfer)
+            #expect(FamilyTransfers.shown(sent.category) == "Transferred money between family members")
+            // Her spending is the groceries alone and her income the pension alone, before Harsh's statement is in TSP.
+            #expect(try await home.flow("out", "2026-12", home.mom) == 1_500)
+            #expect(try await home.flow("in", "2026-12", home.mom) == 25_000)
+            #expect(try await home.flow("in", "2026-12", home.harsh) == 0)
+
+            // Harsh's statement arrives: the money from Mom, her name cut short by his bank, and the same amount from a
+            // friend on the same day. Each row is told by its own words, never paired by amount.
+            try await home.read("harsh-kotak-december.pdf", Papers.harshGetsMoney.printed, answer: Papers.harshsBankAnswer(Papers.harshGetsMoney))
+            #expect(try await home.row("NEFT CR/MEERA TESTKU/SBIN/family")?.isTransfer == true)
+            #expect(try await home.row("UPI/CR/RAMU KUMAR/okaxis")?.isTransfer == false)
+            #expect(try await home.flow("in", "2026-12", home.harsh) == 10_000, "the friend's money is Harsh's income")
+
+            // Everyone's Spending and Income count the money from outside the family once; the move between them, never.
+            #expect(try await home.flow("out", "2026-12", nil) == 1_500)
+            #expect(try await home.flow("in", "2026-12", nil) == 35_000)
+            // Net worth is the two balances: the move changes where the money is, not how much the family has.
+            #expect(try await home.netWorth(nil) == 116_500)
+            #expect(try await home.netWorth(home.mom) == 76_500)
+            #expect(try await home.netWorth(home.harsh) == 40_000)
+        }
+    }
 }
 
 // MARK: - The household the journeys run in
@@ -380,6 +412,16 @@ final class Household: @unchecked Sendable {
         try await engine.store.batches().first { $0.label == label }
     }
 
+    /// A bank row by its words, as the account pages list it.
+    func row(_ words: String) async throws -> BankTransaction? {
+        try await engine.store.transactions(person: nil).first { $0.description == words }
+    }
+
+    /// What the Spending ("out") or Income ("in") page adds up for one month, for everyone (nil) or one person.
+    func flow(_ direction: String, _ month: String, _ person: Int?) async throws -> Double {
+        try await engine.store.categoryTotals(direction: direction, month: month, person: person).map(\.total).reduce(0, +)
+    }
+
     /// The cards of one kind waiting in Needs you.
     func cards(_ kind: NeedsYou.Kind) async throws -> [NeedsYou] {
         await engine.needsYou().filter { $0.kind == kind }
@@ -453,6 +495,44 @@ enum Papers {
                          ["02/12/2026 PENSION CREDIT 25,000.00 Cr 88,000.00",
                           "05/12/2026 UPI/RENT/okaxis 12,000.00 Dr 76,000.00",
                           "Page 1 of 2"], "74,500.00"))
+
+    /// Mom's December: her pension, groceries, and money she sends Harsh.
+    static let momSendsMoney = Statement(
+        start: "2026-12-01", end: "2026-12-31", opening: 63_000, closing: 76_500,
+        rows: [Row(date: "2026-12-02", text: "PENSION CREDIT", amount: 25_000, direction: "in", after: 88_000),
+               Row(date: "2026-12-05", text: "NEFT TO HARSH TESTKUMAR", amount: 10_000, direction: "out", after: 78_000),
+               Row(date: "2026-12-11", text: "POS GROCERY STORE", amount: 1_500, direction: "out", after: 76_500)],
+        printed: lines("01/12/2026 to 31/12/2026", "63,000.00",
+                         ["02/12/2026 PENSION CREDIT 25,000.00 Cr 88,000.00",
+                          "05/12/2026 NEFT TO HARSH TESTKUMAR 10,000.00 Dr 78,000.00",
+                          "11/12/2026 POS GROCERY STORE 1,500.00 Dr 76,500.00"], "76,500.00"))
+
+    static let harshsAccount = "000011112222"   // on scripts/made-up-values.txt
+
+    /// Harsh's December: the money from Mom, her name cut short by his bank, and the same amount from a friend that day.
+    static let harshGetsMoney = Statement(
+        start: "2026-12-01", end: "2026-12-31", opening: 20_000, closing: 40_000,
+        rows: [Row(date: "2026-12-05", text: "NEFT CR/MEERA TESTKU/SBIN/family", amount: 10_000, direction: "in", after: 30_000),
+               Row(date: "2026-12-05", text: "UPI/CR/RAMU KUMAR/okaxis", amount: 10_000, direction: "in", after: 40_000)],
+        printed: ["Kotak Mahindra Bank", "Statement of Account", "Customer Name : HARSH TESTKUMAR", "Account No: \(harshsAccount)",
+                  "Period: 01/12/2026 to 31/12/2026", "Opening Balance 20,000.00",
+                  "05/12/2026 NEFT CR/MEERA TESTKU/SBIN/family 10,000.00 Cr 30,000.00",
+                  "05/12/2026 UPI/CR/RAMU KUMAR/okaxis 10,000.00 Cr 40,000.00", "Closing Balance 40,000.00"])
+
+    /// What Claude returns for Harsh's statement.
+    static func harshsBankAnswer(_ s: Statement) -> JSONValue {
+        [
+            "doc_type": "bank_statement", "institution": "Kotak Mahindra Bank", "holder": "HARSH TESTKUMAR",
+            "statement_date": .string(s.end), "period_start": .string(s.start), "period_end": .string(s.end), "statement_total": nil,
+            "accounts": [["ref": .string(harshsAccount), "kind": "bank", "institution": "Kotak Mahindra Bank", "name": "Savings",
+                          "holder": "HARSH TESTKUMAR", "opening_balance": .number(s.opening), "closing_balance": .number(s.closing), "currency": "INR"]],
+            "transactions": .array(s.rows.map { r -> JSONValue in
+                ["account_ref": .string(harshsAccount), "date": .string(r.date), "description": .string(r.text), "amount": .number(r.amount),
+                 "direction": .string(r.direction), "balance_after": .number(r.after), "ref": nil]
+            }),
+            "holdings": [], "investment_transactions": [], "fixed_deposits": [], "insurance_policies": [], "loans": [], "ppf_accounts": [], "unsure": [],
+        ]
+    }
 
     /// What Claude returns for one of Mom's statements. `misreadLastRowAs` makes the quicker model's mistake.
     static func momsBankAnswer(_ s: Statement, misreadLastRowAs misread: Double? = nil) -> JSONValue {

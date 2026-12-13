@@ -198,7 +198,10 @@ public struct Importer {
                 continue
             }
             let cat = categorizer.categorize(description: description, direction: direction)
-            let transfer = Self.looksLikeTransfer(description)
+            // A category Harsh chose for rows like this decides alone, and his "Transfer" marks the row as one too, so it
+            // stays out of spending and income (issue #124); otherwise the row's own words decide. Rows naming another
+            // family member or account are marked after reading (Engine.markTransfers).
+            let transfer = cat.by == "you" ? cat.category == "Transfer" : Self.looksLikeTransfer(description)
             let text = try await tx.jsonText("""
             with ins as (
               insert into transactions(account_id, date, description, amount, direction, balance_after, ref, category, category_by, is_transfer, dedup_key, source_doc_id)
@@ -206,7 +209,7 @@ public struct Importer {
               on conflict (dedup_key) do nothing returning id)
             select to_json((select id from ins))::text
             """, [.int(accountId), .text(date), .text(description), .double(amount), .text(direction), .opt(balance), .opt(ref),
-                  .text(transfer ? "Transfer" : cat.category), .text(transfer ? "rule" : cat.by), .bool(transfer), .text(key), .opt(documentId)])
+                  .text(transfer ? "Transfer" : cat.category), .text(transfer && cat.by != "you" ? "rule" : cat.by), .bool(transfer), .text(key), .opt(documentId)])
             let newId = Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
             if newId == nil { summary.duplicates += 1 } else { summary.transactions += 1 }
             byAccount[accountId, default: []].append((newId, amount, direction, balance))
@@ -654,8 +657,19 @@ public struct Importer {
         return true
     }
 
+    /// The words a bank prints when money moves to the holder's own account, each as whole words in this order.
+    static let transferWords: [[String]] = [["SELF", "TRANSFER"], ["OWN", "ACCOUNT"], ["TO", "SELF"], ["SELF", "A", "C"],
+                                            ["OWN", "A", "C"], ["TRF", "TO", "OWN"], ["SWEEP"]]
+
+    /// Whether a row's words say the money moved to the holder's own account. Whole words only (issue #130), so
+    /// "UPI/RAMU SWEEPER" isn't a sweep, and "PAID TO SELF HELP GROUP" is a payment to a group, not to the holder.
     static func looksLikeTransfer(_ description: String) -> Bool {
-        let u = description.uppercased()
-        return ["SELF TRANSFER", "OWN ACCOUNT", "TO SELF", "SELF A/C", "TRF TO OWN", "SWEEP"].contains { u.contains($0) }
+        let said = FamilyTransfers.words(description)
+        return transferWords.contains { phrase in
+            said.indices.contains { i in
+                guard i + phrase.count <= said.count, Array(said[i..<(i + phrase.count)]) == phrase else { return false }
+                return !(phrase == ["TO", "SELF"] && i + 2 < said.count && said[i + 2] == "HELP")
+            }
+        }
     }
 }
