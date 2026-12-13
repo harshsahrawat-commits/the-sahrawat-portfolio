@@ -35,6 +35,14 @@ public enum FamilyFile {
 
     static func problem(_ text: String) -> DatabaseError { .message("The family file: \(text)") }
 
+    /// The reader for a check run on the family's figures. It reads nothing, so a check never sends a file to Claude or
+    /// spends anything, and the app asks for no Claude key; reading is checked on the sample family's made-up files.
+    public struct NoReading: ReadingModel {
+        public static let refusal = "In a check on the family's figures, files aren't read. Reading is checked on the sample family's made-up files."
+        public init() {}
+        public func extract(system: String, user: String, schema: JSONValue) async throws -> JSONValue { throw DatabaseError.message(Self.refusal) }
+    }
+
     /// Reads and checks the file's outline. Every problem is said in plain words, with where it is.
     public static func read(_ url: URL) throws -> [String: JSONValue] {
         guard let data = try? Data(contentsOf: url) else { throw problem("nothing could be read at \(url.path).") }
@@ -46,8 +54,10 @@ public enum FamilyFile {
     }
 
     /// Fills an empty throwaway database from the file in one batch of the change history, so History lists it and
-    /// Undo can take it back. Statement rows are sorted by the app's own categorizer and transfer check, as when a
-    /// statement is read. A database that already has people is left as it is (nil), so a check run keeps its changes.
+    /// Undo can take its records back. The dollar rates and the made-up net worth line stay outside the history, as the
+    /// app keeps prices and its daily net worth. Statement rows are sorted by the app's own categorizer and transfer
+    /// check, as when a statement is read, and every date is read the way a statement's are (day before month). A
+    /// database that already has people is left as it is (nil), so a check run keeps its changes.
     @discardableResult
     public static func load(_ url: URL, into engine: Engine, today: Date = Date(), real: AppPaths = .standard()) async throws -> Summary? {
         guard !engine.isSample, allowed(engine.paths, real: real) else {
@@ -64,17 +74,25 @@ public enum FamilyFile {
         _ = try await db.batch("The family's figures for checks, from the family file", source: "setup") { tx in
             var refs: [String: [String: Int]] = [:]
             var keys: Set<String> = []
-            var columns: [String: Set<String>] = [:]
-            // A name the table doesn't have is refused in plain words before the database sees the row.
+            var columns: [String: [String: String]] = [:]
+            // A name the table doesn't have is refused in plain words before the database sees the row, and a date is
+            // read as a statement's is: "05/11/2026" is 5 November, never the database's own month-first reading.
             func save(_ table: String, _ values: [String: JSONValue], at place: String) async throws -> Int {
-                struct Column: Decodable { let name: String }
+                struct Column: Decodable { let name: String; let type: String }
                 if columns[table] == nil {
-                    columns[table] = Set(try await tx.rows(Column.self, """
-                    select column_name::text as name from information_schema.columns where table_schema = current_schema() and table_name = $1
-                    """, [.text(table)]).map(\.name))
+                    columns[table] = Dictionary(uniqueKeysWithValues: try await tx.rows(Column.self, """
+                    select column_name::text as name, data_type::text as type from information_schema.columns
+                    where table_schema = current_schema() and table_name = $1
+                    """, [.text(table)]).map { ($0.name, $0.type) })
                 }
-                let unknown = Set(values.keys).subtracting(columns[table] ?? []).sorted()
+                let known = columns[table] ?? [:]
+                let unknown = values.keys.filter { known[$0] == nil }.sorted()
                 guard unknown.isEmpty else { throw problem("\(place) has \(unknown.joined(separator: ", ")), which \(table) doesn't have.") }
+                var values = values
+                for (key, value) in values where known[key] == "date" && !value.isNull {
+                    guard let date = value.string.flatMap(Dates.normalize) else { throw problem("\(place) has a \(key) that isn't a date.") }
+                    values[key] = .string(date)
+                }
                 do { return try await tx.insert(table, values) } catch { throw problem("\(place) couldn't be saved (\(error.localizedDescription)).") }
             }
             // Ids are the database's own: the file links items by ref.
@@ -135,12 +153,13 @@ public enum FamilyFile {
                         v["account_id"] = .number(Double(id))
                         v["date"] = .string(date)
                         v["amount"] = .number(amount)
+                        // Money moved between the family's own accounts is a transfer, whatever category the file gives.
+                        let transfer = v["is_transfer"]?.bool ?? Importer.looksLikeTransfer(description)
+                        v["is_transfer"] = .bool(transfer)
                         if v["category"] == nil {
-                            let transfer = Importer.looksLikeTransfer(description)
                             let sorted = categorizer.categorize(description: description, direction: direction)
                             v["category"] = .string(transfer ? "Transfer" : sorted.category)
                             v["category_by"] = .string(transfer ? "rule" : sorted.by)
-                            v["is_transfer"] = .bool(transfer)
                         }
                         // The same key a read statement gives its rows, so reading that statement in a check finds them saved.
                         let tail = v["balance_after"]?.double.map { "b" + Importer.r2($0) } ?? v["ref"]?.string.map { "r" + Importer.norm($0) }

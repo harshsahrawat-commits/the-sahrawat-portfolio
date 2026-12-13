@@ -116,8 +116,10 @@ final class AppState: ObservableObject {
 
     static func makeEngine(sample: Bool) -> Engine {
         if sample { return SampleHousehold.engine(paths: samplePaths) }
-        // A debug run on a throwaway folder never reads the real keychain.
-        return throwaway != nil ? Engine(paths: realPaths, secrets: MemorySecretStore()) : Engine(paths: realPaths)
+        // A debug run on a throwaway folder never reads the real keychain, and a check on the family's figures reads no files.
+        guard throwaway != nil else { return Engine(paths: realPaths) }
+        let reader: ReadingModel? = familyFile != nil ? FamilyFile.NoReading() : nil
+        return Engine(paths: realPaths, secrets: MemorySecretStore(), model: reader)
     }
 
     func start() async {

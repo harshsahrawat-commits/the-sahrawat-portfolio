@@ -85,25 +85,33 @@ final class FamilyFileTests: XCTestCase {
         XCTAssertEqual(flat?.name, "Flat (made up)")
         let loans = try await engine.store.loans(person: mother)
         XCTAssertEqual(loans.first?.propertyId, flat?.id)
-        XCTAssertEqual(try await count("select count(*) from property_owners where person_id = \(mother) and share = 100"), 1)
-        XCTAssertEqual(try await engine.store.fixedDeposits(person: mother).count, 1)
-        XCTAssertEqual(try await engine.store.insurance(person: people[0].id).count, 1)
+        let owners = try await count("select count(*) from property_owners where person_id = \(mother) and share = 100")
+        XCTAssertEqual(owners, 1)
+        let deposits = try await engine.store.fixedDeposits(person: mother)
+        XCTAssertEqual(deposits.count, 1)
+        let policies = try await engine.store.insurance(person: people[0].id)
+        XCTAssertEqual(policies.count, 1)
 
-        // One batch in the change history holds every record, so History shows it and Undo can take it back.
-        XCTAssertEqual(try await count("select count(*) from batches where label = 'The family''s figures for checks, from the family file' and source = 'setup'"), 1)
-        XCTAssertEqual(try await count("""
+        // One batch in the change history holds every record, so History shows it and Undo can take the records back.
+        let batches = try await count("select count(*) from batches where label = 'The family''s figures for checks, from the family file' and source = 'setup'")
+        XCTAssertEqual(batches, 1)
+        let logged = try await count("""
         select count(*) from change_log c join batches b on b.id = c.batch_id
         where b.source = 'setup' and c.table_name in ('people', 'properties', 'property_owners', 'accounts', 'balances', 'transactions',
                                                       'fixed_deposits', 'loans', 'insurance_policies')
-        """), 3 + 1 + 1 + 1 + 1 + 4 + 1 + 1 + 1)
-        XCTAssertEqual(try await count("select count(*) from fx_rates where pair = 'USDINR' and source = 'family file'"), 1)
-        XCTAssertGreaterThan(try await count("select count(*) from networth_daily"), 0)
+        """)
+        XCTAssertEqual(logged, 3 + 1 + 1 + 1 + 1 + 4 + 1 + 1 + 1)
+        let rates = try await count("select count(*) from fx_rates where pair = 'USDINR' and source = 'family file'")
+        XCTAssertEqual(rates, 1)
+        let history = try await count("select count(*) from networth_daily")
+        XCTAssertGreaterThan(history, 0)
 
         // A second start finds the family already there and changes nothing, so a check keeps what it did.
         let again = try await FamilyFile.load(file, into: engine)
         XCTAssertNil(again)
-        XCTAssertEqual(try await count("select count(*) from people"), 3)
-        XCTAssertEqual(try await count("select count(*) from transactions"), 4)
+        let peopleAgain = try await count("select count(*) from people"), rowsAgain = try await count("select count(*) from transactions")
+        XCTAssertEqual(peopleAgain, 3)
+        XCTAssertEqual(rowsAgain, 4)
     }
 
     func testTheFamilysFiguresNeverGoIntoTheRealDataFolder() async throws {
@@ -121,7 +129,8 @@ final class FamilyFileTests: XCTestCase {
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("only go into a throwaway folder"), error.localizedDescription)
         }
-        XCTAssertEqual(try await count("select count(*) from people"), 0)
+        let saved = try await count("select count(*) from people")
+        XCTAssertEqual(saved, 0)
     }
 
     func testOnlyACheckRunOnAThrowawayFolderAsksForTheFamilyFile() {
@@ -161,5 +170,69 @@ final class FamilyFileTests: XCTestCase {
         try await refused(start + #""loans": [{"person_id": 1, "lender": "X", "kind": "home"}]}"#, "loans, item 1 gives person_id")
         try await refused(start + #""accounts": [{"person": "mother", "kind": "bank", "institution": "X", "transactions": [{"date": "2026-11-01", "amount": 0, "direction": "in", "description": "Y"}]}]}"#,
                           "accounts, item 1, statement row 1 needs a date, an amount above zero")
+        try await refused(start + #""fixed_deposits": [{"person": "mother", "bank": "X", "principal": 1000, "rate": 6, "start_date": "31/02/2026"}]}"#,
+                          "fixed_deposits, item 1 has a start_date that isn't a date")
+    }
+
+    /// A date in the file is read the way a statement's is, day before month: "05/11/2026" is 5 November 2026, not 11 May.
+    func testADateWrittenDayFirstIsReadTheIndianWay() async throws {
+        try write(#"""
+        {"format": "tsp-family-file-1",
+         "people": [{"ref": "mother", "name": "Usha Example", "label": "Mother"}],
+         "accounts": [{"ref": "savings", "person": "mother", "kind": "bank", "institution": "Made-up Bank",
+                       "balances": [{"as_of": "05/11/2026", "amount": 1000}, {"as_of": "2026-10-20", "amount": 900}]}],
+         "fixed_deposits": [{"person": "mother", "bank": "Made-up Bank", "principal": 100000, "rate": 6.5, "start_date": "01/02/2026"}]}
+        """#)
+        _ = try await FamilyFile.load(file, into: engine)
+        let balance = try await count("select count(*) from balances where as_of = '2026-11-05'")
+        XCTAssertEqual(balance, 1)
+        let deposit = try await count("select count(*) from fixed_deposits where start_date = '2026-02-01'")
+        XCTAssertEqual(deposit, 1)
+        let people = try await engine.store.people()
+        let mother = try XCTUnwrap(people.first).id
+        let banks = try await engine.store.bankAccounts(person: mother)
+        XCTAssertEqual(banks.first?.balance ?? 0, 1000, accuracy: 0.001, "the newest balance shows")
+    }
+
+    /// Money moved between the family's own accounts counts as a transfer even when the file gives the row a category.
+    func testAMoveBetweenOwnAccountsIsATransferEvenWithACategoryGiven() async throws {
+        try write(#"""
+        {"format": "tsp-family-file-1",
+         "people": [{"ref": "mother", "name": "Usha Example", "label": "Mother"}],
+         "accounts": [{"ref": "savings", "person": "mother", "kind": "bank", "institution": "Made-up Bank", "transactions": [
+           {"date": "2026-11-05", "description": "SELF TRANSFER TO OWN ACCOUNT", "amount": 24500, "direction": "out", "category": "Transfer"},
+           {"date": "2026-11-06", "description": "MADE-UP SHOP", "amount": 99, "direction": "out", "category": "Home", "category_by": "you"}]}]}
+        """#)
+        _ = try await FamilyFile.load(file, into: engine)
+        let rows = try await engine.store.transactions(person: nil)
+        XCTAssertEqual(rows.first { $0.description == "SELF TRANSFER TO OWN ACCOUNT" }?.isTransfer, true)
+        XCTAssertEqual(rows.first { $0.description == "SELF TRANSFER TO OWN ACCOUNT" }?.category, "Transfer")
+        XCTAssertEqual(rows.first { $0.description == "MADE-UP SHOP" }?.isTransfer, false)
+    }
+
+    /// A check run on the family's figures reads no file and asks for no Claude key, so it never calls Claude; the real
+    /// app with no key still asks for one.
+    func testACheckOnTheFamilysFiguresReadsNoFileAndAsksForNoKey() async throws {
+        let checkRoot = URL(fileURLWithPath: "/tmp/tspf-\(UUID().uuidString.prefix(6))-check", isDirectory: true)
+        let check = Engine(paths: AppPaths(root: checkRoot), secrets: MemorySecretStore(), model: FamilyFile.NoReading())
+        try await check.start()
+        defer { Task { await check.stop(); try? FileManager.default.removeItem(at: checkRoot) } }
+        try write(Self.madeUp)
+        _ = try await FamilyFile.load(file, into: check)
+        let needs = await check.needsYou()
+        XCTAssertFalse(needs.contains { $0.kind == .key }, "\(needs.map(\.title))")
+
+        let paper = checkRoot.appendingPathComponent("statement.pdf")
+        try PipelineTests.makePDF(PipelineTests.statementLines, to: paper)
+        let read = await check.upload([paper])
+        guard case .failed(let message) = read.first?.outcome else { return XCTFail("a file was read: \(String(describing: read.first?.outcome))") }
+        XCTAssertTrue(message.contains("files aren't read"), message)
+
+        let realRoot = URL(fileURLWithPath: "/tmp/tspf-\(UUID().uuidString.prefix(6))-real", isDirectory: true)
+        let real = Engine(paths: AppPaths(root: realRoot), secrets: MemorySecretStore())
+        try await real.start()
+        defer { Task { await real.stop(); try? FileManager.default.removeItem(at: realRoot) } }
+        let realNeeds = await real.needsYou()
+        XCTAssertTrue(realNeeds.contains { $0.kind == .key }, "the real app with no key asks for one")
     }
 }

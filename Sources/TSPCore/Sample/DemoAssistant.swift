@@ -1,8 +1,9 @@
 import Foundation
 
-/// The assistant's stand-in for the made-up sample family: it answers from a short script on the Mac and never reaches
-/// Claude, so the Ask tab can be tried, and checked, without a key and without spending anything. It looks things up
-/// with the real read tools and makes real changes with the real change tools, on the sample family's own records.
+/// The assistant's stand-in for the made-up sample family and for checks on the family's own figures (FamilyFile): it
+/// answers from a short script on the Mac and never reaches Claude, so the Ask tab can be tried, and checked, without a
+/// key and without spending anything. It looks things up with the real read tools and makes real changes with the real
+/// change tools, on the records open in that run, so its words name no particular family.
 public struct DemoAssistant: AssistantModel {
     public init() {}
 
@@ -23,7 +24,7 @@ public struct DemoAssistant: AssistantModel {
             let text = answer["content"]?.string ?? ""
             // A note the app refused: say so, and why.
             if answer["is_error"] == true, results.content.count == 1, question.hasPrefix("remember") {
-                return try await say("That wasn't saved: \(text) (This is the sample family's stand-in assistant, not Claude.)", onText)
+                return try await say("That wasn't saved: \(text) (This is a stand-in assistant, not Claude.)", onText)
             }
             // "Remove ... from the watchlist": after looking the watchlist up, ask to remove its first item.
             if question.contains("remove"), question.contains("watchlist"), let items = JSONValue.parse(text)?["items"]?.array,
@@ -36,7 +37,7 @@ public struct DemoAssistant: AssistantModel {
         // A typed "yes" or "no" on its own: the app's question is answered with its buttons, not in words.
         let words = question.split { !$0.isLetter }.joined(separator: " ")
         if ["yes", "no", "ok", "okay", "haan", "sure", "yes please", "yes do it", "go ahead", "no thanks"].contains(words) {
-            return try await say("To answer the app's question, press Yes or No on its card. Typing here doesn't change anything. (This is the sample family's stand-in assistant, not Claude.)", onText)
+            return try await say("To answer the app's question, press Yes or No on its card. Typing here doesn't change anything. (This is a stand-in assistant, not Claude.)", onText)
         }
         // A question that starts "Remember (that) ..." saves what follows as a note; "remember" elsewhere is an ordinary
         // question. The match is made in the question as typed, so the cut is always in the right place.
@@ -92,23 +93,23 @@ public struct DemoAssistant: AssistantModel {
     static func summary(of result: String) -> String {
         let value = JSONValue.parse(result)
         if value?["held"] == true, let question = value?["question"]?.string {
-            return "The app is asking you below: \(question) Press Yes or No. (This is the sample family's stand-in assistant, not Claude.)"
+            return "The app is asking you below: \(question) Press Yes or No. (This is a stand-in assistant, not Claude.)"
         }
         if value?["saved"] == true {
-            return "I've noted that. You can see it below. (This is the sample family's stand-in assistant, not Claude.)"
+            return "I've noted that. You can see it below. (This is a stand-in assistant, not Claude.)"
         }
         if value?["changed"] == true, let what = value?["what"]?.string {
-            return "Done. \(what) You can undo it with the button below. (This is the sample family's stand-in assistant, not Claude.)"
+            return "Done. \(what) You can undo it with the button below. (This is a stand-in assistant, not Claude.)"
         }
         if value?["kind"] == "deposits", let items = value?["items"]?.array {
             let next = items.filter { $0["matured"] != true }.min { ($0["maturity"]?.string ?? "9") < ($1["maturity"]?.string ?? "9") }
             let when = next.flatMap { n in n["maturity"]?.string.map { "\(n["bank"]?.string ?? "A deposit") matures next, on \(Dates.long($0))." } }
-            return "The sample family has \(items.count) fixed deposit\(items.count == 1 ? "" : "s"). \(when ?? "") (This is the sample family's stand-in assistant, not Claude.)"
+            return "The family has \(items.count) fixed deposit\(items.count == 1 ? "" : "s"). \(when ?? "") (This is a stand-in assistant, not Claude.)"
         }
         if let net = value?["net_worth"]?.double {
-            return "The sample family is worth \(Money.full(net)) today, after what it owes. (This is the sample family's stand-in assistant, not Claude.)"
+            return "The family is worth \(Money.full(net)) today, after what it owes. (This is a stand-in assistant, not Claude.)"
         }
-        return "I looked that up, but I'm only the sample family's stand-in, so I can't say more."
+        return "I looked that up, but I'm only a stand-in, so I can't say more."
     }
 }
 

@@ -7,14 +7,10 @@ import TSPCore
 /// The app captures only its own window, so no screen-recording permission is involved.
 @MainActor
 enum Snapshots {
-    /// The data a set of screenshots is taken on: the family's figures in a check run on the family file, otherwise the
-    /// made-up sample family.
-    static func openCheckData(_ app: AppState) async {
-        if !app.sampleMode && AppState.familyFile == nil { await app.showSample() }
-    }
-
     static func runIfRequested(_ app: AppState) {
-        // Only ever photographs a throwaway folder (made-up data, or a copy of the family's figures), never the real data.
+        // Only ever photographs a throwaway folder (made-up data, or a check run's copy of the family's figures), never the
+        // real data. The scenes below are written for the made-up sample family, so they open it; the set of screens at the
+        // end is taken on whatever the run opened.
         guard let dir = ProcessInfo.processInfo.environment["TSP_SNAPSHOT_DIR"], AppState.throwaway != nil else { return }
         let out = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -28,7 +24,7 @@ enum Snapshots {
                 // The memory page with the sample family and made-up notes: the list, a filter, a search, an edit, a fix,
                 // a refused edit and a removal, each through the page's own model, as its buttons do.
                 app.locked = false
-                await openCheckData(app)
+                if !app.sampleMode { await app.showSample() }
                 app.screen = .memory
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 let model = AppState.memoryModel, page = app.memoryPage
@@ -98,7 +94,7 @@ enum Snapshots {
                 // The edit box while a slow stand-in check runs (TSP_SLOW_CHECK seconds): Cancel, the close button, another
                 // note's box opened meanwhile, and a normal save. Save, Cancel and close are pressed with clicks in the box.
                 app.locked = false
-                await openCheckData(app)
+                if !app.sampleMode { await app.showSample() }
                 app.screen = .memory
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 let env = ProcessInfo.processInfo.environment
@@ -196,7 +192,7 @@ enum Snapshots {
                 // and one person, narrow, on a property with no notes, and in a fund's window; each link pressed with a
                 // click in the app's own window.
                 app.locked = false
-                await openCheckData(app)
+                if !app.sampleMode { await app.showSample() }
                 let env = ProcessInfo.processInfo.environment
                 let props = (try? await app.store.properties()) ?? []
                 let fund = try? await app.store.holdings(kinds: Portfolio.fundKinds, person: nil).first
@@ -350,7 +346,7 @@ enum Snapshots {
                 // The Ask tab with the sample family: a question that saves a note, through the tab's own send, then
                 // the chat at a full and a narrow width, for everyone and for one person.
                 app.locked = false
-                await openCheckData(app)
+                if !app.sampleMode { await app.showSample() }
                 UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
                 UserDefaults.standard.set(true, forKey: "tsp.needsOpen")
                 app.screen = .home
