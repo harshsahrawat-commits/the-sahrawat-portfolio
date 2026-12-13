@@ -19,7 +19,7 @@ struct WiderSearchSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("When you ask for news, TSP searches 15 trusted sites. With a Firecrawl key it searches the rest of the web too, and marks what came from there.")
+            Text("When you ask for news, TSP searches 15 trusted sites. With a Firecrawl key it also searches news from the rest of the web, and marks what came from there.")
                 .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 if hasKey { DoneBadge(); Text("The Firecrawl key is in the keychain. It is never shown.").font(.small) }
