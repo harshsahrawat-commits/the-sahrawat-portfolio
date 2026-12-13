@@ -56,32 +56,76 @@ final class RestoreSwapTests: XCTestCase {
     /// An older version of the app ran the two renames separately, so it could stop between them (the app quit, the Mac
     /// shut down, or the second rename failed), leaving today's data under its before-restore name and nothing under the
     /// live one. The next start puts it back instead of opening on an empty database, so nothing is left under that
-    /// name for the next restore to delete.
+    /// name for the next restore to delete. Both ways a start can find it: the database server stopped with the Mac, or
+    /// still running because the app quit without stopping it.
     func testStartingAfterARestoreStoppedHalfWayBringsTodaysDataBack() async throws {
+        for way in ["the Mac shut down", "the app quit and left the database server running"] {
+            let (engine, paths) = try await halfWaySwap()
+            if way == "the Mac shut down" { await engine.stop() } else { await engine.db.close() }
+
+            let again = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+            try await again.start()
+            addTeardownBlock { await again.stop() }
+            let sister = try await again.db.scalarInt("select count(*)::int from people where label = 'Sister'")
+            let mother = try await again.db.scalarInt("select count(*)::int from people where label = 'Mother'")
+            XCTAssertEqual(sister, 1, "\(way): today's data came back, not an empty database and not the backup")
+            XCTAssertEqual(mother, 1, way)
+            let before = try await again.db.scalarInt("select count(*)::int from pg_database where datname = $1",
+                                                      [.text(engine.server.databaseName + "_before_restore")])
+            XCTAssertEqual(before, 0, "\(way): nothing is left under the before-restore name for the next restore to delete")
+            XCTAssertTrue(again.memoryAvailable, way)
+            await again.stop()
+        }
+    }
+
+    /// When the server can't say whether today's data is waiting under its before-restore name (here the database it is
+    /// asked through is missing), the start stops instead of opening on a new, empty database that the next restore would
+    /// then swap over the real one. Once the server can answer again, the next start puts today's data back.
+    func testAStartThatCantTellWhereTodaysDataIsStopsInsteadOfStartingEmpty() async throws {
+        let (engine, paths) = try await halfWaySwap()
+        let name = engine.server.databaseName
+        let template = DB(socketPath: engine.server.socketPath, user: engine.server.user, database: "template1")
+        try await template.execute("drop database postgres with (force)")
+        await template.close()
+        await engine.stop()
+
+        let again = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+        addTeardownBlock { await again.stop() }
+        do {
+            try await again.start()
+            XCTFail("the app started without knowing where today's data was")
+        } catch {}
+        let check = DB(socketPath: engine.server.socketPath, user: engine.server.user, database: "template1")
+        let live = try await check.scalarInt("select count(*)::int from pg_database where datname = $1", [.text(name)])
+        let before = try await check.scalarInt("select count(*)::int from pg_database where datname = $1", [.text(name + "_before_restore")])
+        XCTAssertEqual(live, 0, "no empty database was made")
+        XCTAssertEqual(before, 1, "today's data is still waiting")
+        try await check.execute("create database postgres template template0")
+        await check.close()
+        await again.stop()
+
+        let third = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await third.start()
+        addTeardownBlock { await third.stop() }
+        let sister = try await third.db.scalarInt("select count(*)::int from people where label = 'Sister'")
+        XCTAssertEqual(sister, 1, "today's data came back")
+    }
+
+    /// The state an older version of the app left when it stopped between the two renames: the backup staged, today's
+    /// data (Mother from before the backup, Sister since) renamed to its before-restore name, and nothing live.
+    private func halfWaySwap() async throws -> (Engine, AppPaths) {
         let (engine, paths) = try await freshEngine()
         _ = try await engine.store!.add("people", ["name": "Kabira Testname", "label": "Mother"], label: "made up")
         let backup = paths.root.appendingPathComponent("made-up.dump")
         try engine.server.dump(to: backup)
         _ = try await engine.store!.add("people", ["name": "Lata Testname", "label": "Sister"], label: "made up")
-        // The older swap's first rename, then the app stops before the backup's copy takes the live name.
         try engine.server.stage(from: backup)
         let name = engine.server.databaseName
         let admin = DB(socketPath: engine.server.socketPath, user: engine.server.user, database: "postgres")
         try await admin.execute("select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(name)' and pid <> pg_backend_pid()")
         try await admin.execute("alter database \(name) rename to \(name)_before_restore")
         await admin.close()
-        await engine.stop()
-
-        let again = Engine(paths: paths, secrets: MemorySecretStore(), model: FakeModel([:]))
-        try await again.start()
-        addTeardownBlock { await again.stop() }
-        let sister = try await again.db.scalarInt("select count(*)::int from people where label = 'Sister'")
-        let mother = try await again.db.scalarInt("select count(*)::int from people where label = 'Mother'")
-        XCTAssertEqual(sister, 1, "today's data came back, not an empty database and not the backup")
-        XCTAssertEqual(mother, 1)
-        let before = try await again.db.scalarInt("select count(*)::int from pg_database where datname = $1", [.text(name + "_before_restore")])
-        XCTAssertEqual(before, 0, "nothing is left under the before-restore name for the next restore to delete")
-        XCTAssertTrue(again.memoryAvailable)
+        return (engine, paths)
     }
 
     /// An engine on a throwaway folder.
