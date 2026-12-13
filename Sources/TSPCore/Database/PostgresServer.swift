@@ -106,14 +106,16 @@ public final class PostgresServer: @unchecked Sendable {
 
     public func start() throws {
         try initialiseIfNeeded()
-        if isRunning() { return }
-        // A stale lock file can be left behind if the Mac shut down suddenly.
-        let pid = paths.database.appendingPathComponent("postmaster.pid")
-        if FileManager.default.fileExists(atPath: pid.path) {
-            try? FileManager.default.removeItem(at: pid)
+        if !isRunning() {
+            // A stale lock file can be left behind if the Mac shut down suddenly.
+            let pid = paths.database.appendingPathComponent("postmaster.pid")
+            if FileManager.default.fileExists(atPath: pid.path) {
+                try? FileManager.default.removeItem(at: pid)
+            }
+            let log = paths.logs.appendingPathComponent("postgres.log").path
+            try run("pg_ctl", ["-D", paths.database.path, "-l", log, "-w", "-t", "30", "start"])
         }
-        let log = paths.logs.appendingPathComponent("postgres.log").path
-        try run("pg_ctl", ["-D", paths.database.path, "-l", log, "-w", "-t", "30", "start"])
+        // Also when the server was still running: the app can quit without stopping it, in the middle of a restore too.
         try createDatabaseIfNeeded()
     }
 
@@ -122,12 +124,27 @@ public final class PostgresServer: @unchecked Sendable {
         _ = try? run("pg_ctl", ["-D", paths.database.path, "-m", "fast", "-w", "stop"], allowFailure: true)
     }
 
+    /// Makes the database the first time. If it is missing because an older version of the app stopped a restore
+    /// between its two renames (issue #110), today's data is still there under its before-restore name: it is put back
+    /// instead, so the app never opens empty and the next restore can't delete it. An empty database is made only when
+    /// the server says plainly that neither is there; if it can't say, the start stops rather than guess.
     private func createDatabaseIfNeeded() throws {
-        let (_, out) = try run("psql", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "-d", "postgres", "-tAc",
-                                         "select 1 from pg_database where datname = '\(databaseName)'"], allowFailure: true)
-        if out.trimmingCharacters(in: .whitespacesAndNewlines) != "1" {
-            try run("createdb", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, databaseName])
+        if try databaseExists(databaseName) { return }
+        let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
+        if try databaseExists(beforeRestoreName) {
+            try run("psql", host + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+                                    "alter database \(beforeRestoreName) rename to \(databaseName)"])
+            AppLog.shared.note("start: a restore had stopped half-way, so the data from before it was put back")
+        } else {
+            try run("createdb", host + [databaseName])
         }
+    }
+
+    /// Whether a database by this name is there. Throws when the server can't say.
+    private func databaseExists(_ name: String) throws -> Bool {
+        let (_, out) = try run("psql", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "-d", "postgres", "-tAc",
+                                         "select 1 from pg_database where datname = '\(name)'"])
+        return out.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
     }
 
     /// Writes a full database dump (custom format) to `url`.
@@ -173,13 +190,19 @@ public final class PostgresServer: @unchecked Sendable {
         return !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Swaps the staged copy in for the live database.
+    /// The name today's data has for a moment while a restore swaps a backup in.
+    public var beforeRestoreName: String { databaseName + "_before_restore" }
+
+    /// Swaps the staged copy in for the live database. Both renames run in one transaction (issue #110), so either both
+    /// happen or neither does: a second rename that fails, or the app or Mac stopping part-way, leaves today's data
+    /// where it was instead of leaving no live database. The drops stay outside it, as PostgreSQL won't drop a database
+    /// inside a transaction.
     public func swapInStaged() throws {
         let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
         let staging = stagedName
-        let old = databaseName + "_before_restore"
+        let old = beforeRestoreName
         try run("dropdb", host + ["--if-exists", "--force", old])
-        try run("psql", host + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+        try run("psql", host + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "--single-transaction", "-c",
                                 "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(databaseName)' and pid <> pg_backend_pid()",
                                 "-c", "alter database \(databaseName) rename to \(old)",
                                 "-c", "alter database \(staging) rename to \(databaseName)"])
