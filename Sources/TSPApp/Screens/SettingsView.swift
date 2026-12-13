@@ -38,6 +38,7 @@ struct SettingsView: View {
                     sample
                     backup
                     claude
+                    section("Wider web search", "search") { WiderSearchSettings() }
                     passwords
                     mail
                     general
