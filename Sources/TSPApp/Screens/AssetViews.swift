@@ -109,8 +109,9 @@ struct TransactionList: View {
                 ListRow {
                     Text(Dates.short(t.date)).font(.tsp(12.5, 700)).frame(width: 70, alignment: .leading)
                     if t.notSure { NotSureBadge() }
-                    // A family transfer's label takes two lines, so its description may too: that keeps who the money
-                    // went to in view on a narrow window.
+                    // A family transfer's label takes two lines, so its description may too: about half as much again
+                    // shows on a narrow window, though at its narrowest, with the Ask panel open, a long bank code can
+                    // still fill both lines before the name.
                     Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
