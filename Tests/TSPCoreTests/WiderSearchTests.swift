@@ -78,6 +78,10 @@ final class WiderSearchTests: XCTestCase {
         }
         let used = try await ask(ResearchRoomTests.answer("An order was won [W1]", stop: "pause_turn", searches: ResearchRoom.searches))
         XCTAssertFalse(used.answer.contains(line), used.answer)
+        // Finished, but with nothing written: the headlines are passed on too, and it isn't called cut short.
+        let silent = try await ask(ResearchRoomTests.answer(""))
+        XCTAssertTrue(silent.answer.contains(line), silent.answer)
+        XCTAssertFalse(silent.answer.contains("cut short"), silent.answer)
         let done = try await ask(ResearchRoomTests.answer("Nothing about the area."))
         XCTAssertEqual(done.answer, "Nothing about the area.")
         await engine.stop()

@@ -155,6 +155,40 @@ final class ResearchRoomTests: XCTestCase {
             XCTFail("with no site it can open, the look-up fails")
         } catch {}
         XCTAssertEqual(none.asked.count, 1)
+
+        // Ask is told which sites weren't searched, and nothing when all of them were.
+        for (call, names) in [(Closed(closed), closed), (Closed([]), [])] {
+            let runner = ToolRunner(tools: [ResearchTool.lookUpNews { ResearchRoom(db: $0.engine.db, call: call, wider: Self.noWider($0.engine.db)) }])
+            let found = await runner.run("look_up_news", input: ["names": ["Example Share Limited"], "topic": "results"], context: AgentContext(engine: engine, today: today))
+            XCTAssertFalse(found.isError, found.content)
+            let told = JSONValue.parse(found.content)?["trusted_sites_not_searched"]?.string
+            XCTAssertEqual(told?.hasPrefix(names.joined(separator: ", ") + ": Claude's search can't open these."), names.isEmpty ? nil : true, told ?? "nothing said")
+        }
+        await engine.stop()
+    }
+
+    /// Claude turns a request down for a reason that names no trusted site.
+    final class TurnedDown: ResearchCall, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _count = 0
+        var count: Int { lock.withLock { _count } }
+        func send(_ body: JSONValue) async throws -> JSONValue {
+            let n = lock.withLock { _count += 1; return _count }
+            // A look-up that never stopped asking would hang the test: the fourth request ends it another way.
+            throw n > 3 ? ClaudeError.http(500, "made up") : ClaudeError.http(400, "messages: made-up reason")
+        }
+    }
+
+    /// From the review of #131: only a refusal that names a site is tried again; any other one is sent once and fails.
+    func testARefusalThatNamesNoSiteIsNotSentAgain() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let call = TurnedDown()
+        do {
+            _ = try await ResearchRoom(db: engine.db, call: call, wider: Self.noWider(engine.db)).lookUp(names: ["Example Share Limited"], topic: .results, today: today)
+            XCTFail("the look-up fails")
+        } catch ClaudeError.http(let status, _) { XCTAssertEqual(status, 400) }
+        XCTAssertEqual(call.count, 1)
         await engine.stop()
     }
 
