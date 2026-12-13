@@ -561,7 +561,7 @@ struct YourChatsList: View {
                     } else {
                         if hits.isEmpty { Text("No chats match.").font(.small).foregroundStyle(Color.muted).padding(.horizontal, 12) }
                         ForEach(hits, id: \.chatId) { h in
-                            row(icon: "doc", title: h.title ?? "Chat", detail: h.snippet, on: false) { app.openChat(h.chatId) }
+                            row(icon: "doc", title: h.title ?? "Chat", detail: h.snippet, titleLines: 2, on: false) { app.openChat(h.chatId) }
                         }
                     }
                 }
@@ -592,7 +592,7 @@ struct YourChatsList: View {
 
     func chatRow(_ c: Assistant.ChatSummary) -> some View {
         let page = c.startedOnPage.flatMap { Screen(rawValue: $0)?.title }
-        return row(icon: "doc", title: c.title, detail: page.map { "From \($0)" },
+        return row(icon: "doc", title: c.title, detail: page.map { "From \($0)" }, titleLines: 2,
                    on: app.chatScreen && chatsModel.chat == c.id) { app.openChat(c.id) }
             .contextMenu {
                 Button("Rename") { newTitle = c.title; renaming = c }
@@ -600,12 +600,13 @@ struct YourChatsList: View {
             }
     }
 
-    func row(icon: String, title: String, detail: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
+    /// `titleLines`: a chat's short title may take two lines in the narrow menu before it is cut off.
+    func row(icon: String, title: String, detail: String? = nil, titleLines: Int = 1, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 10) {
                 Icon(name: icon, size: 16, weight: 2.2).frame(width: 20, height: 20)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.tsp(13.5, on ? 800 : 650)).lineLimit(1)
+                    Text(title).font(.tsp(13.5, on ? 800 : 650)).lineLimit(titleLines).multilineTextAlignment(.leading)
                     if let detail { Text(detail).font(.tsp(11.5, 600)).foregroundStyle(Color.muted).lineLimit(2) }
                 }
                 Spacer(minLength: 0)

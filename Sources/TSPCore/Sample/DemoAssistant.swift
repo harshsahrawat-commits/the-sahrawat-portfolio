@@ -150,7 +150,7 @@ struct DemoTitleCall: ClaudeCall {
     static let filler: Set<String> = [
         "a", "an", "the", "of", "to", "for", "in", "on", "at", "and", "or", "with", "from", "about", "is", "are", "was", "were",
         "do", "does", "did", "i", "we", "me", "us", "my", "our", "we're", "i'm", "what", "what's", "which", "how", "when", "can",
-        "could", "will", "would",
+        "could", "will", "would", "have", "has", "had",
         "should", "next", "this", "that", "any", "it", "please", "tell", "show", "give",
     ]
 
