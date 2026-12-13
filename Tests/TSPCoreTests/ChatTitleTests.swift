@@ -281,6 +281,7 @@ final class ChatTitleTests: XCTestCase {
         let titles = try await assistant.chats().map(\.title)
         XCTAssertEqual(titles, ["Flat near Sector 150"])
         await engine.stop()
+        try? FileManager.default.removeItem(at: root)
     }
 
     /// A first question that got no answer (Claude declined, nothing came back, it was cut short or failed) sends nothing:
@@ -297,6 +298,7 @@ final class ChatTitleTests: XCTestCase {
         let titles = try await assistant.chats().map(\.title)
         XCTAssertEqual(titles, ["We're thinking of buying a flat near Sector"])
         await engine.stop()
+        try? FileManager.default.removeItem(at: root)
     }
 
     /// A question asked in a chat that already existed is never sent for a title, even with the words of the chat's own
@@ -315,6 +317,7 @@ final class ChatTitleTests: XCTestCase {
         XCTAssertNil(unsaved)
         XCTAssertTrue(call.bodies.isEmpty)
         await engine.stop()
+        try? FileManager.default.removeItem(at: root)
     }
 
     // MARK: Whose words
