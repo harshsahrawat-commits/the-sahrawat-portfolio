@@ -276,7 +276,8 @@ public enum ReadTools {
                     "owners": .array((pr.owners ?? []).map { ["person": owner($0.personId, names), "share": .figure($0.share)] }),
                 ])
             }
-            note = "Where worth_known is false, worth is what was paid, as the Properties page counts it."
+            note = "Where worth_known is false, worth is what was paid, as the Properties page counts it. " +
+                "A property's tenant, address and note are kept in the app but left out here: never say there is none, say to look on the Properties page."
                 + (pid == nil ? "" : " Worth, paid, rent and tax are this person's share.")
         case "gold":
             for m in try await ctx.store.metals(person: pid) {

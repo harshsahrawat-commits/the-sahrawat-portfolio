@@ -234,13 +234,16 @@ final class AgentReadToolsTests: XCTestCase {
         // the items add up to the screen's figure (review of #43).
         let me = try await store.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
         let other = try await store.add("people", ["name": "Other Person", "label": "Mother", "sort": 2], label: "made up")
-        let flat = try await store.add("properties", ["name": "Made up flat", "kind": "flat", "cost": 4000000], label: "made up")
+        let flat = try await store.add("properties", ["name": "Made up flat", "kind": "flat", "cost": 4000000, "tenant": "Made-up Tenant"], label: "made up")
         for (person, share) in [(me, 50.0), (other, 50.0)] {
             try await store.db.execute("insert into property_owners(property_id, person_id, share) values ($1, $2, $3)",
                                        [.int(flat), .int(person), .double(share)])
         }
         o = try decode(await runner.run("find_records", input: ["kind": "properties", "person": "Me"], context: ctx))
         guard case .object(let home) = arr(o["items"]).first else { return XCTFail("no property") }
+        // The tenant isn't given to the assistant, and it is told so, so that it never says there is none.
+        XCTAssertNil(home["tenant"])
+        XCTAssertTrue(o["note"]?.string?.contains("tenant, address and note are kept in the app but left out here: never say there is none") ?? false, "\(o)")
         XCTAssertEqual(num(home["worth"]), 2000000, "Me's half of what was paid")
         XCTAssertEqual(home["worth_known"], .bool(false))
         let pageWorth = try await store.properties().map { ($0.value ?? $0.cost ?? 0) * $0.share(for: me) }.reduce(0, +)

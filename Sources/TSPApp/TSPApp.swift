@@ -17,6 +17,7 @@ struct TSPApp: App {
 
     init() {
         ModelCheckCommand.runIfAsked()
+        AskCheckCommand.runIfAsked()
         TSPFont.register()
     }
 

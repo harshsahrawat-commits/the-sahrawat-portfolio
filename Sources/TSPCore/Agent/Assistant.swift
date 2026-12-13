@@ -264,8 +264,7 @@ public struct Assistant: Sendable {
 
     // MARK: Your Chats
 
-    /// A chat's short title from its first question: its first words, on the Mac. (Haiku titles come once the assistant
-    /// is switched on with the real key.)
+    /// A chat's short title from its first question: its first words, on the Mac.
     public static func title(for question: String) -> String {
         let words = question.split(whereSeparator: \.isWhitespace).prefix(8).joined(separator: " ")
         let short = words.count > 60 ? String(words.prefix(57)) + "..." : words

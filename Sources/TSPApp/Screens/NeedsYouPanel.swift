@@ -126,9 +126,7 @@ struct NeedsCard: View {
         case .lookAgain:
             Button("Done") { app.perform { try await LookAgain.done(app.engine.db, cardID: item.id) } }.buttonStyle(.smallInk)
             Button("See notes") { app.openMemory() }.buttonStyle(.smallPlain)
-            if app.assistantOn {
-                Button("Ask about this") { app.askAbout(note: item.refId!) }.buttonStyle(.smallPlain)
-            }
+            Button("Ask about this") { app.askAbout(note: item.refId!) }.buttonStyle(.smallPlain)
         case .pausedDay:
             Button("Carry on today") {
                 app.perform("The assistant carries on today") { try await Spending(db: app.engine.db).carryOnToday() }

@@ -60,6 +60,33 @@ final class WiderSearchTests: XCTestCase {
         ResearchTool.lookUpNews { ResearchRoom(db: $0.engine.db, call: claude, wider: WiderSearch(db: $0.engine.db, secrets: $0.engine.secrets, call: call)) }
     }
 
+    /// From the live check (13 December 2026): Claude's search used up its five searches before writing anything, and a
+    /// page of Sector 150 stories the wider web had found was dropped. Their headlines are passed on, each with its site
+    /// and link; an answer that was finished, or that used the stories, stays as the room wrote it.
+    func testStoriesFoundAreNotLostWhenTheSearchStopsWithoutAnAnswer() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        func ask(_ answer: JSONValue) async throws -> ResearchRoom.Finding {
+            try await room(engine, .init([answer]), Firecrawl(Self.oneStory)).lookUp(names: ["Sector 150"], topic: .propertyArea, today: today)
+        }
+        let line = "- Made-up: Example Share wins an order, 2 days ago (From the wider web: example.org)"
+        for text in ["", "I'll search for that."] {
+            let cut = try await ask(ResearchRoomTests.answer(text, stop: "pause_turn", searches: ResearchRoom.searches))
+            XCTAssertTrue(cut.answer.contains(line), cut.answer)
+            XCTAssertTrue(cut.answer.hasSuffix("(The search was cut short, so this may be incomplete.)"), cut.answer)
+            XCTAssertTrue(cut.sources.contains { $0.url == "https://www.example.org/made-up/order" }, "\(cut.sources)")
+        }
+        let used = try await ask(ResearchRoomTests.answer("An order was won [W1]", stop: "pause_turn", searches: ResearchRoom.searches))
+        XCTAssertFalse(used.answer.contains(line), used.answer)
+        // Finished, but with nothing written: the headlines are passed on too, and it isn't called cut short.
+        let silent = try await ask(ResearchRoomTests.answer(""))
+        XCTAssertTrue(silent.answer.contains(line), silent.answer)
+        XCTAssertFalse(silent.answer.contains("cut short"), silent.answer)
+        let done = try await ask(ResearchRoomTests.answer("Nothing about the area."))
+        XCTAssertEqual(done.answer, "Nothing about the area.")
+        await engine.stop()
+    }
+
     /// Check 1: "Any news on Mom's HDFC fund?" sends the fund's name and the topic's words, never "Mom".
     func testAnyNewsOnMomsFundSendsTheFundsNameAndNeverMom() async throws {
         let (engine, root) = try await freshEngine()

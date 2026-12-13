@@ -21,6 +21,23 @@ final class ResearchRoomTests: XCTestCase {
         }
     }
 
+    /// Claude's search refuses a whole request when it can't open one of its sites, naming them; this one can't open `closed`.
+    final class Closed: ResearchCall, @unchecked Sendable {
+        let closed: [String], inner = StandIn([ResearchRoomTests.answer("Made-up: Example Share announced results.")])
+        private let lock = NSLock()
+        private var _asked: [[String]] = []
+        var asked: [[String]] { lock.withLock { _asked } }
+        init(_ closed: [String]) { self.closed = closed }
+
+        func send(_ body: JSONValue) async throws -> JSONValue {
+            let sites = (body["tools"]?.array ?? []).flatMap { ($0["allowed_domains"]?.array ?? []).compactMap(\.string) }
+            lock.withLock { _asked.append(sites) }
+            let bad = closed.filter(sites.contains)
+            if !bad.isEmpty { throw ClaudeError.http(400, "The following domains are not accessible to our user agent: ['\(bad.joined(separator: "', '"))'].") }
+            return try await inner.send(body)
+        }
+    }
+
     static func answer(_ text: String, stop: String = "end_turn", url: String = "https://example.com/made-up/news", searches: Int = 2) -> JSONValue {
         [
             "model": "claude-sonnet-5-5", "stop_reason": .string(stop),
@@ -116,6 +133,63 @@ final class ResearchRoomTests: XCTestCase {
                 XCTAssertFalse(sites.contains { $0 == gone || gone.hasSuffix("." + $0) || $0.hasSuffix("." + gone) }, gone)
             }
         }
+    }
+
+    /// Claude's search can't open some trusted sites (the live check, 13 December 2026: four of them), and refused every
+    /// look-up for it. The look-up asks again without those, in both tools, and never with no site list at all.
+    func testASiteClaudeCantOpenDoesntStopTheLookUp() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let closed = ["livemint.com", "thehindubusinessline.com", "hindustantimes.com", "magicbricks.com"]
+        let call = Closed(closed)
+        let finding = try await ResearchRoom(db: engine.db, call: call, wider: Self.noWider(engine.db)).lookUp(names: ["Example Share Limited"], topic: .results, today: today)
+        XCTAssertEqual(finding.answer, "Made-up: Example Share announced results.")
+        XCTAssertEqual(call.asked.count, 2)
+        let open = ResearchRoom.trustedSites.filter { !closed.contains($0) }
+        XCTAssertEqual(call.asked.last, open + open)
+        XCTAssertEqual(finding.closedSites, closed, "and the answer can say which weren't searched")
+
+        let none = Closed(ResearchRoom.trustedSites)
+        do {
+            _ = try await ResearchRoom(db: engine.db, call: none, wider: Self.noWider(engine.db)).lookUp(names: ["Example Share Limited"], topic: .results, today: today)
+            XCTFail("with no site it can open, the look-up fails")
+        } catch {}
+        XCTAssertEqual(none.asked.count, 1)
+
+        // Ask is told which sites weren't searched, and nothing when all of them were.
+        for (call, names) in [(Closed(closed), closed), (Closed([]), [])] {
+            let runner = ToolRunner(tools: [ResearchTool.lookUpNews { ResearchRoom(db: $0.engine.db, call: call, wider: Self.noWider($0.engine.db)) }])
+            let found = await runner.run("look_up_news", input: ["names": ["Example Share Limited"], "topic": "results"], context: AgentContext(engine: engine, today: today))
+            XCTAssertFalse(found.isError, found.content)
+            let told = JSONValue.parse(found.content)?["trusted_sites_not_searched"]?.string
+            XCTAssertEqual(told?.hasPrefix(names.joined(separator: ", ") + ": Claude's search can't open these."), names.isEmpty ? nil : true, told ?? "nothing said")
+        }
+        await engine.stop()
+    }
+
+    /// Claude turns a request down for a reason that names no trusted site.
+    final class TurnedDown: ResearchCall, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _count = 0
+        var count: Int { lock.withLock { _count } }
+        func send(_ body: JSONValue) async throws -> JSONValue {
+            let n = lock.withLock { _count += 1; return _count }
+            // A look-up that never stopped asking would hang the test: the fourth request ends it another way.
+            throw n > 3 ? ClaudeError.http(500, "made up") : ClaudeError.http(400, "messages: made-up reason")
+        }
+    }
+
+    /// From the review of #131: only a refusal that names a site is tried again; any other one is sent once and fails.
+    func testARefusalThatNamesNoSiteIsNotSentAgain() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let call = TurnedDown()
+        do {
+            _ = try await ResearchRoom(db: engine.db, call: call, wider: Self.noWider(engine.db)).lookUp(names: ["Example Share Limited"], topic: .results, today: today)
+            XCTFail("the look-up fails")
+        } catch ClaudeError.http(let status, _) { XCTAssertEqual(status, 400) }
+        XCTAssertEqual(call.count, 1)
+        await engine.stop()
     }
 
     /// A name must be a real holding or watchlist item, by its name, ticker or name without legal words; what goes out is
