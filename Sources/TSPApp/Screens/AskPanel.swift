@@ -50,7 +50,11 @@ final class AskModel: ObservableObject {
     @Published var held: [Assistant.HeldChange] = []
     /// Questions being answered right now, so their buttons can't be pressed twice.
     @Published var answering: Set<Int> = []
-    @Published var draft = ""
+    /// The question box. Emptying it, by hand or by sending, forgets where it began.
+    @Published var draft = "" { didSet { if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { draftFromNews = false } } }
+    /// The draft began from "Ask about this" on a news card, so the question quotes words from the web. Kept until the
+    /// box is emptied or the app puts other words in it, so it can only mark more, never less.
+    var draftFromNews = false
     @Published var thinkHarder = false
     /// The question being answered, and the answer's words so far.
     @Published var asking: String?
@@ -67,11 +71,13 @@ final class AskModel: ObservableObject {
               saved: @escaping () -> Void = {}) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !busy else { return }
+        // The draft's news origin travels with its words: a question that fails and is put back keeps it.
+        let fromNews = draftFromNews
         draft = ""
         asking = text
         streamed = ""
         problem = nil
-        let question = Assistant.Question(text, pageNote: pageNote, thinkHarder: thinkHarder, page: page, person: person)
+        let question = Assistant.Question(text, pageNote: pageNote, thinkHarder: thinkHarder, page: page, person: person, fromNews: fromNews)
         let started = Date()
         let chatBefore = chat
         let changesBefore = changes.count
@@ -107,7 +113,10 @@ final class AskModel: ObservableObject {
             guard let self, self.generation == mine else { return }
             self.chat = chatAfter
             self.problem = problem
-            if problem != nil && self.draft.isEmpty { self.draft = text }
+            if problem != nil && self.draft.isEmpty {
+                self.draft = text
+                self.draftFromNews = fromNews
+            }
             (self.messages, self.changes, self.held) = loaded
             self.asking = nil
             self.streamed = ""
@@ -292,7 +301,7 @@ struct AskPanel: View {
             Text(full ? "It looks things up in your records, for everyone or for the person chosen at the top."
                       : "It knows which page you're on and whose figures are showing.").font(.small).foregroundStyle(Color.muted)
             ForEach(["What is the family worth today?", "Which deposits mature in the next 90 days?", "Watch Example Share for me"], id: \.self) { s in
-                Button { ask.draft = s } label: {
+                Button { ask.draft = s; ask.draftFromNews = false } label: {
                     Text(s).font(.tsp(13.5, 650)).multilineTextAlignment(.leading)
                         .padding(.horizontal, 10).padding(.vertical, 7)
                         .frame(maxWidth: .infinity, alignment: .leading)

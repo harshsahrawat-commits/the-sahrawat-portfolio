@@ -9,6 +9,60 @@ import Foundation
 extension MemoryTools {
     /// Save, change and end. `check` makes the money check for a request. It has no default, so whoever registers the
     /// tools passes the spending guard in; tests pass a stand-in that never leaves the Mac.
+    /// Once words from the web are in the chat, a note is held for Harsh's Yes, as a change is: a trick in a web page must
+    /// never become a note. The card's words are built by the app with any email address hidden, as every note's are on
+    /// their way to Claude. Carrying out his Yes goes ahead once `hold` has checked it is exactly that note.
+    /// `detail` is kept with the held note by the app (the day it is true from, and for a change or end the version the
+    /// card described), so a Yes pressed days later saves exactly what the card showed.
+    static func askFirstAfterWebNews(_ name: String, _ input: ToolInput, _ ctx: AgentContext, detail: [String: JSONValue] = [:],
+                                     _ question: () async throws -> String) async throws -> JSONValue? {
+        if ctx.releasing != nil { return try await ChangeTools.hold(name, input, ctx, question: "") }
+        guard ctx.tally.webNewsCameIn else { return nil }
+        return try await ChangeTools.hold(name, input, ctx, question: try await question() + " Words from the web are in this chat, so the assistant asks first.",
+                                          detail: detail)
+    }
+
+    /// A note as a card shows it, in the app's own words: whose it is, its kind, the day it is true from, its whole
+    /// wording and every detail it saves, none cut short. The card shows Harsh everything; what goes to Claude has any
+    /// email address hidden.
+    static func cardWords(wording: String, kind: MemoryKind, person: Int?, from day: String, details: NoteDetails,
+                          _ ctx: AgentContext) async throws -> String {
+        let names = try await ReadTools.names(ctx)
+        let whose = person.flatMap { names[$0] }.map { $0 == "Me" ? "your" : "\($0)'s" } ?? "the household's"
+        var parts = ["\(whose) \(kind.rawValue), true from \(Dates.short(day, today: ctx.today)): \"\(flat(wording))\""]
+        if let why = details.why { parts.append("Why: \(flat(why))") }
+        if let whyNot = details.whyNot { parts.append("Why not: \(flat(whyNot))") }
+        if let link = details.link {
+            parts.append("About: \(try await MemoryPage.linkName(link, db: ctx.store.db) ?? "\(link.kind.rawValue) \(link.id)")")
+        }
+        if let again = details.lookAgainOn { parts.append("Look again on \(Dates.short(again, today: ctx.today))") }
+        return parts.joined(separator: ". ")
+    }
+
+    /// Words on one line, nothing hidden or cut: for a card Harsh reads.
+    static func flat(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
+    }
+
+    /// The version a held change or end was asked about, kept with it as JSON.
+    static func versionJSON(_ note: MemoryNote) throws -> JSONValue {
+        JSONValue.parse(String(decoding: try JSONEncoder().encode(note), as: UTF8.self)) ?? .null
+    }
+
+    /// Carrying out a Yes: the version the card described, which the note must still be.
+    static func askedVersion(_ input: ToolInput, _ ctx: AgentContext) -> MemoryNote? {
+        guard ctx.releasing != nil, let v = input.raw["asked_about"], v != .null else { return nil }
+        return try? JSONDecoder().decode(MemoryNote.self, from: Data(v.encodedString().utf8))
+    }
+
+    /// Carrying out Harsh's Yes on a held note: once the note is written, its card says so.
+    static func heldDone(_ ctx: AgentContext, _ result: String) async throws {
+        guard let held = ctx.releasing else { return }
+        try await ctx.store.db.execute("""
+            update held_changes set status = 'done', result = $2, decided_at = now() where id = $1 and status = 'releasing'
+            """, [.int(held), .text(result)])
+    }
+
     public static func write(check: @escaping @Sendable (AgentContext) -> MoneyCheck) -> [AgentTool] {
         [saveNote(check), changeNote(check), endNote]
     }
@@ -52,14 +106,28 @@ extension MemoryTools {
             let details = try details(input)
             let day = try input.date("true_from") ?? ctx.today
             let text = try MemoryStore.checked(wording)
-            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
+            // Memory's own checks and the money check run before any card, so Harsh is only asked about a note that can be
+            // saved; his Yes carries out exactly the input that was checked, so the money check isn't paid for twice.
+            // Memory's checks come first, since they cost nothing (and memory makes them again as it saves).
+            if ctx.releasing == nil {
+                if let id = try await memory.refusal(of: text, details) { throw changedByUser(id) }
+                try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
+            }
+            if let ask = try await askFirstAfterWebNews("save_note", input, ctx, detail: ["true_from": .string(day)], {
+                "Note this, \(try await cardWords(wording: text, kind: kind, person: who?.id, from: day, details: details, ctx))?"
+            }) { return ask }
             switch try await memory.remember(person: who?.id, kind: kind, body: text, details: details, source: source(ctx), by: .agent, on: day) {
             case .saved(let id):
+                try await heldDone(ctx, "The note was saved.")
                 return ["saved": .bool(true), "note_id": .int(id), "noted": .string(noted(.saved, text))]
             case .matchesWordingYouChanged(let id):
-                throw ToolError.badInput("Not saved: the user changed that wording on note \(id), so their version stays. Ask them if you aren't sure.")
+                throw changedByUser(id)
             }
         }
+    }
+
+    static func changedByUser(_ id: Int) -> ToolError {
+        .badInput("Not saved: the user changed that wording on note \(id), so their version stays. Ask them if you aren't sure.")
     }
 
     // MARK: change_note
@@ -92,10 +160,24 @@ extension MemoryTools {
             let details = try details(input)
             let day = try input.date("from") ?? ctx.today
             let text = try MemoryStore.checked(wording)
-            // Checked before the money check, so a wrong number or day costs nothing.
-            _ = try await latest(memory, id, on: day, doing: "changed")
-            try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
-            try await memory.change(id, to: text, kind: kind, details: details, source: source(ctx), by: .agent, on: day)
+            // Checked before the money check, so a wrong number or day, or a change memory would refuse, costs nothing.
+            let old = try await latest(memory, id, on: day, doing: "changed")
+            if ctx.releasing == nil {
+                if try await memory.refusal(of: text, details) != nil { throw MemoryError.youChangedThis }
+                try await makeCheck(ctx).check(wording: text, why: details.why, whyNot: details.whyNot, chat: ctx.chat)
+            }
+            if let ask = try await askFirstAfterWebNews("change_note", input, ctx, detail: ["from": .string(day), "asked_about": try versionJSON(old)], {
+                // The note as it will read: what is given, and what is kept from the old version.
+                let kept = NoteDetails(why: details.why ?? old.why, whyNot: details.whyNot ?? old.whyNot, link: details.link ?? old.link,
+                                       lookAgainOn: details.lookAgainOn ?? old.lookAgainOn)
+                return "Change note \(id) from \"\(flat(old.body))\" to this, \(try await cardWords(wording: text, kind: kind ?? old.kind, person: old.personId, from: day, details: kept, ctx))?"
+            }) { return ask }
+            let asked = askedVersion(input, ctx)
+            if ctx.releasing != nil, asked != old {
+                throw ToolError.badInput("Note \(id) has changed since the question was asked, so it wasn't changed.")
+            }
+            try await memory.change(id, to: text, kind: kind, details: details, source: source(ctx), by: .agent, on: day, expected: asked)
+            try await heldDone(ctx, "The note was changed.")
             return ["changed": .bool(true), "note_id": .int(id), "from": .string(day),
                     "noted": .string(noted(.changed, text, from: day == ctx.today ? nil : day))]
         }
@@ -121,7 +203,16 @@ extension MemoryTools {
         let id = try noteId(input)
         let day = try input.date("from") ?? ctx.today
         let note = try await latest(memory, id, on: day, doing: "ended")
+        // Said before any card: a note can't be ended on its very first day, so a Yes to that could never work.
+        if ctx.releasing == nil, try await memory.startsOn(id, day) { throw MemoryError.useForget }
+        if let ask = try await askFirstAfterWebNews("end_note", input, ctx, detail: ["from": .string(day), "asked_about": try versionJSON(note)], {
+            "Mark note \(id), \(try await cardWords(wording: note.body, kind: note.kind, person: note.personId, from: note.validFrom, details: NoteDetails(why: note.why, whyNot: note.whyNot, link: note.link, lookAgainOn: note.lookAgainOn), ctx)), as no longer true from \(Dates.short(day, today: ctx.today))?"
+        }) { return ask }
+        if ctx.releasing != nil, askedVersion(input, ctx) != note {
+            throw ToolError.badInput("Note \(id) has changed since the question was asked, so it wasn't ended.")
+        }
         try await memory.end(id, on: day, by: .agent)
+        try await heldDone(ctx, "The note was marked no longer true.")
         return ["ended": .bool(true), "note_id": .int(id), "no_longer_true_from": .string(day),
                 "noted": .string(noted(.ended, note.body, from: day == ctx.today ? nil : day))]
     }
@@ -182,7 +273,7 @@ extension MemoryTools {
         let whose = note.personId.flatMap { names[$0] }.map { $0 == "Me" ? "your" : "\($0)'s" } ?? "the household's"
         // "Thursday 1 January 2026" without the weekday.
         let day = Dates.long(note.validFrom).split(separator: " ", maxSplits: 1).last.map(String.init) ?? note.validFrom
-        return "Delete note \(note.noteId), \(whose) \(note.kind.rawValue) from \(day): \"\(shortened(oneLine(note.body), to: 80))\"?"
+        return "Delete note \(note.noteId), \(whose) \(note.kind.rawValue) from \(day): \"\(flat(note.body))\"?"
     }
 
     // MARK: Shared parts

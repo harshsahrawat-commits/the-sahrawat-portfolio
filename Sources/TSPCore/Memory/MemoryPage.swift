@@ -156,7 +156,10 @@ public struct MemoryPage: Sendable {
     }
 
     /// The name of what a note points at. Goals have no pages yet, so they aren't named.
-    func linkName(_ link: NoteLink?) async throws -> String? {
+    func linkName(_ link: NoteLink?) async throws -> String? { try await Self.linkName(link, db: engine.store.db) }
+
+    /// The same, for the assistant's held note cards.
+    static func linkName(_ link: NoteLink?, db: SQLRunner) async throws -> String? {
         guard let link else { return nil }
         struct Row: Decodable { let name: String? }
         let sql: String
@@ -167,6 +170,6 @@ public struct MemoryPage: Sendable {
         case .property: sql = "select name from properties where id = $1"
         case .goal: return nil
         }
-        return try await engine.store.db.row(Row.self, sql, [.int(link.id)])?.name
+        return try await db.row(Row.self, sql, [.int(link.id)])?.name
     }
 }
