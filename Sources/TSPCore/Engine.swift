@@ -315,7 +315,7 @@ public final class Engine: @unchecked Sendable {
             // the categorizer decides now. A row an older version filed because his remembered words turned up inside its
             // own keeps counting, as it did then (review of pull request 142).
             guard t.categoryBy == "you" else { return true }
-            let now = categorizer.categorize(description: t.description, direction: t.direction)
+            let now = categorizer.categorize(description: t.description, direction: t.direction, holder: family.holder(of: t.accountId))
             return now.category == "Transfer" && now.by == "you"
         }
         guard !marked.isEmpty else { return }

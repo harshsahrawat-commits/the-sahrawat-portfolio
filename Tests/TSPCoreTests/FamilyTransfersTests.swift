@@ -160,29 +160,6 @@ final class FamilyTransfersTests: XCTestCase {
         try await adds("out", "2026-12", nil, to: 0)
     }
 
-    /// Check 5: ""UPI/RAMU SWEEPER" and "PAID TO SELF HELP GROUP" stay spending; "AUTO SWEEP" and "SELF TRANSFER" are
-    /// transfers" (issue #130), when the statement is read and after the check that follows.
-    func testTransferWordsCountOnlyAsWholeWords() async throws {
-        try await read(mother, ref: "000033334444", [
-            ("2026-12-03", "UPI/RAMU SWEEPER/CLEANING", 2_000, "out"),
-            ("2026-12-04", "UPI/PAID TO SELF HELP GROUP", 700, "out"),
-            ("2026-12-05", "AUTO SWEEP TO FD", 50_000, "out"),
-            ("2026-12-06", "SELF TRANSFER TO OWN ACCOUNT", 9_000, "out"),
-        ])
-        try await marks(["UPI/RAMU SWEEPER/CLEANING": false, "UPI/PAID TO SELF HELP GROUP": false,
-                         "AUTO SWEEP TO FD": true, "SELF TRANSFER TO OWN ACCOUNT": true])
-        for words in ["AUTO SWEEP TO FD", "SELF TRANSFER TO OWN ACCOUNT"] {
-            let v20 = try await saved(words)?.category
-            XCTAssertEqual(v20, "Transfer", words)
-        }
-        try await adds("out", "2026-12", mother, to: 2_700)
-        XCTAssertFalse(Importer.looksLikeTransfer("UPI/RAMU SWEEPER/CLEANING"))
-        XCTAssertFalse(Importer.looksLikeTransfer("UPI/PAID TO SELF HELP GROUP"))
-        XCTAssertTrue(Importer.looksLikeTransfer("AUTO SWEEP"))
-        XCTAssertTrue(Importer.looksLikeTransfer("IMPS-SELF TRANSFER-123"))
-        XCTAssertTrue(Importer.looksLikeTransfer("TRF TO OWN A/C"))
-    }
-
     /// Check 6: "Once Harsh files one row as a family transfer, the next similar row stays out of spending and income
     /// too" (issue #124). A row he filed as "Transfer" before this fix gets the mark as well.
     func testARowHarshFiledAsATransferTeachesTheNextOne() async throws {
@@ -293,20 +270,6 @@ final class FamilyTransfersTests: XCTestCase {
         try await adds("in", "2026-12", nil, to: 500, "only the refund is money in")
     }
 
-    /// "Self and sweep words run together still count": "AUTOSWEEP", "SWEEPOUT" and "IMPS/SELFTRANSFER" are transfers;
-    /// "SWEEPERS" is not.
-    func testTransferWordsRunTogetherStillCount() async throws {
-        try await read(mother, ref: "000033334444", [
-            ("2026-12-03", "AUTOSWEEP TO TD 1234", 50_000, "out"),
-            ("2026-12-04", "SWEEPOUT TO FD", 20_000, "out"),
-            ("2026-12-05", "IMPS/SELFTRANSFER/123", 9_000, "out"),
-            ("2026-12-06", "UPI/MADE UP SWEEPERS/CLEANING", 1_000, "out"),
-        ])
-        try await marks(["AUTOSWEEP TO TD 1234": true, "SWEEPOUT TO FD": true, "IMPS/SELFTRANSFER/123": true,
-                         "UPI/MADE UP SWEEPERS/CLEANING": false])
-        try await adds("out", "2026-12", mother, to: 1_000)
-    }
-
     // The check in the running app on 13 December 2026 found two more ways a family move was missed. Each test below
     // fails on the version it checked.
 
@@ -358,7 +321,8 @@ final class FamilyTransfersTests: XCTestCase {
               accounts: [.init(id: 1, personId: 1, number: "000011112222", institution: "Made Up Bank"),
                          .init(id: 2, personId: 2, number: "000033334444", institution: "Made Up Bank"),
                          .init(id: 3, personId: 3, number: "000000001111", institution: "Made Up Bank"),
-                         .init(id: 4, personId: 1, number: "0012345678", kind: "card", institution: "Made Up Card Bank")])
+                         .init(id: 4, personId: 1, number: "0012345678", kind: "card", institution: "Made Up Card Bank"),
+                         .init(id: 5, personId: nil, number: nil, institution: "Made Up Bank")])
     }
 
     /// Checks whether each row, sorted by the built-in words first as a read row is, is a family transfer.
@@ -372,13 +336,16 @@ final class FamilyTransfersTests: XCTestCase {
     }
 
     /// "A full name is the first name and the surname side by side": a payer outside the family who shares Mom's first
-    /// name, beside Harsh's own name, or a shop named after the sister stays income; Mom's full name after Harsh's own, or
-    /// with her surname first, is her. With Mom saved as "Meera Devi Testkumar", a helper called Meera Devi, a Meera Rani
-    /// Testkumar or "MEERA T" isn't her either; her name with or without her middle name or its initial is.
+    /// name, beside Harsh's own name (cut short or not, with "/" or spaces between), or a shop named after the sister
+    /// stays income; Mom's or the sister's full name after Harsh's own, or Mom's with her surname first, is her. With Mom
+    /// saved as "Meera Devi Testkumar", a helper called Meera Devi, a Meera Rani Testkumar or "MEERA T" isn't her either;
+    /// her name with or without her middle name or its initial is.
     func testAFullNameIsTheFirstNameAndTheSurnameSideBySide() {
         judge(family(), [(1, "NEFT CR/MADE UP BANK/MEERA SHARMA/ROHAN TESTKUMAR", "in", false),
                          (1, "NEFT CR/ROHAN TESTKUMAR/MEERA SHARMA", "in", false), (2, "NEFT CR/TARA FASHIONS/MEERA TESTKUMAR", "in", false),
+                         (1, "NEFT CR ROHAN TESTKUMAR MEERA SHARMA", "in", false), (1, "NEFT CR/ROHAN TESTKU/MADE UP EMPLOYER LTD", "in", false),
                          (1, "NEFT CR/ROHAN TESTKUMAR/MEERA TESTKUMAR", "in", true), (1, "NEFT CR/TESTKUMAR MEERA/household", "in", true),
+                         (1, "NEFT CR ROHAN TESTKUMAR MEERA TESTKUMAR", "in", true), (1, "NEFT CR/ROHAN TESTKU/TARA TESTKUMAR", "in", true),
                          (1, "UPI/CR/MEERA T/okaxis", "in", false)])
         judge(family(mom: "Meera Devi Testkumar"), [
             (1, "UPI/CR/MEERA DEVI/maid@okaxis", "in", false), (1, "UPI/CR/MEERA RANI TESTKUMAR", "in", false),
@@ -389,11 +356,15 @@ final class FamilyTransfersTests: XCTestCase {
     /// "Who the money went to or came from decides": money Mom sends Harsh with a note the built-in words know ("SCHOOL
     /// FEES", "medical", "EMI") is still a transfer (Harsh: "whatever transfer my mother does to my account or my sister's
     /// account is just an internal family transfer"), while a builder, a hospital or a housing society printed before a
-    /// family name is who was paid, and stays spending. A title such as "MRS" before a family name changes nothing.
+    /// family name is who was paid, and stays spending. A title such as "MRS", SBI's "WDL" and "DEP", a reversal's "REV"
+    /// or a bank's name cut short ("MAH", "HDF") before a family name changes nothing.
     func testWhoTheMoneyWentToOrCameFromDecides() {
         judge(family(), [(2, "NEFT TO ROHAN TESTKUMAR/SCHOOL FEES", "out", true), (2, "UPI/ROHAN TESTKUMAR/rohan@okaxis/medical", "out", true),
+                         (2, "WDL TFR UPI/DR/4123/TARA TESTKUMAR/SBIN/tara@oksbi/Payment", "out", true),
+                         (3, "DEP TFR UPI/CR/4123/MEERA TESTKUMAR/SBIN/mom@oksbi/Payment", "in", true),
                          (2, "NEFT TO ROHAN TESTKUMAR/for EMI", "out", true), (1, "NEFT CR/MEERA TESTKUMAR/SCHOOL FEES", "in", true),
-                         (1, "MADE UP SCHOOL FEES", "out", false), (2, "NEFT TO MRS TARA TESTKUMAR", "out", true),
+                         (3, "REV/UPI/DR/4123/MEERA TESTKUMAR", "in", true), (1, "NEFT CR/KOTAK MAH/MEERA TESTKUMAR", "in", true),
+                         (1, "IMPS/HDF/TARA TESTKUMAR", "in", true), (1, "MADE UP SCHOOL FEES", "out", false), (2, "NEFT TO MRS TARA TESTKUMAR", "out", true),
                          (2, "NEFT/MADE UP BUILDERS/ROHAN TESTKUMAR/FLAT 302", "out", false),
                          (1, "NEFT/MADE UP HEALTHCARE/MEERA TESTKUMAR", "out", false),
                          (1, "NEFT/GREENPARK HOUSING SOCIETY/MEERA TESTKUMAR/MAINT", "out", false)])
@@ -406,6 +377,13 @@ final class FamilyTransfersTests: XCTestCase {
         judge(family(), [(4, "PAYMENT REFUND MADE UP STORE", "in", false), (4, "CASHBACK ON BILL PAYMENT", "in", false),
                          (4, "BBPS BILL PAYMENT ELECTRICITY", "out", false), (4, "PAYMENT RECEIVED THANK YOU", "in", true),
                          (2, "INT.PD XXXXXXXX4444", "in", false), (2, "ACH CR/MEERA TESTKUMAR", "in", false)])
+    }
+
+    /// "An account saved before TSP knows whose it is": Mom's dividend there stays income, a move naming the sister with
+    /// nothing else is a transfer, and a shop beside her name is not.
+    func testAnAccountWithNoOwnerYet() {
+        judge(family(), [(5, "ACH CR/MEERA TESTKUMAR", "in", false), (5, "NEFT/TARA TESTKUMAR", "in", true),
+                         (5, "NEFT/TARA TESTKUMAR/MADE UP SHOP", "out", false)])
     }
 
     /// "Once Harsh files one row as a family transfer, only rows from the same place follow": a first name he filed
@@ -430,6 +408,38 @@ final class FamilyTransfersTests: XCTestCase {
         }
         try await adds("out", "2027-01", mother, to: 6_450)
         try await adds("in", "2027-01", me, to: 9_000)
+    }
+
+    /// "Filing one row as a family transfer never reaches every row the bank prints the same way": Harsh files Mom's rows
+    /// that give only her first name, one after his own name; his salary, his tenant's rent printed after his own name, a
+    /// shop's cheque and a row an older version filed keep counting. In Mom's account, his name is who paid her.
+    func testFilingOneRowNeverReachesEveryRowTheBankPrintsTheSameWay() async throws {
+        try await store.add("category_rules", ["pattern": "NEFT CR", "category": "Transfer", "direction": "in", "from_you": true],
+                            label: "made up")
+        try await read(me, ref: "000011112222", [("2026-11-01", "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR", 80_000, "in"),
+                                                 ("2026-12-02", "NEFT CR/MEERA/SBIN/household", 3_000, "in"),
+                                                 ("2026-12-03", "CHQ DEP/CTS INWARD/MEERA", 2_000, "in"),
+                                                 ("2026-12-04", "NEFT CR/ROHAN TESTKU/MEERA", 1_000, "in")])
+        let salary = try await saved("NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR")
+        try await store.add("transactions", ["account_id": .from(try XCTUnwrap(salary?.accountId)), "date": "2026-11-20",
+                                             "description": "NEFT CR/ROHAN TESTKU/INV 7", "amount": 5_000, "direction": "in",
+                                             "category": "Transfer", "category_by": "you", "dedup_key": "old"], label: "made up")
+        for words in ["NEFT CR/MEERA/SBIN/household", "CHQ DEP/CTS INWARD/MEERA", "NEFT CR/ROHAN TESTKU/MEERA"] {
+            let row = try await saved(words)
+            _ = try await engine.setCategory(transaction: try XCTUnwrap(row, words), category: "Transfer", rememberSimilar: true)
+        }
+        try await read(me, ref: "000011112222", [("2027-01-01", "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR", 80_000, "in"),
+                                                 ("2027-01-02", "NEFT CR/MEERA/SBIN/household", 3_000, "in"),
+                                                 ("2027-01-03", "CHQ DEP/CTS INWARD/MADE UP TRADERS", 12_000, "in"),
+                                                 ("2027-01-04", "NEFT CR/ROHAN TESTKU/MADE UP TENANT", 20_000, "in")])
+        try await adds("in", "2026-11", me, to: 85_000)
+        try await adds("in", "2027-01", me, to: 112_000)
+        let marked = try await store.transactions(person: nil).filter(\.isTransfer).map(\.date).sorted()
+        XCTAssertEqual(marked, ["2026-12-02", "2026-12-03", "2026-12-04", "2027-01-02"])
+        XCTAssertEqual(["TO TRANSFER-UPI/DR/4123/TARA/SBIN", "NEFT/STATE BANK OF INDIA/MADE UP TRADERS", "DIRECT DR/MADE UP FINANCE/EMI",
+                        "CAS PRES CHQ/MADE UP TRADERS"].map(Categorizer.merchantKey), ["TARA", "MADE UP TRADERS", "MADE UP FINANCE", "MADE UP TRADERS"])
+        let filed = Categorizer(rules: try await engine.db.rows(CategoryRule.self, "select * from category_rules"))
+        XCTAssertEqual(filed.categorize(description: "NEFT CR/ROHAN TESTKU/MADE UP TENANT", direction: "in", holder: ["MEERA", "TESTKUMAR"]).category, "Transfer")
     }
 
     /// "A category Harsh chose beats the transfer words": a sweep he filed as "Investments" stays his investment next

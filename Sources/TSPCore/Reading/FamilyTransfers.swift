@@ -81,6 +81,12 @@ public enum FamilyTransfers {
                           accounts: accounts.map { Account(id: $0.id, personId: $0.personId, number: $0.number, kind: $0.kind,
                                                            institution: $0.institution) })
         }
+
+        /// The words of the account holder's name, none while the account has no owner yet.
+        public func holder(of accountId: Int) -> [String] {
+            let owner = accounts.first { $0.id == accountId }?.personId
+            return members.first { $0.personId == owner }?.parts ?? []
+        }
     }
 
     /// Categories the built-in words give a payment to or from a person, where a family member's name with nothing else
@@ -89,7 +95,8 @@ public enum FamilyTransfers {
     static let personCategories: Set<String> = ["Other", "Other income", "Rent", "Rent received", "Gifts and family"]
 
     /// Words a bank prints around a name that say nothing about who else is involved: how the money moved (cheques and
-    /// their clearing included), bank names and codes, UPI handles, and titles such as "MRS" before a name.
+    /// their clearing included, SBI's "WDL" for money out and "REV" for money sent back), bank names, cut short too, and
+    /// codes, UPI handles, and titles such as "MRS" before a name. The categorizer leaves out a part made only of these.
     static let filler: Set<String> = [
         "NEFT", "IMPS", "RTGS", "UPI", "TRF", "TFR", "TRANSFER", "TRANSFERRED", "FROM", "FUND", "FUNDS", "INB", "INFT", "NET",
         "CHQ", "CHEQ", "CHEQUE", "CLG", "CLEARING", "CTS", "INWARD", "OUTWARD", "DEP", "DEPOSIT", "DEPOSITED",
@@ -98,7 +105,8 @@ public enum FamilyTransfers {
         "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
         "HDFC", "HDFCBANK", "ICICI", "SBI", "SBIN", "STATE", "INDIA", "KOTAK", "KKBK", "MAHINDRA", "AXIS", "UTIB", "CANARA",
         "CNRB", "PNB", "PUNB", "PUNJAB", "NATIONAL", "BARB", "BARODA", "IDFC", "IDFB", "FIRST", "YES", "YESB", "INDUSIND",
-        "INDB", "UNION", "UBIN", "IDBI", "FEDERAL", "FDRL", "MRS", "SMT", "SHRI", "SRI",
+        "INDB", "UNION", "UBIN", "IDBI", "FEDERAL", "FDRL", "MRS", "SMT", "SHRI", "SRI", "WDL",
+        "REV", "MAH", "HDF",
     ]
 
     /// Whether a row in the family account `accountId` moves money to or from another family account, by its own words.
@@ -126,12 +134,16 @@ public enum FamilyTransfers {
         // Another member as the one the money went to or came from: the first name the row prints, leaving out the
         // holder's own (banks print it before or after the other side's), stands in that member's full name, whatever
         // note follows. A payee printed first is who was paid, and a family name after it whose policy, fees or flat it
-        // was. An account with no owner yet has no name to leave out, so this isn't looked for there.
+        // was. An account with no owner yet has no name to leave out, so this isn't looked for there. The holder's own
+        // name lends no surname to the next one: "ROHAN TESTKUMAR MEERA SHARMA" in Rohan's account is Meera Sharma.
         if let owner = account.personId {
-            let own = family.members.first { $0.personId == owner }?.parts ?? []
-            if let at = firstWord(in: fields, where: { w in names(w) && !own.contains(where: { cutShort(w, of: $0) }) }),
-               named.contains(where: { m in spans(m, in: fields[at.field]).contains { $0.contains(at.word) } }) {
-                return true
+            let holder = family.members.first { $0.personId == owner }
+            let own = holder?.parts ?? []
+            if let at = firstWord(in: fields, where: { w in names(w) && !own.contains(where: { cutShort(w, of: $0) }) }) {
+                let held = Set((holder.map { spans($0, in: fields[at.field]) } ?? []).flatMap { Array($0) })
+                if named.contains(where: { m in
+                    spans(m, in: fields[at.field]).contains { $0.contains(at.word) && !$0.contains(where: held.contains) }
+                }) { return true }
             }
         }
         // Any member, the holder included, named in full with nothing else in the row, as on a move between Harsh's own
@@ -204,6 +216,12 @@ public enum FamilyTransfers {
             i += 1
         }
         return out
+    }
+
+    /// Whether a categorizer's key is only the holder's own name, whole or cut short ("ROHAN TESTKU" in Rohan's account).
+    static func holderOnly(_ key: String, _ holder: [String]) -> Bool {
+        let named = key.split(separator: " ").map(String.init).filter { $0.count >= 3 }
+        return !named.isEmpty && named.allSatisfy { w in holder.contains { cutShort(w, of: $0) } }
     }
 
     /// "TESTKUMAR", or the bank's cut-short "TESTKU": the whole part, or its first four letters or more.

@@ -197,7 +197,9 @@ public struct Importer {
                 byAccount[accountId, default: []].append((existing, amount, direction, balance))
                 continue
             }
-            let cat = categorizer.categorize(description: description, direction: direction)
+            let owner = people.first { $0.id == accountPeople[accountId] ?? nil }
+            let holder = owner.map { FamilyTransfers.Member(personId: $0.id, name: $0.name).parts } ?? []
+            let cat = categorizer.categorize(description: description, direction: direction, holder: holder)
             // A category Harsh chose for rows like this decides alone, and his "Transfer", remembered only for rows from
             // the same place (Categorizer), marks the row as one too, so it stays out of spending and income (issue #124);
             // otherwise the row's own words decide. Rows naming another family member or account are marked after
@@ -658,27 +660,8 @@ public struct Importer {
         return true
     }
 
-    /// The words a bank prints when money moves to the holder's own account, each as whole words in this order.
-    static let transferWords: [[String]] = [["SELF", "TRANSFER"], ["OWN", "ACCOUNT"], ["TO", "SELF"], ["SELF", "A", "C"],
-                                            ["OWN", "A", "C"], ["TRF", "TO", "OWN"], ["SWEEP"]]
-    /// The same words as banks also print them, run together.
-    static let joinedTransferWords: Set<String> = ["SELFTRANSFER", "SELFTRF", "TOSELF", "OWNACCOUNT", "OWNAC"]
-
-    /// Whether a row's words say the money moved to the holder's own account. Whole words only (issue #130), so
-    /// "UPI/RAMU SWEEPER" isn't a sweep, and "PAID TO SELF HELP GROUP" is a payment to a group, not to the holder. Words
-    /// run together count too: "SELFTRANSFER", "TOSELF", and a sweep such as "AUTOSWEEP", "SWEEPOUT" or "SWEEPIN" (a
-    /// sweeper or sweeping is not one).
     static func looksLikeTransfer(_ description: String) -> Bool {
-        let said = FamilyTransfers.words(description)
-        if said.contains(where: { w in
-            joinedTransferWords.contains(w)
-                || ((w.hasPrefix("SWEEP") || w.hasSuffix("SWEEP")) && !["SWEEPER", "SWEEPING", "SWEEPSTAKE"].contains(where: w.hasPrefix))
-        }) { return true }
-        return transferWords.contains { phrase in
-            said.indices.contains { i in
-                guard i + phrase.count <= said.count, Array(said[i..<(i + phrase.count)]) == phrase else { return false }
-                return !(phrase == ["TO", "SELF"] && i + 2 < said.count && said[i + 2] == "HELP")
-            }
-        }
+        let u = description.uppercased()
+        return ["SELF TRANSFER", "OWN ACCOUNT", "TO SELF", "SELF A/C", "TRF TO OWN", "SWEEP"].contains { u.contains($0) }
     }
 }

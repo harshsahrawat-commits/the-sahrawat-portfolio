@@ -43,22 +43,30 @@ public struct Categorizer: Sendable {
         (["INCOME TAX", "TDS", "ADVANCE TAX", "PROPERTY TAX", "MUNICIPAL", "CBDT", "GST PAYMENT"], "Taxes", "out"),
     ]
 
-    /// A stable key for "transactions like this one": letters only, no numbers or reference codes.
+    /// A stable key for "transactions like this one": letters only, no numbers or reference codes, and never a part made
+    /// only of words that say how the money moved or through which bank ("NEFT CR", "CHQ DEP", "TO TRANSFER", "DIRECT DR",
+    /// "STATE BANK OF INDIA"): banks print those on rows from anyone, so filing one such row would reach every payer's
+    /// (review of pull request 142; "DIRECT" for a direct debit and "CAS PRES" for a cheque the family's statements print).
     public static func merchantKey(_ description: String) -> String {
         let skip: Set<String> = ["UPI", "NEFT", "IMPS", "RTGS", "POS", "ECOM", "PAYMENT", "TRANSFER", "TO", "FROM", "BY", "DR", "CR", "INB",
                                  "MB", "BIL", "INF", "ACH", "NACH", "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
-                                 "PAID", "SENT", "RECEIVED", "MMT", "REF", "TXN"]
+                                 "PAID", "SENT", "RECEIVED", "MMT", "REF", "TXN", "DIRECT", "CAS", "PRES"]
         let parts = description.uppercased().components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
             .filter { $0.filter(\.isNumber).count < 3 }  // reference numbers and bank codes are not the merchant
             .map { $0.filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.count >= 3 && !skip.contains($0) }
+            .filter { $0.count >= 3 && !$0.split(separator: " ").allSatisfy { w in
+                w.count < 3 || skip.contains(String(w)) || FamilyTransfers.filler.contains(String(w))
+            } }
         return parts.first ?? ""
     }
 
-    public func categorize(description: String, direction: String) -> (category: String, by: String) {
+    /// `holder`: the account holder's name. Banks print it on rows from anyone ("NEFT CR/ROHAN TESTKU/MADE UP TENANT"), so
+    /// Harsh's remembered "Transfer" is never taken from a key made only of it (review of pull request 142).
+    public func categorize(description: String, direction: String, holder: [String] = []) -> (category: String, by: String) {
         let key = Self.merchantKey(description)
         let upper = description.uppercased()
-        if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }) {
+        if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }),
+           rule.category != "Transfer" || !FamilyTransfers.holderOnly(key, holder) {
             return (rule.category, "you")
         }
         // A remembered "Transfer" counts only for rows from the same place, above. Found inside other words, a first name
