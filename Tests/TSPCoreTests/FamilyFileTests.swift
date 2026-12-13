@@ -206,15 +206,13 @@ final class FamilyFileTests: XCTestCase {
         try await refused(start + #""fx_rates": {"pair": "USDINR", "date": "2026-11-23", "rate": 90}}"#, "fx_rates isn't a list")
         try await refused(start + #""fx_rates": [{"pair": "USDINR", "date": "2026-11-23", "rate": 90, "bank": "X"}]}"#,
                           "fx_rates, item 1 has bank, which a dollar rate doesn't have")
-        try await refused(start + #""accounts": [{"person": "mother", "kind": "bank", "institution": "X", "transactions": [{"date": "2026-11-01", "amount": 5, "direction": "out", "description": "Y", "is_transfer": "yes"}]}]}"#,
-                          "accounts, item 1, statement row 1 has an is_transfer that isn't true or false")
         try await refused(start + #""accounts": [{"person": "mother", "kind": "bank", "institution": "X", "transactions": [{"date": "2026-11-01", "amount": 5, "direction": "out", "description": "Y", "category": 5}]}]}"#,
                           "accounts, item 1, statement row 1 has a category that isn't words")
-        // A row can't be a transfer and not have the category "Transfer", or the other way round.
-        try await refused(start + #""accounts": [{"person": "mother", "kind": "bank", "institution": "X", "transactions": [{"date": "2026-11-01", "amount": 5, "direction": "out", "description": "Y", "is_transfer": false, "category": "Transfer"}]}]}"#,
-                          #"accounts, item 1, statement row 1 has is_transfer false and the category "Transfer", which don't agree"#)
-        try await refused(start + #""accounts": [{"person": "mother", "kind": "bank", "institution": "X", "transactions": [{"date": "2026-11-01", "amount": 5, "direction": "out", "description": "Y", "is_transfer": true, "category": "Food"}]}]}"#,
-                          #"accounts, item 1, statement row 1 has is_transfer true and the category "Food", which don't agree"#)
+        // The file never says a row is or isn't a transfer: the app decides, and a move between the family's accounts always is one.
+        try await refused(start + #""accounts": [{"person": "mother", "kind": "bank", "institution": "X", "transactions": [{"date": "2026-11-01", "amount": 5, "direction": "out", "description": "Y", "is_transfer": false}]}]}"#,
+                          "accounts, item 1, statement row 1 has is_transfer, which the family file doesn't set")
+        try await refused(start + #""accounts": [{"person": "mother", "kind": "bank", "institution": "X", "transactions": [{"date": "2026-11-01", "amount": 5, "direction": "out", "description": "Y", "is_transfer": true, "category": "Transfer"}]}]}"#,
+                          "accounts, item 1, statement row 1 has is_transfer, which the family file doesn't set")
     }
 
     /// A date in the file is read the way a statement's is, day before month: "05/11/2026" is 5 November 2026, not 11 May.
@@ -238,8 +236,8 @@ final class FamilyFileTests: XCTestCase {
     }
 
     /// Money moved between the family's own accounts counts as a transfer, with the category "Transfer", and stays out
-    /// of spending, whichever of the file's is_transfer, the file's category "Transfer" or the row's words says so. What
-    /// the file itself says decides first: its is_transfer false, or a category marked as Harsh's own, beats the words.
+    /// of spending, whether the file's category "Transfer" or the row's words say so. A category marked as Harsh's own
+    /// decides alone, as in the app: it beats the words.
     func testAMoveBetweenOwnAccountsIsATransferEvenWithACategoryGiven() async throws {
         try write(#"""
         {"format": "tsp-family-file-1",
@@ -247,15 +245,14 @@ final class FamilyFileTests: XCTestCase {
          "accounts": [{"ref": "savings", "person": "mother", "kind": "bank", "institution": "Made-up Bank", "transactions": [
            {"date": "2026-11-05", "description": "SELF TRANSFER TO OWN ACCOUNT", "amount": 24500, "direction": "out", "category": "Food"},
            {"date": "2026-11-05", "description": "NEFT TO SISTER", "amount": 20000, "direction": "out", "category": "Transfer"},
-           {"date": "2026-11-05", "description": "NEFT TO DAUGHTER", "amount": 3000, "direction": "out", "is_transfer": true},
            {"date": "2026-11-06", "description": "MADE-UP SHOP", "amount": 99, "direction": "out", "category": "Home", "category_by": "you"},
-           {"date": "2026-11-07", "description": "UPI/MADE-UP SWEEPER/CLEANING", "amount": 2000, "direction": "out", "category": "Home", "is_transfer": false},
+           {"date": "2026-11-07", "description": "UPI/MADE-UP SWEEPER/CLEANING", "amount": 2000, "direction": "out", "category": "Home", "category_by": "you"},
            {"date": "2026-11-07", "description": "UPI/PAID TO SELF HELP GROUP", "amount": 700, "direction": "out", "category": "Gifts and family", "category_by": "you"},
            {"date": "2026-11-08", "description": "NEFT TO MADE-UP AUNT", "amount": 1500, "direction": "out", "category": "Transfer", "category_by": "you"}]}]}
         """#)
         _ = try await FamilyFile.load(file, into: engine)
         let rows = try await engine.store.transactions(person: nil)
-        for words in ["SELF TRANSFER TO OWN ACCOUNT", "NEFT TO SISTER", "NEFT TO DAUGHTER", "NEFT TO MADE-UP AUNT"] {
+        for words in ["SELF TRANSFER TO OWN ACCOUNT", "NEFT TO SISTER", "NEFT TO MADE-UP AUNT"] {
             let row = rows.first { $0.description == words }
             XCTAssertEqual(row?.isTransfer, true, words)
             XCTAssertEqual(row?.category, "Transfer", words)
@@ -276,7 +273,8 @@ final class FamilyFileTests: XCTestCase {
 
     /// Money one person sends to another's account shows up twice in the file, once going out and once coming in. The
     /// app's pair check finds the two rows by the other person's name, with no SELF words, and marks both as a transfer,
-    /// so the money is neither spending nor income. A row the file says isn't a transfer is never paired.
+    /// so the money is neither spending nor income, whatever it was for: rent paid to someone in the family is a transfer
+    /// too (Harsh, 13 December 2026). The next day's pair check leaves it all as it is.
     func testMoneyBetweenTwoPeoplesAccountsIsATransferOnBothSides() async throws {
         try write(#"""
         {"format": "tsp-family-file-1",
@@ -285,27 +283,27 @@ final class FamilyFileTests: XCTestCase {
            {"ref": "mother-savings", "person": "mother", "kind": "bank", "institution": "Made-up Bank", "transactions": [
              {"date": "2026-11-05", "description": "NEFT TO KAVI EXAMPLE", "amount": 10000, "direction": "out"},
              {"date": "2026-11-05", "description": "UPI/SWIGGY/ORDER", "amount": 500, "direction": "out"},
-             {"date": "2026-11-10", "description": "NEFT TO KAVI EXAMPLE FOR RENT", "amount": 4000, "direction": "out", "is_transfer": false}]},
+             {"date": "2026-11-10", "description": "NEFT TO KAVI EXAMPLE FOR RENT", "amount": 4000, "direction": "out"}]},
            {"ref": "me-savings", "person": "me", "kind": "bank", "institution": "Other Made-up Bank", "transactions": [
              {"date": "2026-11-06", "description": "NEFT FROM USHA", "amount": 10000, "direction": "in"},
              {"date": "2026-11-10", "description": "NEFT FROM USHA EXAMPLE", "amount": 4000, "direction": "in"}]}]}
         """#)
         _ = try await FamilyFile.load(file, into: engine)
+        // The daily work runs the same pair check again; it changes nothing.
+        try await engine.markTransfers()
         let rows = try await engine.store.transactions(person: nil)
-        for words in ["NEFT TO KAVI EXAMPLE", "NEFT FROM USHA"] {
+        for words in ["NEFT TO KAVI EXAMPLE", "NEFT FROM USHA", "NEFT TO KAVI EXAMPLE FOR RENT", "NEFT FROM USHA EXAMPLE"] {
             let row = rows.first { $0.description == words }
             XCTAssertEqual(row?.isTransfer, true, words)
             XCTAssertEqual(row?.category, "Transfer", words)
         }
-        for words in ["UPI/SWIGGY/ORDER", "NEFT TO KAVI EXAMPLE FOR RENT", "NEFT FROM USHA EXAMPLE"] {
-            XCTAssertEqual(rows.first { $0.description == words }?.isTransfer, false, words)
-        }
+        XCTAssertEqual(rows.first { $0.description == "UPI/SWIGGY/ORDER" }?.isTransfer, false)
 
-        // Spending is the food and the rent the file says isn't a transfer; income is only that rent coming in.
+        // Spending is only the food; nothing came in from outside the family.
         let spent = try await engine.store.categoryTotals(direction: "out", month: "2026-11", person: nil)
-        XCTAssertEqual(spent.map(\.total).reduce(0, +), 4500, accuracy: 0.001)
+        XCTAssertEqual(spent.map(\.total).reduce(0, +), 500, accuracy: 0.001)
         let earned = try await engine.store.categoryTotals(direction: "in", month: "2026-11", person: nil)
-        XCTAssertEqual(earned.map(\.total).reduce(0, +), 4000, accuracy: 0.001)
+        XCTAssertEqual(earned.map(\.total).reduce(0, +), 0, accuracy: 0.001)
     }
 
     /// A check run on the family's figures reads no file and asks for no Claude key, so it never calls Claude; the real
