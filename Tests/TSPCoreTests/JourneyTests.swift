@@ -151,6 +151,121 @@ struct JourneyTests {
             #expect(try await home.cards(.matured).isEmpty)
         }
     }
+
+    // MARK: Journey 9
+
+    @Test("Mom's loan statement raises what the family owes and lowers net worth, counted once as it is paid down")
+    func momsLoanRaisesWhatIsOwed() async throws {
+        try await Household.run { home in
+            try await home.addDeposit(for: home.harsh, bank: "Test Bank", amount: 100_000, from: "2026-01-01", to: Papers.tenYearsOn)
+            try await home.read("mom-sbi-october.pdf", Papers.october.printed, answer: Papers.momsBankAnswer(Papers.october))
+            #expect(try await home.netWorth(nil) == 151_500)
+
+            // Mom's loan statement for October: ₹3,00,000 still owed.
+            try await home.read("mom-loan-october.pdf", Papers.loanPrinted("31/10/2026", "3,00,000.00"),
+                                answer: Papers.momsLoanAnswer(asOf: "2026-10-31", owed: 300_000))
+            #expect(try await home.owed(nil) == 300_000)
+            #expect(try await home.owed(home.mom) == 300_000)
+            #expect(try await home.owed(home.harsh) == 0)
+            #expect(try await home.netWorth(home.mom) == 51_500 - 300_000)
+            #expect(try await home.netWorth(nil) == 151_500 - 300_000)
+            #expect(try await home.netWorth(home.harsh) == 100_000)
+
+            // November's statement: she has paid it down to ₹2,92,000. It is still one loan, not a second one.
+            try await home.read("mom-loan-november.pdf", Papers.loanPrinted("30/11/2026", "2,92,000.00"),
+                                answer: Papers.momsLoanAnswer(asOf: "2026-11-30", owed: 292_000))
+            #expect(try await home.engine.store.loans(person: nil).count == 1)
+            #expect(try await home.owed(nil) == 292_000)
+            #expect(try await home.netWorth(nil) == 151_500 - 292_000)
+
+            // An older statement found later (September, ₹3,08,000) changes nothing: what's owed is today's figure.
+            try await home.read("mom-loan-september.pdf", Papers.loanPrinted("30/09/2026", "3,08,000.00"),
+                                answer: Papers.momsLoanAnswer(asOf: "2026-09-30", owed: 308_000))
+            #expect(try await home.engine.store.loans(person: nil).count == 1)
+            #expect(try await home.owed(nil) == 292_000)
+            #expect(try await home.netWorth(nil) == 151_500 - 292_000)
+        }
+    }
+
+    // MARK: Journey 16
+
+    @Test("Everyone's view is Harsh's, Mom's and his sister's views added together, for everything that has an owner")
+    func everyoneAddsUpFromEachPerson() async throws {
+        try await Household.run { home in
+            // Harsh: a deposit typed in, and half of the family flat. Mom: her bank statement, her loan, the other half
+            // of the flat. His sister: a deposit typed in. No property papers yet, so the flat's figure is made up
+            // (Harsh, 2026-12-13: simulate numbers where no paper exists). An item with no owner counts under Everyone
+            // and in nobody's own view; how it should show is open in issue #27, so every item here has an owner.
+            try await home.addDeposit(for: home.harsh, bank: "Test Bank", amount: 100_000, from: "2026-01-01", to: Papers.tenYearsOn)
+            try await home.addDeposit(for: home.sister, bank: "Other Bank", amount: 75_000, from: "2026-02-01", to: Papers.tenYearsOn)
+            try await home.read("mom-sbi-october.pdf", Papers.october.printed, answer: Papers.momsBankAnswer(Papers.october))
+            try await home.read("mom-loan-october.pdf", Papers.loanPrinted("31/10/2026", "3,00,000.00"),
+                                answer: Papers.momsLoanAnswer(asOf: "2026-10-31", owed: 300_000))
+            let flat = try await home.engine.store.add("properties", ["name": "Family flat", "kind": "flat", "value": 8_000_000], label: "Add property")
+            try await home.engine.store.setPropertyOwners(flat, owners: [PropertyOwner(personId: home.harsh, share: 50),
+                                                                         PropertyOwner(personId: home.mom, share: 50)])
+
+            let everyone = try await home.snapshot(nil)
+            let people = try await [home.snapshot(home.harsh), home.snapshot(home.mom), home.snapshot(home.sister)]
+            for kind in ["bank", "fd", "property"] {
+                #expect(everyone.value(kind) == people.map { $0.value(kind) }.reduce(0, +), "\(kind) should add up across the family")
+            }
+            #expect(everyone.loans == people.map(\.loans).reduce(0, +))
+            #expect(everyone.net == people.map(\.net).reduce(0, +))
+
+            // The figures each person sees.
+            #expect(everyone.net == 7_926_500)
+            #expect(people[0].net == 100_000 + 4_000_000)
+            #expect(people[1].net == 51_500 + 4_000_000 - 300_000)
+            #expect(people[2].net == 75_000)
+            // Mom's view shows none of Harsh's or his sister's deposits.
+            #expect(people[1].value("fd") == 0)
+        }
+    }
+
+    // MARK: Journey 18
+
+    @Test("Harsh undoes a mistake from History and everything goes back, then the statement can be read again")
+    func undoFromHistory() async throws {
+        try await Household.run { home in
+            try await home.addDeposit(for: home.harsh, bank: "Test Bank", amount: 100_000, from: "2026-01-01", to: Papers.tenYearsOn)
+            let file = try await home.read("mom-sbi-october.pdf", Papers.october.printed, answer: Papers.momsBankAnswer(Papers.october))
+            #expect(try await home.netWorth(nil) == 151_500)
+
+            // A typing slip: Harsh's deposit saved as ₹10,00,000. He undoes that edit from History.
+            let deposit = try #require(try await home.engine.store.fixedDeposits(person: home.harsh).first)
+            try await home.engine.store.edit("fixed_deposits", id: deposit.id, ["principal": 1_000_000], label: "Edit fixed deposit")
+            #expect(try await home.netWorth(nil) == 1_051_500)
+            let slip = try #require(try await home.change("Edit fixed deposit"))
+            _ = try await home.engine.store.undo(batch: slip.id)
+            #expect(try await home.engine.store.fixedDeposits(person: home.harsh).first?.principal == 100_000)
+            #expect(try await home.netWorth(nil) == 151_500)
+
+            // Mom's statement turns out to be the wrong one: he undoes its reading. Her rows, her account and her
+            // balance all go, and the totals are back to before it arrived.
+            let read = try #require(try await home.change("Read mom-sbi-october.pdf"))
+            _ = try await home.engine.store.undo(batch: read.id)
+            #expect(try await home.engine.db.scalarInt("select count(*)::int from transactions") == 0)
+            #expect(try await home.engine.store.bankAccounts(person: home.mom).isEmpty)
+            #expect(try await home.netWorth(nil) == 100_000)
+            #expect(try await home.netWorth(home.mom) == 0)
+            #expect(try await home.change("Read mom-sbi-october.pdf")?.undoneAt != nil)
+
+            // Undoing it a second time is refused, and nothing changes.
+            do {
+                _ = try await home.engine.store.undo(batch: read.id)
+                Issue.record("undoing the same change twice should be refused")
+            } catch {
+                #expect(error.localizedDescription == "This change was already undone.")
+            }
+            #expect(try await home.netWorth(nil) == 100_000)
+
+            // The very same file uploaded again is read again (not turned away as already known) and counts once.
+            try await home.upload(file, answer: Papers.momsBankAnswer(Papers.october))
+            #expect(try await home.engine.db.scalarInt("select count(*)::int from transactions") == 3)
+            #expect(try await home.netWorth(nil) == 151_500)
+        }
+    }
 }
 
 // MARK: - The household the journeys run in
@@ -208,14 +323,41 @@ final class Household: @unchecked Sendable {
                                                           "person_id": .number(Double(person))], label: "Add fixed deposit")
     }
 
-    /// Net worth as Home shows it: for everyone (nil) or one person.
-    func netWorth(_ person: Int?) async throws -> Double {
-        try await Portfolio.snapshot(store: engine.store, prices: engine.prices, person: person).net
+    /// Uploads one made-up paper that the stand-in reads as `answer`, checks it was read with nothing to check, and
+    /// returns the file so the very same file can be uploaded again.
+    @discardableResult
+    func read(_ name: String, _ lines: [String], answer: JSONValue) async throws -> URL {
+        let file = try paper(name, lines)
+        try await upload(file, answer: answer)
+        return file
     }
 
+    func upload(_ file: URL, answer: JSONValue) async throws {
+        reader.answer = { _ in answer }
+        let result = await engine.upload([file])
+        guard case .done(let summary) = result.first?.outcome else {
+            Issue.record("\(file.lastPathComponent) wasn't read: \(String(describing: result.first?.outcome))"); return
+        }
+        #expect(summary.notSure == 0, "\(file.lastPathComponent) should add up")
+    }
+
+    /// What Home shows for everyone (nil) or one person.
+    func snapshot(_ person: Int?) async throws -> PortfolioSnapshot {
+        try await Portfolio.snapshot(store: engine.store, prices: engine.prices, person: person)
+    }
+
+    /// Net worth as Home shows it: for everyone (nil) or one person.
+    func netWorth(_ person: Int?) async throws -> Double { try await snapshot(person).net }
+
+    /// What is owed (loans), as Home shows it.
+    func owed(_ person: Int?) async throws -> Double { try await snapshot(person).loans }
+
     /// The fixed deposits line on Home for one person.
-    func deposits(_ person: Int?) async throws -> Double {
-        try await Portfolio.snapshot(store: engine.store, prices: engine.prices, person: person).value("fd")
+    func deposits(_ person: Int?) async throws -> Double { try await snapshot(person).value("fd") }
+
+    /// The newest change in History with this label.
+    func change(_ label: String) async throws -> ChangeBatch? {
+        try await engine.store.batches().first { $0.label == label }
     }
 
     /// The cards of one kind waiting in Needs you.
@@ -306,6 +448,23 @@ enum Papers {
                  "direction": .string(r.direction), "balance_after": .number(r.after), "ref": nil]
             }),
             "holdings": [], "investment_transactions": [], "fixed_deposits": [], "insurance_policies": [], "loans": [], "ppf_accounts": [], "unsure": [],
+        ]
+    }
+
+    static func loanPrinted(_ date: String, _ owed: String) -> [String] {
+        ["State Bank of India", "Loan Account Statement", "Borrower : MEERA TESTKUMAR", "Loan LN-2201, personal loan",
+         "Statement as on \(date)", "Amount sanctioned 5,00,000.00 at 9.50% a year", "Monthly instalment 12,000.00",
+         "Principal outstanding \(owed)"]
+    }
+
+    static func momsLoanAnswer(asOf: String, owed: Double) -> JSONValue {
+        [
+            "doc_type": "loan", "institution": "State Bank of India", "holder": "MEERA TESTKUMAR", "statement_date": .string(asOf),
+            "period_start": nil, "period_end": nil, "statement_total": nil, "accounts": [], "transactions": [],
+            "loans": [["lender": "State Bank of India", "kind": "personal", "number_ref": "LN-2201", "principal": 500_000,
+                       "outstanding": .number(owed), "as_of": .string(asOf), "rate": 9.5, "emi": 12_000,
+                       "start_date": "2023-01-01", "end_date": "2028-12-31"]],
+            "holdings": [], "investment_transactions": [], "fixed_deposits": [], "insurance_policies": [], "ppf_accounts": [], "unsure": [],
         ]
     }
 
