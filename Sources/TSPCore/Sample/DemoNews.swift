@@ -54,3 +54,27 @@ extension DailyNews {
         DailyNews(db: db, call: DemoNewsCall(), feeds: NewsFeeds(db: db, fetcher: DemoNewsFetcher(), pause: 0))
     }
 }
+
+/// A stand-in for the research room, for the sample family: it answers on the Mac in the shape Claude's web search
+/// answers in (text with citations, the search results, the searches made), all made up. Nothing goes online.
+struct DemoResearchCall: ResearchCall {
+    func send(_ body: JSONValue) async throws -> JSONValue {
+        let content = body["messages"]?.array?.first?["content"]?.string ?? ""
+        let names = JSONValue.parse(content)?["names"]?.array?.compactMap(\.string) ?? []
+        let name = names.first ?? "the item"
+        let slug = name.lowercased().filter { $0.isLetter || $0.isNumber }
+        let url = "https://example.com/sample/\(slug)-news"
+        let title = "Made-up: \(name) news for the sample family"
+        return [
+            "model": "stand-in", "stop_reason": "end_turn",
+            "content": [
+                ["type": "server_tool_use", "id": "srvtoolu_demo", "name": "web_search", "input": ["query": .string(name)]],
+                ["type": "web_search_tool_result", "tool_use_id": "srvtoolu_demo",
+                 "content": [["type": "web_search_result", "url": .string(url), "title": .string(title), "page_age": "today"]]],
+                ["type": "text", "text": .string("Made-up for the sample family: \(name) announced its quarterly results this week."),
+                 "citations": [["type": "web_search_result_location", "url": .string(url), "title": .string(title), "cited_text": "Made-up results."]]],
+            ],
+            "usage": ["input_tokens": 0, "output_tokens": 0, "server_tool_use": ["web_search_requests": 0]],
+        ]
+    }
+}

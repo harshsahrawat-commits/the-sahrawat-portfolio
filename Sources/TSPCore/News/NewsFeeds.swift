@@ -90,6 +90,8 @@ public final class NewsFeeds: @unchecked Sendable {
         var kind: OutgoingCheck.Kind = .security
         /// The item's own name, for the app's plain words when a look-up isn't sent. It stays on the Mac.
         var label: String = ""
+        /// Its ticker or code as saved, so a look-up from the Ask panel can name it that way.
+        var code: String? = nil
     }
 
     public func refresh(googleNews: Bool = true) async -> Result {
@@ -178,7 +180,7 @@ public final class NewsFeeds: @unchecked Sendable {
                           phrase: area ? nil : Self.phrase(r.name).map(Self.wordPattern),
                           ticker: area ? nil : Self.ticker(r.code).map { try! NSRegularExpression(pattern: "(?<![A-Z0-9])" + NSRegularExpression.escapedPattern(for: $0) + "(?![A-Z0-9])") },
                           query: area ? (place.isEmpty ? nil : place) : freeText ? nil : r.name,
-                          kind: area ? .place : .security, label: r.name)
+                          kind: area ? .place : .security, label: r.name, code: r.code)
         }
     }
 
