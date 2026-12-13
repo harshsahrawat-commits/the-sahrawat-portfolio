@@ -198,9 +198,10 @@ public struct Importer {
                 continue
             }
             let cat = categorizer.categorize(description: description, direction: direction)
-            // A category Harsh chose for rows like this decides alone, and his "Transfer" marks the row as one too, so it
-            // stays out of spending and income (issue #124); otherwise the row's own words decide. Rows naming another
-            // family member or account are marked after reading (Engine.markTransfers).
+            // A category Harsh chose for rows like this decides alone, and his "Transfer", remembered only for rows from
+            // the same place (Categorizer), marks the row as one too, so it stays out of spending and income (issue #124);
+            // otherwise the row's own words decide. Rows naming another family member or account are marked after
+            // reading (Engine.markTransfers).
             let transfer = cat.by == "you" ? cat.category == "Transfer" : Self.looksLikeTransfer(description)
             let text = try await tx.jsonText("""
             with ins as (

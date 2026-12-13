@@ -203,16 +203,23 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(next?.isTransfer, true)
         try await adds("out", "2027-01", mother, to: 0)
 
-        // A row filed as "Transfer" that missed the mark (as rows read before this fix did) gets it from the next check.
+        // A row filed as "Transfer" that missed the mark (as rows read before this fix did) gets it from the next check,
+        // when it comes from the same place as the row Harsh filed. Changed in review round 1 of pull request 142 (13
+        // December 2026, finding 2 there): a row an older version filed only because his remembered words turned up inside
+        // its own ("SAM TESTKUMAR TRADERS" holds "M TESTKUMAR") keeps counting, as it did then. A row whose category is
+        // "Transfer" from the app's own words gets the mark too, as everywhere in the app.
         let account = try XCTUnwrap(next?.accountId)
-        let old = try await store.add("transactions", ["account_id": .from(account), "date": "2027-01-09", "description": "NEFT/AUNT/SBIN",
-                                                       "amount": 1_200, "direction": "out", "category": "Transfer", "category_by": "you",
-                                                       "dedup_key": "old"], label: "made up")
+        for (words, amount, by) in [("NEFT/M TESTKUMAR/HDFC/rent", 1_200.0, "you"), ("NEFT/SAM TESTKUMAR TRADERS", 800, "you"),
+                                    ("NEFT/AUNT/SBIN", 500, "rule")] {
+            try await store.add("transactions", ["account_id": .from(account), "date": "2027-01-09", "description": .string(words),
+                                                 "amount": .number(amount), "direction": "out", "category": "Transfer",
+                                                 "category_by": .string(by), "dedup_key": .string("old \(words)")], label: "made up")
+        }
         try await engine.markTransfers()
-        let fixed = try await store.transactions(person: nil).first { $0.id == old }
-        XCTAssertEqual(fixed?.isTransfer, true)
+        try await marks(["NEFT/M TESTKUMAR/HDFC/rent": true, "NEFT/SAM TESTKUMAR TRADERS": false, "NEFT/AUNT/SBIN": true])
+        let fixed = try await saved("NEFT/M TESTKUMAR/HDFC/rent")
         XCTAssertEqual(fixed?.categoryBy, "you")
-        try await adds("out", "2027-01", mother, to: 0)
+        try await adds("out", "2027-01", mother, to: 800)
     }
 
     /// Check 7: "Mom's salary stays her income." Her own name on her own account's rows doesn't make them transfers.
@@ -341,5 +348,102 @@ final class FamilyTransfersTests: XCTestCase {
         try await row(hers, "2026-12-05", "UPI/TAX1111/MADE UP SHOP", 400, "out")
         try await engine.markTransfers()
         try await marks(["UPI/TAX1111/MADE UP SHOP": false])
+    }
+
+    // Review round 1 of pull request 142 (13 December 2026) found these. Each check below fails on the version it read.
+    // The first ones judge rows in memory, by the rules alone: Rohan's bank (1), Meera's (2), Tara's (3) and Rohan's card (4).
+
+    func family(mom: String = "Meera Testkumar") -> FamilyTransfers.Family {
+        .init(members: [.init(personId: 1, name: "Rohan Testkumar"), .init(personId: 2, name: mom), .init(personId: 3, name: "Tara Testkumar")],
+              accounts: [.init(id: 1, personId: 1, number: "000011112222", institution: "Made Up Bank"),
+                         .init(id: 2, personId: 2, number: "000033334444", institution: "Made Up Bank"),
+                         .init(id: 3, personId: 3, number: "000000001111", institution: "Made Up Bank"),
+                         .init(id: 4, personId: 1, number: "0012345678", kind: "card", institution: "Made Up Card Bank")])
+    }
+
+    /// Checks whether each row, sorted by the built-in words first as a read row is, is a family transfer.
+    func judge(_ family: FamilyTransfers.Family, _ rows: [(account: Int, words: String, direction: String, transfer: Bool)],
+               file: StaticString = #filePath, line: UInt = #line) {
+        for r in rows {
+            let category = Categorizer(rules: []).categorize(description: r.words, direction: r.direction).category
+            XCTAssertEqual(FamilyTransfers.isFamilyTransfer(r.words, accountId: r.account, direction: r.direction, category: category,
+                                                           family: family), r.transfer, r.words, file: file, line: line)
+        }
+    }
+
+    /// "A full name is the first name and the surname side by side": a payer outside the family who shares Mom's first
+    /// name, beside Harsh's own name, or a shop named after the sister stays income; Mom's full name after Harsh's own, or
+    /// with her surname first, is her. With Mom saved as "Meera Devi Testkumar", a helper called Meera Devi, a Meera Rani
+    /// Testkumar or "MEERA T" isn't her either; her name with or without her middle name or its initial is.
+    func testAFullNameIsTheFirstNameAndTheSurnameSideBySide() {
+        judge(family(), [(1, "NEFT CR/MADE UP BANK/MEERA SHARMA/ROHAN TESTKUMAR", "in", false),
+                         (1, "NEFT CR/ROHAN TESTKUMAR/MEERA SHARMA", "in", false), (2, "NEFT CR/TARA FASHIONS/MEERA TESTKUMAR", "in", false),
+                         (1, "NEFT CR/ROHAN TESTKUMAR/MEERA TESTKUMAR", "in", true), (1, "NEFT CR/TESTKUMAR MEERA/household", "in", true),
+                         (1, "UPI/CR/MEERA T/okaxis", "in", false)])
+        judge(family(mom: "Meera Devi Testkumar"), [
+            (1, "UPI/CR/MEERA DEVI/maid@okaxis", "in", false), (1, "UPI/CR/MEERA RANI TESTKUMAR", "in", false),
+            (1, "UPI/CR/MEERA T/okaxis", "in", false), (1, "NEFT CR/MEERA DEVI TESTKUMAR", "in", true),
+            (1, "NEFT CR/MEERA D TESTKUMAR", "in", true), (1, "NEFT CR/MEERA TESTKUMAR", "in", true)])
+    }
+
+    /// "Who the money went to or came from decides": money Mom sends Harsh with a note the built-in words know ("SCHOOL
+    /// FEES", "medical", "EMI") is still a transfer (Harsh: "whatever transfer my mother does to my account or my sister's
+    /// account is just an internal family transfer"), while a builder, a hospital or a housing society printed before a
+    /// family name is who was paid, and stays spending. A title such as "MRS" before a family name changes nothing.
+    func testWhoTheMoneyWentToOrCameFromDecides() {
+        judge(family(), [(2, "NEFT TO ROHAN TESTKUMAR/SCHOOL FEES", "out", true), (2, "UPI/ROHAN TESTKUMAR/rohan@okaxis/medical", "out", true),
+                         (2, "NEFT TO ROHAN TESTKUMAR/for EMI", "out", true), (1, "NEFT CR/MEERA TESTKUMAR/SCHOOL FEES", "in", true),
+                         (1, "MADE UP SCHOOL FEES", "out", false), (2, "NEFT TO MRS TARA TESTKUMAR", "out", true),
+                         (2, "NEFT/MADE UP BUILDERS/ROHAN TESTKUMAR/FLAT 302", "out", false),
+                         (1, "NEFT/MADE UP HEALTHCARE/MEERA TESTKUMAR", "out", false),
+                         (1, "NEFT/GREENPARK HOUSING SOCIETY/MEERA TESTKUMAR/MAINT", "out", false)])
+    }
+
+    /// "Money from outside on the family's own accounts keeps counting": a refund or cashback on the card, or a bill paid
+    /// with it, is not the card's bill being paid; interest showing Mom's own account's number, and a dividend with only
+    /// her name, are her income.
+    func testMoneyFromOutsideOnTheFamilysOwnAccountsKeepsCounting() {
+        judge(family(), [(4, "PAYMENT REFUND MADE UP STORE", "in", false), (4, "CASHBACK ON BILL PAYMENT", "in", false),
+                         (4, "BBPS BILL PAYMENT ELECTRICITY", "out", false), (4, "PAYMENT RECEIVED THANK YOU", "in", true),
+                         (2, "INT.PD XXXXXXXX4444", "in", false), (2, "ACH CR/MEERA TESTKUMAR", "in", false)])
+    }
+
+    /// "Once Harsh files one row as a family transfer, only rows from the same place follow": a first name he filed
+    /// ("TARA", "MEERA") doesn't take "SITARAM SWEETS", "STARAIR TRAVELS" or "MEERAJ TRADERS" out of spending or income.
+    func testARememberedFamilyTransferCountsOnlyForRowsFromTheSamePlace() async throws {
+        try await read(mother, ref: "000033334444", [("2026-12-05", "UPI/TARA/sis@okaxis", 2_000, "out")])
+        try await read(me, ref: "000011112222", [("2026-12-06", "UPI/CR/MEERA/maid@okaxis", 2_000, "in")])
+        try await marks(["UPI/TARA/sis@okaxis": false, "UPI/CR/MEERA/maid@okaxis": false])  // a first name alone, until he files it
+        for words in ["UPI/TARA/sis@okaxis", "UPI/CR/MEERA/maid@okaxis"] {
+            let first = try await saved(words)
+            _ = try await engine.setCategory(transaction: try XCTUnwrap(first, words), category: "Transfer", rememberSimilar: true)
+        }
+        try await read(mother, ref: "000033334444", [("2027-01-05", "UPI/TARA/sis@okaxis", 2_000, "out"),
+                                                     ("2027-01-06", "POS SITARAM SWEETS", 450, "out"),
+                                                     ("2027-01-07", "UPI/STARAIR TRAVELS/booking", 6_000, "out")])
+        try await read(me, ref: "000011112222", [("2027-01-08", "NEFT CR/MEERAJ TRADERS/INV 42", 9_000, "in")])
+        let next = try await store.transactions(person: nil).filter { $0.date >= "2027-01-01" }
+        XCTAssertEqual(next.first { $0.description == "UPI/TARA/sis@okaxis" }?.isTransfer, true, "the place Harsh filed")
+        for words in ["POS SITARAM SWEETS", "UPI/STARAIR TRAVELS/booking", "NEFT CR/MEERAJ TRADERS/INV 42"] {
+            XCTAssertEqual(next.first { $0.description == words }?.isTransfer, false, words)
+            XCTAssertNotEqual(next.first { $0.description == words }?.category, "Transfer", words)
+        }
+        try await adds("out", "2027-01", mother, to: 6_450)
+        try await adds("in", "2027-01", me, to: 9_000)
+    }
+
+    /// "A category Harsh chose beats the transfer words": a sweep he filed as "Investments" stays his investment next
+    /// month too.
+    func testHarshsOwnCategoryBeatsTransferWords() async throws {
+        try await read(mother, ref: "000033334444", [("2026-12-05", "AUTO SWEEP TO FD", 50_000, "out")])
+        try await marks(["AUTO SWEEP TO FD": true])
+        let sweep = try await saved("AUTO SWEEP TO FD")
+        _ = try await engine.setCategory(transaction: try XCTUnwrap(sweep), category: "Investments", rememberSimilar: true)
+        try await read(mother, ref: "000033334444", [("2027-01-05", "AUTO SWEEP TO FD", 50_000, "out")])
+        let next = try await store.transactions(person: nil).first { $0.date == "2027-01-05" }
+        XCTAssertEqual(next?.category, "Investments")
+        XCTAssertEqual(next?.categoryBy, "you")
+        XCTAssertEqual(next?.isTransfer, false)
+        try await adds("out", "2027-01", mother, to: 50_000)
     }
 }

@@ -13,13 +13,14 @@ import Foundation
 /// A/C", a sweep), is a card's own "payment received" line, or names someone in the family in full. The names are the
 /// family's own, as saved for each person, and nothing else (Harsh, 13 December 2026, naming himself, his mother and his
 /// sister in full: "To make sure TSP identifies the right transactions as family transfers: only look out for the
-/// following names"): a first name and the surname, which a bank may cut short ("TESTKU" for "TESTKUMAR") or split with a stray
-/// space ("TEST KUMAR"), so a first name or an initial
-/// alone is not enough. Another member's name counts wherever it is printed; the owner's own name only when the row names
-/// nothing else, as on a move between Harsh's own two banks, because banks print the holder's name on a salary too. A name
-/// counts only on a row the built-in words didn't file under a shop, bill, school, insurer or other payee, so "LIC
-/// PREMIUM/MEERA TESTKUMAR" stays insurance. Money that comes in from outside, such as Mom's salary, stays income where it
-/// first lands; only what she then sends on to Harsh or his sister is a transfer.
+/// following names"): the first name and the surname side by side, the surname perhaps cut short ("TESTKU" for
+/// "TESTKUMAR") or split with a stray space ("TEST KUMAR"), so a first name or an initial alone, or a first name beside
+/// someone else's surname, is not enough. Another member counts when theirs is the first name the row prints, leaving
+/// out the holder's own, whatever note follows it ("NEFT TO ROHAN TESTKUMAR/SCHOOL FEES" is money Mom sent her son); a
+/// payee printed before it is who was paid ("LIC PREMIUM/MEERA TESTKUMAR" stays insurance). The holder's own name counts
+/// only when the row names nothing else, as on a move between Harsh's own two banks, and only on a row paid to or from a
+/// person, because banks print the holder's name on a salary too. Money that comes in from outside, such as Mom's
+/// salary, stays income where it first lands; only what she then sends on to Harsh or his sister is a transfer.
 public enum FamilyTransfers {
     /// The label Harsh gave, shown wherever a transfer's category is. The category is still saved as "Transfer".
     public static let label = "Transferred money between family members"
@@ -82,13 +83,13 @@ public enum FamilyTransfers {
         }
     }
 
-    /// Categories the built-in words give a payment to or from a person, where a family name can mean family money.
-    /// Any other category the built-in words gave (a shop, bill, school, insurer, salary) names the payee or payer, so a
-    /// family member's name in it is whose policy, fees or salary it was.
+    /// Categories the built-in words give a payment to or from a person, where a family member's name with nothing else
+    /// beside it can mean a move between their own accounts. Any other category the built-in words gave (a salary, a
+    /// dividend, a bill) says what the money was, so the holder's name on it is only whose it was.
     static let personCategories: Set<String> = ["Other", "Other income", "Rent", "Rent received", "Gifts and family"]
 
     /// Words a bank prints around a name that say nothing about who else is involved: how the money moved (cheques and
-    /// their clearing included), bank names and codes, and UPI handles.
+    /// their clearing included), bank names and codes, UPI handles, and titles such as "MRS" before a name.
     static let filler: Set<String> = [
         "NEFT", "IMPS", "RTGS", "UPI", "TRF", "TFR", "TRANSFER", "TRANSFERRED", "FROM", "FUND", "FUNDS", "INB", "INFT", "NET",
         "CHQ", "CHEQ", "CHEQUE", "CLG", "CLEARING", "CTS", "INWARD", "OUTWARD", "DEP", "DEPOSIT", "DEPOSITED",
@@ -97,7 +98,7 @@ public enum FamilyTransfers {
         "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
         "HDFC", "HDFCBANK", "ICICI", "SBI", "SBIN", "STATE", "INDIA", "KOTAK", "KKBK", "MAHINDRA", "AXIS", "UTIB", "CANARA",
         "CNRB", "PNB", "PUNB", "PUNJAB", "NATIONAL", "BARB", "BARODA", "IDFC", "IDFB", "FIRST", "YES", "YESB", "INDUSIND",
-        "INDB", "UNION", "UBIN", "IDBI", "FEDERAL", "FDRL",
+        "INDB", "UNION", "UBIN", "IDBI", "FEDERAL", "FDRL", "MRS", "SMT", "SHRI", "SRI",
     ]
 
     /// Whether a row in the family account `accountId` moves money to or from another family account, by its own words.
@@ -114,28 +115,68 @@ public enum FamilyTransfers {
         for a in family.accounts where a.id != accountId && a.digits.count >= 4 {
             if shows(description, account: a.digits) { return true }
         }
-        // Names, only on a row paid to or from a person.
-        guard personCategories.contains(category ?? "Other") else { return false }
+        // Names: each member's full name, in the fields the bank divides the row into.
+        let named = family.members.filter { $0.parts.count >= 2 }
+        let fields = Self.fields(description, parts: named.flatMap(\.parts))
         let bankWords = Set(family.accounts.flatMap(\.bankWords))
-        // A member's full name: the first name and one more part of the name, which the bank may cut short or split
-        // with a stray space.
-        for m in family.members where m.parts.count >= 2 {
-            let named = joined(said, parts: m.parts)
-            guard named.contains(m.parts[0]),
-                  m.parts.dropFirst().contains(where: { part in named.contains { cutShort($0, of: part) } }) else { continue }
-            // Any member, the owner included, when nothing else in the row names anyone or anything, as on a move
-            // between Harsh's own two banks.
-            let rest = named.filter { w in
-                w.count >= 3 && !w.contains(where: \.isNumber) && !w.allSatisfy({ $0 == "X" }) && !filler.contains(w)
-                    && !bankWords.contains(w) && !m.parts.contains(where: { cutShort(w, of: $0) })
-            }
-            if rest.isEmpty { return true }
-            // Another member, whatever else the row says. Not the owner: banks print the holder's name on ordinary
-            // payments too, such as a salary credited to them by name. An account with no owner yet has no name to
-            // leave out, so this isn't looked for there.
-            if let owner = account.personId, m.personId != owner { return true }
+        // A word that may name someone: not how the money moved, a bank, a code, a mask or a lone initial.
+        func names(_ w: String) -> Bool {
+            w.count >= 3 && !w.contains(where: \.isNumber) && !w.allSatisfy({ $0 == "X" }) && !filler.contains(w) && !bankWords.contains(w)
         }
-        return false
+        // Another member as the one the money went to or came from: the first name the row prints, leaving out the
+        // holder's own (banks print it before or after the other side's), stands in that member's full name, whatever
+        // note follows. A payee printed first is who was paid, and a family name after it whose policy, fees or flat it
+        // was. An account with no owner yet has no name to leave out, so this isn't looked for there.
+        if let owner = account.personId {
+            let own = family.members.first { $0.personId == owner }?.parts ?? []
+            if let at = firstWord(in: fields, where: { w in names(w) && !own.contains(where: { cutShort(w, of: $0) }) }),
+               named.contains(where: { m in spans(m, in: fields[at.field]).contains { $0.contains(at.word) } }) {
+                return true
+            }
+        }
+        // Any member, the holder included, named in full with nothing else in the row, as on a move between Harsh's own
+        // two banks; only on a row paid to or from a person, because banks print the holder's name on a salary or a
+        // dividend too.
+        guard personCategories.contains(category ?? "Other") else { return false }
+        return named.contains { m in
+            fields.contains { !spans(m, in: $0).isEmpty }
+                && !fields.joined().contains { w in names(w) && !m.parts.contains(where: { cutShort(w, of: $0) }) }
+        }
+    }
+
+    /// The description's fields, as the bank divides them with "/", "-", "*" and the like, each as its words in capitals,
+    /// with a name split by a stray space joined back (`joined`).
+    static func fields(_ text: String, parts: [String]) -> [[String]] {
+        text.uppercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != " " })
+            .map { joined($0.split(separator: " ").map(String.init), parts: parts) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// Where a member's full name stands in one field: the first name, then any middle names saved for them (or their
+    /// initials), then the surname; or the surname just before the first name, as some banks print it. The surname may be
+    /// cut short. A first name beside anything else is not the member, nor is the surname alone.
+    static func spans(_ m: Member, in field: [String]) -> [ClosedRange<Int>] {
+        guard m.parts.count >= 2, let first = m.parts.first, let last = m.parts.last else { return [] }
+        let middle = m.parts.dropFirst().dropLast()
+        var out: [ClosedRange<Int>] = []
+        for start in field.indices where field[start] == first {
+            var end = start + 1
+            while end < field.count,
+                  middle.contains(where: { cutShort(field[end], of: $0) || (field[end].count == 1 && $0.hasPrefix(field[end])) }) {
+                end += 1
+            }
+            if end < field.count, cutShort(field[end], of: last) { out.append(start...end) }
+            if start > 0, cutShort(field[start - 1], of: last) { out.append((start - 1)...start) }
+        }
+        return out
+    }
+
+    /// The first word in the fields that `keep` accepts: which field, and where in it.
+    static func firstWord(in fields: [[String]], where keep: (String) -> Bool) -> (field: Int, word: Int)? {
+        for (f, field) in fields.enumerated() {
+            if let i = field.firstIndex(where: keep) { return (f, i) }
+        }
+        return nil
     }
 
     /// The description's words, in capitals: letters and digits, split at anything else.

@@ -292,8 +292,8 @@ public final class Engine: @unchecked Sendable {
     /// not income or spending. Each row is judged by its own words: it names someone in the family or another family
     /// account, says the money went to the holder's own account, or is a family card's payment received. A row is never paired with another by amount and date
     /// (Harsh, 13 December 2026), so a row from someone outside the family keeps counting whatever else moved that day. A
-    /// category Harsh chose decides alone, and a row filed as "Transfer" gets the transfer mark too (issue #124). The
-    /// change is one undoable step in History.
+    /// category Harsh chose decides alone, and a row filed as "Transfer", by him for rows from that place, gets the
+    /// transfer mark too (issue #124). The change is one undoable step in History.
     public func markTransfers() async throws {
         struct Row: Decodable {
             let id: Int; let accountId: Int; let description: String; let direction: String; let category: String?; let categoryBy: String?
@@ -304,9 +304,19 @@ public final class Engine: @unchecked Sendable {
         """)
         guard !rows.isEmpty else { return }
         let family = try await FamilyTransfers.Family.load(db)
-        let marked = rows.filter {
-            $0.category == "Transfer" || FamilyTransfers.isFamilyTransfer($0.description, accountId: $0.accountId, direction: $0.direction,
-                                                                          category: $0.category, family: family)
+        let rules = try await db.rows(CategoryRule.self, "select * from category_rules")
+        let categorizer = Categorizer(rules: rules)
+        let marked = rows.filter { t in
+            guard t.category == "Transfer" else {
+                return FamilyTransfers.isFamilyTransfer(t.description, accountId: t.accountId, direction: t.direction, category: t.category,
+                                                        family: family)
+            }
+            // Filed as "Transfer" by Harsh's remembered choice: only a row from the same place as the one he filed, as
+            // the categorizer decides now. A row an older version filed because his remembered words turned up inside its
+            // own keeps counting, as it did then (review of pull request 142).
+            guard t.categoryBy == "you" else { return true }
+            let now = categorizer.categorize(description: t.description, direction: t.direction)
+            return now.category == "Transfer" && now.by == "you"
         }
         guard !marked.isEmpty else { return }
         _ = try await db.batch("Marked transfers between family members", source: "manual") { tx in

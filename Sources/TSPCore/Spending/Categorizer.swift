@@ -61,7 +61,10 @@ public struct Categorizer: Sendable {
         if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }) {
             return (rule.category, "you")
         }
-        for rule in rules where rule.pattern.count >= 4 && upper.contains(rule.pattern) && (rule.direction == nil || rule.direction == direction) {
+        // A remembered "Transfer" counts only for rows from the same place, above. Found inside other words, a first name
+        // Harsh filed as family money ("MEERA") would take "MEERAJ TRADERS" out of income too (review of pull request 142).
+        for rule in rules where rule.category != "Transfer" && rule.pattern.count >= 4 && upper.contains(rule.pattern)
+            && (rule.direction == nil || rule.direction == direction) {
             return (rule.category, "you")
         }
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
