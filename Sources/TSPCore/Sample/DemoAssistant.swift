@@ -30,7 +30,7 @@ public struct DemoAssistant: AssistantModel {
             }
             // A news look-up for something not in TSP: offer the watchlist first, as Claude is told to.
             if answer["is_error"] == true, text.contains("isn't in TSP yet") {
-                return try await say("That isn't in TSP yet, so I can't look up news on it. Shall I add it to your watchlist first? (This is the sample family's stand-in assistant, not Claude.)", onText)
+                return try await say("That isn't in TSP yet, so I can't look up news on it. Shall I add it to your watchlist first? (This is a stand-in assistant, not Claude.)", onText)
             }
             // "Remove ... from the watchlist": after looking the watchlist up, ask to remove its first item.
             if question.contains("remove"), question.contains("watchlist"), let items = JSONValue.parse(text)?["items"]?.array,
@@ -107,7 +107,7 @@ public struct DemoAssistant: AssistantModel {
         let value = JSONValue.parse(result)
         if let answer = value?["answer"]?.string {
             let from = (value?["sources"]?.array ?? []).compactMap { $0["title"]?.string }.joined(separator: "; ")
-            return "From a news look-up: \(answer)\(from.isEmpty ? "" : " Source: \(from).") (This is the sample family's stand-in assistant, not Claude.)"
+            return "From a news look-up: \(answer)\(from.isEmpty ? "" : " Source: \(from).") (This is a stand-in assistant, not Claude.)"
         }
         if value?["held"] == true, let question = value?["question"]?.string {
             return "The app is asking you below: \(question) Press Yes or No. (This is a stand-in assistant, not Claude.)"
