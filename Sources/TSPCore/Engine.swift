@@ -236,7 +236,7 @@ public final class Engine: @unchecked Sendable {
 
     /// Changes a transaction's category and remembers it for similar ones.
     public func setCategory(transaction t: BankTransaction, category: String, rememberSimilar: Bool) async throws -> Int {
-        let (count, _) = try await db.batch("Category: \(category)", source: "manual") { tx in
+        let (count, _) = try await db.batch("Category: \(FamilyTransfers.shown(category) ?? category)", source: "manual") { tx in
             try await Self.applyCategory([t], category: category, rememberSimilar: rememberSimilar, in: tx)
         }
         return count

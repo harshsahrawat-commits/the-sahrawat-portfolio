@@ -566,7 +566,7 @@ public enum SaveTools {
             // Held, with the count the question names kept by the app, so Yes changes no more than that.
             let earlier = ctx.tally.webNewsCameIn ? " Words from the web are in this chat, so the assistant asks first."
                 : done > 0 ? " The assistant has already changed \(done) record\(done == 1 ? "" : "s") for this question." : ""
-            let question = "Set \(counted) transaction\(counted == 1 ? "" : "s") to \(category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?\(earlier)"
+            let question = "Set \(counted) transaction\(counted == 1 ? "" : "s") to \(FamilyTransfers.shown(category) ?? category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?\(earlier)"
             if let ask = try await ChangeTools.hold("set_category", input, ctx, question: question, detail: ["counted": .number(Double(counted))]) {
                 return ask
             }
@@ -574,7 +574,7 @@ public enum SaveTools {
             allowed = input.raw["counted"]?.double.flatMap { $0 >= 0 && $0 <= 1_000_000 ? Int($0) : nil } ?? manyAtOnce
         }
         var changed = 0
-        let made = try await ChangeTools.change(ctx, "Category: \(category)", reason: why, table: "transactions", records: 0) { tx in
+        let made = try await ChangeTools.change(ctx, "Category: \(FamilyTransfers.shown(category) ?? category)", reason: why, table: "transactions", records: 0) { tx in
             // Counted again inside the change: more matching transactions may have come in since Harsh was asked.
             let now = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: tx)
             guard now.count <= allowed else {

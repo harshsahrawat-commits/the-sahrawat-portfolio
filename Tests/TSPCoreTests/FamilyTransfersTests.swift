@@ -201,6 +201,9 @@ final class FamilyTransfersTests: XCTestCase {
         _ = try await engine.setCategory(transaction: first, category: "Transfer", rememberSimilar: true)
         let v23 = try await total("out", "2026-12", mother)
         XCTAssertEqual(v23, 0)
+        // History says it in Harsh's words too (the Mac check of 13 December 2026 found "Category: Transfer" there).
+        let filed = try await store.batches().first?.label
+        XCTAssertEqual(filed, "Category: Transferred money between family members")
 
         try await read(mother, ref: "000033334444", [("2027-01-05", "NEFT/M TESTKUMAR/SBIN/household", 3_000, "out")])
         let next = try await store.transactions(person: nil).first { $0.date == "2027-01-05" }
@@ -334,6 +337,52 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(cleaning, false)
         let spent = try await total("out", "2026-12", mother)
         XCTAssertEqual(spent, 1_000)
+    }
+
+    // The check in the running app on 13 December 2026 found two more ways a family move was missed. Each test below
+    // fails on the version it checked.
+
+    /// "A name the bank splits with a stray space still counts": Mom's bank printing her own name twice, the second time
+    /// as "TEST KUMAR", is a move between her own banks, and "TES TKUMAR" in a row to her daughter is still Tara's full
+    /// name. A split that doesn't make a family name back ("KUM AR TRADERS") changes nothing.
+    func testANameSplitByAStraySpaceStillCounts() async throws {
+        try await addAccounts()
+        try await row(hers, "2026-12-05", "NEFT CR/MEERA TESTKUMAR/MEERA TEST KUMAR", 40_000, "in")
+        try await row(hers, "2026-12-06", "IMPS/TARA TES TKUMAR", 6_000, "out")
+        try await row(hers, "2026-12-07", "NEFT CR/MEERA TESTKUMAR/KUM AR TRADERS", 9_000, "in")
+        try await engine.markTransfers()
+        let own = try await saved("NEFT CR/MEERA TESTKUMAR/MEERA TEST KUMAR")?.isTransfer
+        XCTAssertEqual(own, true, "her own name twice, nothing else")
+        let toTara = try await saved("IMPS/TARA TES TKUMAR")?.isTransfer
+        XCTAssertEqual(toTara, true)
+        let traders = try await saved("NEFT CR/MEERA TESTKUMAR/KUM AR TRADERS")?.isTransfer
+        XCTAssertEqual(traders, false, "a payer outside the family is named too")
+        let earned = try await total("in", "2026-12", mother)
+        XCTAssertEqual(earned, 9_000)
+        let spent = try await total("out", "2026-12", mother)
+        XCTAssertEqual(spent, 0)
+    }
+
+    /// "A cheque between Mom's own two banks, with only her name on it, is a transfer on both sides": cheque and clearing
+    /// words say how the money moved, not who else is involved. A cheque from a payer outside the family stays income.
+    func testAChequeBetweenMomsOwnBanksIsATransfer() async throws {
+        try await addAccounts()
+        let second = try await store.add("accounts", ["kind": "bank", "institution": "Other Made Up Bank", "number": "001234561234",
+                                                      "person_id": .from(mother)], label: "made up")
+        try await row(hers, "2026-12-05", "CHQ PAID/CLG/MEERA TESTKUMAR", 70_000, "out")
+        try await row(second, "2026-12-07", "CHQ DEP/CTS INWARD/MEERA TESTKUMAR", 70_000, "in")
+        try await row(second, "2026-12-08", "CHEQUE DEPOSIT/MADE UP TRADERS/MEERA TESTKUMAR", 12_000, "in")
+        try await engine.markTransfers()
+        let paid = try await saved("CHQ PAID/CLG/MEERA TESTKUMAR")?.isTransfer
+        XCTAssertEqual(paid, true)
+        let deposited = try await saved("CHQ DEP/CTS INWARD/MEERA TESTKUMAR")?.isTransfer
+        XCTAssertEqual(deposited, true)
+        let traders = try await saved("CHEQUE DEPOSIT/MADE UP TRADERS/MEERA TESTKUMAR")?.isTransfer
+        XCTAssertEqual(traders, false, "a cheque from a payer outside the family")
+        let earned = try await total("in", "2026-12", mother)
+        XCTAssertEqual(earned, 12_000)
+        let spent = try await total("out", "2026-12", mother)
+        XCTAssertEqual(spent, 0)
     }
 
     /// "One X before an account's last four digits is not its number": "UPI/TAX1111" is not the sister's account.

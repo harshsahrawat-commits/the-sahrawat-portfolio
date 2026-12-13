@@ -139,7 +139,14 @@ struct CategoryMenu: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(FamilyTransfers.shown(transaction.category) ?? "Other").font(.tsp(11.5, 800))
+                if transaction.category == "Transfer" {
+                    // Harsh's label is long: it wraps onto two lines in a set width, so a narrow row keeps room for who
+                    // the money went to.
+                    Text(FamilyTransfers.label).font(.tsp(11.5, 800)).lineLimit(2).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true).frame(width: 164)
+                } else {
+                    Text(transaction.category ?? "Other").font(.tsp(11.5, 800))
+                }
                 if transaction.categoryBy == "guess" { Text("?").font(.tsp(11.5, 800)) }
             }
             .padding(.horizontal, 8).padding(.vertical, 2)

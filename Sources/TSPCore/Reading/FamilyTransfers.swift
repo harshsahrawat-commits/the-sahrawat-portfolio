@@ -13,7 +13,8 @@ import Foundation
 /// A/C", a sweep), is a card's own "payment received" line, or names someone in the family in full. The names are the
 /// family's own, as saved for each person, and nothing else (Harsh, 13 December 2026, naming himself, his mother and his
 /// sister in full: "To make sure TSP identifies the right transactions as family transfers: only look out for the
-/// following names"): a first name and the surname, which a bank may cut short ("TESTKU" for "TESTKUMAR"), so a first name or an initial
+/// following names"): a first name and the surname, which a bank may cut short ("TESTKU" for "TESTKUMAR") or split with a stray
+/// space ("TEST KUMAR"), so a first name or an initial
 /// alone is not enough. Another member's name counts wherever it is printed; the owner's own name only when the row names
 /// nothing else, as on a move between Harsh's own two banks, because banks print the holder's name on a salary too. A name
 /// counts only on a row the built-in words didn't file under a shop, bill, school, insurer or other payee, so "LIC
@@ -86,10 +87,11 @@ public enum FamilyTransfers {
     /// family member's name in it is whose policy, fees or salary it was.
     static let personCategories: Set<String> = ["Other", "Other income", "Rent", "Rent received", "Gifts and family"]
 
-    /// Words a bank prints around a name that say nothing about who else is involved: how the money moved, bank names
-    /// and codes, and UPI handles.
+    /// Words a bank prints around a name that say nothing about who else is involved: how the money moved (cheques and
+    /// their clearing included), bank names and codes, and UPI handles.
     static let filler: Set<String> = [
-        "NEFT", "IMPS", "RTGS", "UPI", "TRF", "TRANSFER", "TRANSFERRED", "FROM", "FUND", "FUNDS", "INB", "INFT", "NET",
+        "NEFT", "IMPS", "RTGS", "UPI", "TRF", "TFR", "TRANSFER", "TRANSFERRED", "FROM", "FUND", "FUNDS", "INB", "INFT", "NET",
+        "CHQ", "CHEQ", "CHEQUE", "CLG", "CLEARING", "CTS", "INWARD", "OUTWARD", "DEP", "DEPOSIT", "DEPOSITED",
         "BANKING", "MOB", "MOBILE", "ONLINE", "REF", "TXN", "PAYMENT", "SENT", "RECEIVED", "PAID", "CREDIT", "CREDITED",
         "DEBIT", "DEBITED", "MMT", "ACH", "BIL", "INF", "P2A", "P2P", "BANK", "LTD", "THE",
         "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
@@ -115,12 +117,15 @@ public enum FamilyTransfers {
         // Names, only on a row paid to or from a person.
         guard personCategories.contains(category ?? "Other") else { return false }
         let bankWords = Set(family.accounts.flatMap(\.bankWords))
-        // A member's full name: the first name and one more part of the name, which the bank may cut short.
-        for m in family.members where m.parts.count >= 2 && said.contains(m.parts[0])
-            && m.parts.dropFirst().contains(where: { part in said.contains { cutShort($0, of: part) } }) {
+        // A member's full name: the first name and one more part of the name, which the bank may cut short or split
+        // with a stray space.
+        for m in family.members where m.parts.count >= 2 {
+            let named = joined(said, parts: m.parts)
+            guard named.contains(m.parts[0]),
+                  m.parts.dropFirst().contains(where: { part in named.contains { cutShort($0, of: part) } }) else { continue }
             // Any member, the owner included, when nothing else in the row names anyone or anything, as on a move
             // between Harsh's own two banks.
-            let rest = said.filter { w in
+            let rest = named.filter { w in
                 w.count >= 3 && !w.contains(where: \.isNumber) && !w.allSatisfy({ $0 == "X" }) && !filler.contains(w)
                     && !bankWords.contains(w) && !m.parts.contains(where: { cutShort(w, of: $0) })
             }
@@ -136,6 +141,28 @@ public enum FamilyTransfers {
     /// The description's words, in capitals: letters and digits, split at anything else.
     static func words(_ text: String) -> [String] {
         text.uppercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+    }
+
+    /// The words, with two neighbours that together make one part of a name joined back into it, as when a bank
+    /// prints "TEST KUMAR" or "TESTK UMAR" for "TESTKUMAR". Neither neighbour may be a whole part of the name itself,
+    /// so "MEERA TESTKUMAR" stays two words.
+    static func joined(_ words: [String], parts: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < words.count {
+            if i + 1 < words.count {
+                let a = words[i], b = words[i + 1], pair = a + b
+                if a.allSatisfy(\.isLetter), b.allSatisfy(\.isLetter), !parts.contains(a), !parts.contains(b),
+                   parts.contains(where: { cutShort(pair, of: $0) }) {
+                    out.append(pair)
+                    i += 2
+                    continue
+                }
+            }
+            out.append(words[i])
+            i += 1
+        }
+        return out
     }
 
     /// "TESTKUMAR", or the bank's cut-short "TESTKU": the whole part, or its first four letters or more.
