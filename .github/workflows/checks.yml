@@ -2,6 +2,20 @@
 # They build the app and run every test on made-up data only: no secrets, no
 # keychain, no real files. Each test makes its own throwaway PostgreSQL under
 # /tmp. Live tests (TSP_LIVE, TSP_LIVE_CLAUDE) stay off here.
+#
+# When it runs: on every pull request and every push to main, and once each morning
+# on main at 7:00 AM India time through its own small file, morning-run.yml, which
+# calls this one (workflow_call below). The morning run catches a change that merged
+# overnight, or something on GitHub's own machines that moved, the same morning. The
+# user journeys are tests inside swift test, so every run covers whichever journeys
+# are on main by then. A failing morning run is never re-run until it passes: its
+# cause is found, or taken to Harsh as a question (working rules, "Checks before
+# code"; the test that sometimes fails is issue #112).
+# The schedule lives in its own file on purpose: GitHub switches a workflow with a
+# schedule off after 60 days with no activity in a public repository, and a workflow
+# that is off starts no run for any event. Kept apart, only the morning file can go
+# quiet; this one, which the three required checks come from, keeps running.
+# scripts/test-morning-run.sh keeps that split true.
 name: Checks
 
 on:
@@ -9,14 +23,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 # A pull request keeps only its newest run; every commit on main gets its own run,
-# never cancelled or replaced.
+# never cancelled or replaced. A morning or by-hand run gets a group of its own too.
 concurrency:
-  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && github.sha) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -62,6 +77,8 @@ jobs:
       # a session runs main's copy itself before it checks out a fork's commit.
       - name: The check's own tests
         run: scripts/test-check-outside-pull-request.sh
+      - name: The morning run's own test (it is set up in its own file, with its own concurrency group)
+        run: scripts/test-morning-run.sh
       - name: Files that run commands or set the rules
         env:
           FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
