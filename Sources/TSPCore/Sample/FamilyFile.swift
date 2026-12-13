@@ -84,6 +84,8 @@ public enum FamilyFile {
         let categorizer = Categorizer(rules: rules)
         var summary = Summary()
         var people: [Int] = []
+        // Rows the file says are not transfers, which the pair check below leaves alone.
+        var notTransfers: Set<Int> = []
 
         _ = try await db.batch("The family's figures for checks, from the family file", source: "setup") { tx in
             var refs: [String: [String: Int]] = [:]
@@ -170,17 +172,30 @@ public enum FamilyFile {
                         v["date"] = .string(date)
                         v["amount"] = .number(amount)
                         // Money moved between the family's own accounts is a transfer, kept out of income and spending, and
-                        // its category is "Transfer": as everywhere in the app, the flag and the category go together. A row
-                        // is one when the file says is_transfer or gives the category "Transfer", or when its words say so.
+                        // its category is "Transfer": as everywhere in the app, the flag and the category go together. What
+                        // the file says decides first: its is_transfer (true or false), then a category marked as Harsh's own
+                        // ("category_by": "you", which decides in the app too). Otherwise the row is a transfer when its
+                        // category is "Transfer" or its words say so.
                         if let given = v["category"], !given.isNull, given.string == nil { throw problem("\(at) has a category that isn't words.") }
                         if let given = v["is_transfer"], !given.isNull, given.bool == nil { throw problem("\(at) has an is_transfer that isn't true or false.") }
-                        var category = v["category"]?.string
+                        let fileCategory = v["category"]?.string
+                        var category = fileCategory
                         if category == nil {
                             let sorted = categorizer.categorize(description: description, direction: direction)
                             category = sorted.category
                             v["category_by"] = .string(sorted.by)
                         }
-                        let transfer = v["is_transfer"]?.bool == true || category == "Transfer" || Importer.looksLikeTransfer(description)
+                        let transfer: Bool
+                        if let flag = v["is_transfer"]?.bool {
+                            if (!flag && category == "Transfer") || (flag && fileCategory != nil && fileCategory != "Transfer") {
+                                throw problem("\(at) has is_transfer \(flag) and the category \"\(category ?? "")\", which don't agree: a transfer, and only a transfer, has the category \"Transfer\".")
+                            }
+                            transfer = flag
+                        } else if v["category_by"]?.string == "you" {
+                            transfer = category == "Transfer"
+                        } else {
+                            transfer = category == "Transfer" || Importer.looksLikeTransfer(description)
+                        }
                         if transfer && category != "Transfer" { v["category_by"] = .string("rule") }
                         v["category"] = .string(transfer ? "Transfer" : category ?? "Other")
                         v["is_transfer"] = .bool(transfer)
@@ -191,7 +206,8 @@ public enum FamilyFile {
                         if keys.contains(key) { key += "|\(m)" }
                         keys.insert(key)
                         v["dedup_key"] = .string(key)
-                        _ = try await save("transactions", v, at: at)
+                        let rowId = try await save("transactions", v, at: at)
+                        if row.object?["is_transfer"]?.bool == false { notTransfers.insert(rowId) }
                         summary.transactions += 1
                     }
                 }
@@ -208,8 +224,9 @@ public enum FamilyFile {
             }
         }
 
-        // Money moved between the family's own accounts is a transfer, not income or spending.
-        try? await engine.markTransfers()
+        // Money moved between the family's own accounts is a transfer, not income or spending; a row the file says
+        // isn't one stays as the file says.
+        try? await engine.markTransfers(leaving: notTransfers)
         // The papers give no net worth history, so the past year's line is made up, ending at today's total from the file.
         try await SampleHousehold.netWorthHistory(engine, today: today, people: people)
         return summary

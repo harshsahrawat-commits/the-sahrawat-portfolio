@@ -290,7 +290,8 @@ public final class Engine: @unchecked Sendable {
     /// the amounts match, the dates are within two days, and one side names the other: "self", the other
     /// account's last four digits, or the other account owner's name. Ambiguous pairs are left alone.
     /// The change is one undoable step in History.
-    public func markTransfers() async throws {
+    /// - Parameter kept: rows that are never paired, because someone has already said they aren't transfers.
+    public func markTransfers(leaving kept: Set<Int> = []) async throws {
         struct Row: Decodable {
             let id: Int; let accountId: Int; let date: String; let description: String; let amount: Double
             let direction: String; let personId: Int?; let number: String?
@@ -299,7 +300,7 @@ public final class Engine: @unchecked Sendable {
         select t.id, t.account_id, t.date::text as date, t.description, t.amount::float8 as amount, t.direction, a.person_id, a.number
         from transactions t join accounts a on a.id = t.account_id
         where not t.is_transfer and coalesce(t.category_by, '') <> 'you'
-        """)
+        """).filter { !kept.contains($0.id) }
         let people = try await store.people()
 
         func names(_ personId: Int?) -> [[String]] {
