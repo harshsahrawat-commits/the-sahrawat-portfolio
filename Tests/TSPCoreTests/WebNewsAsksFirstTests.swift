@@ -410,7 +410,8 @@ final class WebNewsAsksFirstTests: XCTestCase {
                                                                     source: "chat", by: .agent, on: "2030-10-01") else { return XCTFail("not saved") }
         let end = await runner.run("end_note", input: ["note_id": .number(Double(id))], context: ctx)
         XCTAssertTrue(end.content.contains("true from 1 Oct 2030: "), end.content)
-        XCTAssertTrue(end.content.contains("as no longer true from 3 Feb?"), end.content)
+        // This day is in the year the app is working on, so its short form shows the card isn't using the computer's clock.
+        XCTAssertTrue(end.content.contains("Look again on 1 Feb, as no longer true from 3 Feb?"), end.content)
         let again = await LookAgain.cards(engine.memory, db: engine.db, today: "2031-02-03")
         XCTAssertEqual(again.first?.detail, "Fact · Household · look again on 1 Feb")
         await engine.stop()
