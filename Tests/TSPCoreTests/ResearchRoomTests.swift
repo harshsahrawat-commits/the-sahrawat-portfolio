@@ -95,6 +95,26 @@ final class ResearchRoomTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The searches and the pages opened stay on the 15 sites Harsh kept on 13 December 2026, after each one's terms were
+    /// checked. The 11 dropped that day are never searched, by their own address or a wider one that takes them in.
+    func testOnlyTheSitesHarshKeptAreSearched() {
+        let kept: Set = ["nseindia.com", "bseindia.com", "sebi.gov.in", "rbi.org.in", "amfiindia.com", "valueresearchonline.com", "livemint.com",
+                         "thehindubusinessline.com", "up-rera.in", "haryanarera.gov.in", "hindustantimes.com", "magicbricks.com", "housing.com",
+                         "sec.gov", "nasdaq.com"]
+        let dropped = ["economictimes.indiatimes.com", "timesofindia.indiatimes.com", "business-standard.com", "moneycontrol.com", "cnbctv18.com",
+                       "financialexpress.com", "apnews.com", "cnbc.com", "reuters.com", "finance.yahoo.com", "morningstar.in"]
+        let tools = ResearchRoom.body([])["tools"]?.array ?? []
+        XCTAssertEqual(tools.count, 2)
+        for tool in tools {
+            let sites = (tool["allowed_domains"]?.array ?? []).compactMap(\.string)
+            XCTAssertEqual(sites.count, kept.count, "each site once")
+            XCTAssertEqual(Set(sites), kept)
+            for gone in dropped {
+                XCTAssertFalse(sites.contains { $0 == gone || gone.hasSuffix("." + $0) || $0.hasSuffix("." + gone) }, gone)
+            }
+        }
+    }
+
     /// A name must be a real holding or watchlist item, by its name, ticker or name without legal words; what goes out is
     /// its own search words (a property area by its locality and city, never its name); an "other" item never goes.
     /// Anything refused sends nothing.

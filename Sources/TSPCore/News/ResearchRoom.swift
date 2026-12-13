@@ -84,13 +84,14 @@ public struct ResearchRoom: Sendable {
     /// Web search costs $10 per 1,000 searches, on top of the tokens (Anthropic's pricing, checked 2026-11-17).
     static let dollarsPerSearch = 0.01
 
-    /// The trusted sites (the plan, section 5): Indian markets, funds and money news; property areas; US shares.
+    /// The trusted sites: Indian markets, funds and money news; property areas; US shares. Harsh cut the plan's 26 to these
+    /// 15 on 2026-12-13, after each site's terms were checked for use in an app like this one. Check a site's terms the same
+    /// way before adding it.
     static let trustedSites = [
-        "nseindia.com", "bseindia.com", "sebi.gov.in", "rbi.org.in", "amfiindia.com", "valueresearchonline.com", "morningstar.in",
-        "livemint.com", "economictimes.indiatimes.com", "business-standard.com", "moneycontrol.com", "thehindubusinessline.com",
-        "financialexpress.com", "cnbctv18.com", "reuters.com",
-        "up-rera.in", "haryanarera.gov.in", "timesofindia.indiatimes.com", "hindustantimes.com", "magicbricks.com", "housing.com",
-        "sec.gov", "apnews.com", "cnbc.com", "finance.yahoo.com", "nasdaq.com",
+        "nseindia.com", "bseindia.com", "sebi.gov.in", "rbi.org.in", "amfiindia.com", "valueresearchonline.com", "livemint.com",
+        "thehindubusinessline.com",
+        "up-rera.in", "haryanarera.gov.in", "hindustantimes.com", "magicbricks.com", "housing.com",
+        "sec.gov", "nasdaq.com",
     ]
 
     /// Looks names up on one topic. Throws `Refused` (Claude reads its words and tries again) before anything is sent
