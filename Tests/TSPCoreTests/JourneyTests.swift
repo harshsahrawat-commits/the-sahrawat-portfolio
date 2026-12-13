@@ -189,12 +189,13 @@ struct JourneyTests {
 
     // MARK: Journey 16
 
-    @Test("Everyone's view is exactly Harsh's, Mom's and his sister's views added together")
+    @Test("Everyone's view is Harsh's, Mom's and his sister's views added together, for everything that has an owner")
     func everyoneAddsUpFromEachPerson() async throws {
         try await Household.run { home in
             // Harsh: a deposit typed in, and half of the family flat. Mom: her bank statement, her loan, the other half
             // of the flat. His sister: a deposit typed in. No property papers yet, so the flat's figure is made up
-            // (Harsh, 2026-12-13: simulate numbers where no paper exists).
+            // (Harsh, 2026-12-13: simulate numbers where no paper exists). An item with no owner counts under Everyone
+            // and in nobody's own view; how it should show is open in issue #27, so every item here has an owner.
             try await home.addDeposit(for: home.harsh, bank: "Test Bank", amount: 100_000, from: "2026-01-01", to: Papers.tenYearsOn)
             try await home.addDeposit(for: home.sister, bank: "Other Bank", amount: 75_000, from: "2026-02-01", to: Papers.tenYearsOn)
             try await home.read("mom-sbi-october.pdf", Papers.october.printed, answer: Papers.momsBankAnswer(Papers.october))
