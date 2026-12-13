@@ -134,14 +134,24 @@ final class OwnershipTests: XCTestCase {
         _ = try await store.add("holdings", ["kind": "stock_in", "name": "Example Share B", "units": 7, "account_id": .from(demat)], label: "old")
         _ = try await store.add("holdings", ["kind": "stock_in", "name": "Example Share C", "units": 2, "account_id": .from(demat),
                                              "person_id": .from(sister)], label: "old")
+        // A share sold to 0 units in that account counts nowhere, so it isn't one of "the holdings in it".
+        _ = try await store.add("holdings", ["kind": "stock_in", "name": "Example Sold Share", "units": 0, "account_id": .from(demat)], label: "old")
         let fund = try await store.add("holdings", ["kind": "mutual_fund", "name": "Example Fund", "units": 12.5], label: "old")
+        // A share still held in a closed account with no owner: the account isn't asked about, so the share is, on its own.
+        let closedDemat = try await store.add("accounts", ["kind": "demat", "institution": "Closed Broker", "closed": true], label: "old")
+        let kept = try await store.add("holdings", ["kind": "stock_in", "name": "Example Share D", "units": 3,
+                                                    "account_id": .from(closedDemat)], label: "old")
         let fd = try await store.add("fixed_deposits", ["bank": "Made Up Bank", "principal": 100_000], label: "old")
         let ppf = try await store.add("ppf_accounts", ["institution": "Made Up Post Office", "balance": 40_000], label: "old")
         let coin = try await store.add("metals", ["metal": "gold", "form": "coin", "description": "Gold coin", "value": 200_000], label: "old")
         let bangles = try await store.add("metals", ["metal": "silver", "form": "jewellery", "description": "Anklets", "cost": 9_000], label: "old")
+        // With both a price paid and a worth today, the card shows the worth today.
+        let chain = try await store.add("metals", ["metal": "gold", "form": "jewellery", "description": "Gold chain", "cost": 50_000,
+                                                   "value": 80_000], label: "old")
         let policy = try await store.add("insurance_policies", ["insurer": "Made Up Insurer", "kind": "health", "number": "POL0000123"], label: "old")
         let loan = try await store.add("loans", ["lender": "Made Up Bank", "kind": "car", "outstanding": 150_000], label: "old")
         let plot = try await store.add("properties", ["name": "Made Up Plot", "kind": "plot", "cost": 900_000], label: "old")
+        let flat = try await store.add("properties", ["name": "Made Up Flat", "kind": "flat", "cost": 2_000_000, "value": 3_000_000], label: "old")
         // Nothing to ask: closed, emptied or paid off, or already owned.
         _ = try await store.add("accounts", ["kind": "bank", "institution": "Closed Bank", "closed": true], label: "old")
         _ = try await store.add("holdings", ["kind": "mutual_fund", "name": "Example Sold Fund", "units": 0], label: "old")
@@ -155,20 +165,24 @@ final class OwnershipTests: XCTestCase {
 
         let cards = await ownerCards()
         XCTAssertEqual(cards.map { "\($0.table ?? "?") \($0.refId ?? 0)" }, [
-            "accounts \(demat)", "holdings \(fund)", "fixed_deposits \(fd)", "ppf_accounts \(ppf)", "metals \(coin)", "metals \(bangles)",
-            "insurance_policies \(policy)", "loans \(loan)", "properties \(plot)", "properties \(lane)",
+            "accounts \(demat)", "holdings \(fund)", "holdings \(kept)", "fixed_deposits \(fd)", "ppf_accounts \(ppf)", "metals \(coin)",
+            "metals \(bangles)", "metals \(chain)", "insurance_policies \(policy)", "loans \(loan)", "properties \(plot)",
+            "properties \(flat)", "properties \(lane)",
         ])
         XCTAssertTrue(cards.allSatisfy { $0.title == "Who owns this?" })
         XCTAssertEqual(cards.map { $0.detail ?? "" }, [
             "Demat account at Made Up Broker ••5678, and the 2 holdings in it",
             "Example Fund",
+            "Example Share D",
             "Fixed deposit at Made Up Bank, ₹1,00,000",
             "PPF at Made Up Post Office, ₹40,000",
             "Gold coin, worth ₹2,00,000",
             "Anklets, silver, worth ₹9,000",
+            "Gold chain, worth ₹80,000",
             "Health insurance policy from Made Up Insurer",
             "Car loan from Made Up Bank, ₹1,50,000 still to pay",
             "Made Up Plot, worth ₹9,00,000",
+            "Made Up Flat, worth ₹30,00,000",
             "Made Up Lane",
         ])
         // A policy's number never shows: the words also go to the assistant when it reads Needs you.
