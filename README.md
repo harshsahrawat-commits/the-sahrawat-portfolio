@@ -104,6 +104,14 @@ A debug build can open straight on the sample family in a throwaway folder:
 TSP_DATA_DIR=/tmp/tsp-demo TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"
 ```
 
+Or on the family's own figures, for checks: `TSP_FAMILY_FILE` names a family file kept on the Mac outside git
+(`Sources/TSPCore/Sample/FamilyFile.swift` describes it), and a fresh throwaway folder gets a copy of them. The real
+data folder is never opened, and the assistant, its note check and the news are stand-ins, so nothing reaches Claude.
+
+```bash
+TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 TSP_FAMILY_FILE=/path/to/family-for-app-checks.json "$(swift build --show-bin-path)/TSPApp"
+```
+
 ## Layout
 
 - `Sources/TSPCore` — database, reading, privacy, mail, prices, backup, totals (no UI).
