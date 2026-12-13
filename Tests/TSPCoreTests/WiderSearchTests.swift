@@ -298,7 +298,7 @@ final class WiderSearchTests: XCTestCase {
             ("Lost an order (W7–W9).", "Lost an order (From the wider web).", 0),
             ("Lost an order (two days ago, W2).", "Lost an order (two days ago, (From the wider web: two.example.org)).", 1),
             ("W1 says it lost an order.", "(From the wider web: one.example.org) says it lost an order.", 1),
-            ("According to W1 and W2, it lost an order.", "According to (From the wider web: one.example.org, two.example.org), it lost an order.", 2),
+            ("According to W1 and W2, it lost an order.", "According to (From the wider web: one.example.org) and (From the wider web: two.example.org), it lost an order.", 2),
             ("Results in W52 (up 3%) and (FY27) are out.", "Results in W52 (up 3%) and (FY27) are out.", 0),
         ] {
             let r = ResearchRoom.mark(text, items)
@@ -322,6 +322,36 @@ final class WiderSearchTests: XCTestCase {
             }
         }
         await engine.stop()
+    }
+
+    /// From the second review: a date or another number beside an id is never read as a story, and never hides the id; a
+    /// list needs no spaces; and ids on two lines stay two points.
+    func testANumberBesideAnIdIsNotReadAsAStory() {
+        let items = (1...12).map { Self.item("Story \($0)", "https://s\($0).example.org/a") }
+        func label(_ n: Int...) -> String { "(From the wider web: \(n.map { "s\($0).example.org" }.joined(separator: ", ")))" }
+        for (text, marked, used) in [
+            ("Won [W3, 2026-12-10].", "Won [\(label(3)), 2026-12-10].", [3]),
+            ("Won [12 Dec 2026 – W2].", "Won [12 Dec 2026 – \(label(2))].", [2]),
+            ("Won [Mint, 2 - W3].", "Won [Mint, 2 - \(label(3))].", [3]),
+            ("Won [W2 – 3 Dec].", "Won [\(label(2)) – 3 Dec].", [2]),
+            ("Won [W3, 5-10].", "Won [\(label(3)), 5-10].", [3]),
+            ("Won [W3, 5/10].", "Won [\(label(3)), 5/10].", [3]),
+            ("Won [W2-10-12].", "Won [\(label(2))-10-12].", [2]),
+            ("Won [W1 and 2 & 4].", "Won \(label(1, 2, 4)).", [1, 2, 4]),
+            ("Won [W1-2026].", "Won [\(label(1))-2026].", [1]),
+            ("Won (W1, 2025).", "Won (\(label(1)), 2025).", [1]),
+            ("Won [W4 2].", "Won [\(label(4)) 2].", [4]),
+            ("Won [10 Dec – W99].", "Won (From the wider web).", []),
+            ("Won [Mint, W1–W3].", "Won [Mint, \(label(1, 2, 3))].", [1, 2, 3]),
+            ("Won [W1,3].", "Won \(label(1, 3)).", [1, 3]), ("Won (W1,2).", "Won \(label(1, 2)).", [1, 2]),
+            ("Won [W1;3].", "Won \(label(1, 3)).", [1, 3]), ("Won [W10-W12, W2].", "Won \(label(10, 11, 12, 2)).", [10, 11, 12, 2]),
+            ("It won, says W1\nW2 reports a loss.", "It won, says \(label(1))\n\(label(2)) reports a loss.", [1, 2]),
+            ("It won, says W1 -\nW3 reports a loss.", "It won, says \(label(1)) -\n\(label(3)) reports a loss.", [1, 3]),
+        ] as [(String, String, [Int])] {
+            let r = ResearchRoom.mark(text, items)
+            XCTAssertEqual(r.text, marked)
+            XCTAssertEqual(r.used.map(\.title), used.map { "Story \($0)" }, text)
+        }
     }
 
     /// From the review: the kept mark is the first real id after the cut, however it is written, never a "W52" of the story.

@@ -212,12 +212,14 @@ public struct ResearchRoom: Sendable {
         return Finding(answer: text, sources: sources, searches: searched, sent: sent, widerNote: outside.note)
     }
 
-    /// What may stand between two ids.
-    private static let joined = #"(?:\s|[,;&+/\-‐‑‒–—−]|\b(?:to|and|or|through)\b)+"#
+    /// One wider web id ("W2") or a run of them ("W1–W3"), on one line.
+    private static let one = #"[Ww]\d+(?:[ \t]*(?:[-‐‑‒–—−]|to|through)[ \t]*[Ww]\d+)?"#
+    /// A bracket's whole content when it looks like a list of ids; in one, a later number may leave out its W ("W1, 3").
+    private static let list = #"[ \t]*[Ww]\d+(?:(?:[ \t]|[-‐‑‒–—−,;&+/]|to|through|and|or)+[Ww]?\d+)*[ \t]*"#
 
-    /// A wider web id, or several, however the room writes them: "[W2]", "[W1; W3]", "(W1–W3)", "(W1 and W2)", or with no
-    /// brackets at all. It is asked for "[W2]", but a point written another way must not lose its mark.
-    static let ids = #"(?:\[[^\[\]]*\b[Ww]\d+\b[^\[\]]*\]|\(\s*[Ww]\d+(?:"# + joined + #"[Ww]?\d+)*\s*\)|\bW\d+(?:"# + joined + #"W\d+)*\b)"#
+    /// Ids however the room writes them: "[W2]", "(W1 and W3)", beside other words in square brackets, or with no brackets
+    /// at all. It is asked for "[W2]", but a point written another way must not lose its mark.
+    static let ids = #"(?:\[[^\[\]\r\n]*\b[Ww]\d+\b[^\[\]\r\n]*\]|\("# + list + #"\)|\b"# + one + #"\b)"#
 
     /// The answer's first `most` letters. When that cuts a line short, the mark that follows on the same line is kept, so
     /// the last point still says where it came from.
@@ -241,42 +243,58 @@ public struct ResearchRoom: Sendable {
         return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines) + "…" + kept
     }
 
-    /// Turns each id the room wrote after a point into the site it came from, and gives the items used, in order. A point
-    /// with an id that names no item still says it came from the wider web. A story on a trusted site gets only the
-    /// site's name.
+    /// Turns each id the room wrote after a point into the site it came from, and gives the items used, in order. Beside
+    /// other words or a date, only the ids change. A bracket whose ids name no item still says the point came from the
+    /// wider web, while a "W52" in plain text is a word of the story. A story on a trusted site gets only the site's name.
     static func mark(_ text: String, _ items: [WiderSearch.Item]) -> (text: String, used: [WiderSearch.Item]) {
         var out = "", used: [WiderSearch.Item] = []
         var rest = text[...]
         while let r = rest.range(of: ids, options: .regularExpression) {
-            var trusted: [String] = [], wider: [String] = []
-            let named = numbers(rest[r], most: items.count).map { items[$0 - 1] }
-            for item in named {
-                if !used.contains(item) { used.append(item) }
-                if item.trusted { if !trusted.contains(item.site) { trusted.append(item.site) } }
-                else if !wider.contains(item.site) { wider.append(item.site) }
+            let found = rest[r], bracket = !found.first!.isLetter
+            var named: [WiderSearch.Item] = [], new = ""
+            if let n = numbers(bracket ? found.dropFirst().dropLast() : found, most: items.count) {
+                named = n.map { items[$0 - 1] }
+                new = label(named)
+            } else {
+                let inside = mark(String(found.dropFirst().dropLast()), items)
+                named = inside.used
+                new = "\(found.first!)\(inside.text)\(found.last!)"
             }
-            var marks: [String] = []
-            if !trusted.isEmpty { marks.append("(\(trusted.joined(separator: ", ")))") }
-            if !wider.isEmpty { marks.append("(From the wider web: \(wider.joined(separator: ", ")))") }
-            // A "W52" in plain text that names no item is a word of the story, not an id.
-            if named.isEmpty, rest[r].hasPrefix("W") { marks.append(String(rest[r])) }
-            else if named.isEmpty, !items.isEmpty { marks.append("(From the wider web)") }
-            out += rest[..<r.lowerBound] + marks.joined(separator: " ")
+            if named.isEmpty { new = !bracket ? String(found) : items.isEmpty ? "" : "(From the wider web)" }
+            for item in named where !used.contains(item) { used.append(item) }
+            out += rest[..<r.lowerBound] + new
             rest = rest[r.upperBound...]
         }
         return (out + rest, used)
     }
 
-    /// The item numbers in a mark, "W1-W3" being all three; only those from 1 to `most`. In a mark that holds nothing but
-    /// ids, a later number may stand without its W ("[W1, 3]").
-    private static func numbers(_ mark: Substring, most: Int) -> [Int] {
-        var out: [Int] = []
-        let inner = mark.trimmingCharacters(in: CharacterSet(charactersIn: "[]() "))
-        let onlyIds = inner.range(of: #"^[Ww]\d+(?:"# + joined + #"[Ww]?\d+)*$"#, options: .regularExpression) != nil
-        for m in inner.matches(of: #/\b([Ww]?)(\d+)\b(?:\s*(?:-|‐|‑|‒|–|—|−|to|through)\s*[Ww]?(\d+)\b)?/#) {
-            guard onlyIds || !m.1.isEmpty, let first = Int(m.2) else { continue }
-            let last = min(m.3.flatMap { Int($0) } ?? first, most)
-            if first >= 1, first <= last { out += (first...last).filter { !out.contains($0) } }
+    private static func label(_ items: [WiderSearch.Item]) -> String {
+        func sites(_ trusted: Bool) -> String {
+            var seen = Set<String>()
+            return items.filter { $0.trusted == trusted && seen.insert($0.site).inserted }.map(\.site).joined(separator: ", ")
+        }
+        return [sites(true), sites(false).isEmpty ? "" : "From the wider web: " + sites(false)].filter { !$0.isEmpty }.map { "(\($0))" }.joined(separator: " ")
+    }
+
+    /// The item numbers in a list of ids, "W1-W3" being all three; only those from 1 to `most`. Nil when it isn't only a
+    /// list: a number without its W counts only in "W1-3" or after a comma, "and" or the like, and only when it carries on
+    /// upwards within the items, so a date such as "5/10" or a year is never read as a story.
+    private static func numbers(_ text: Substring, most: Int) -> [Int]? {
+        guard text.range(of: "^\(list)$", options: .regularExpression) != nil else { return nil }
+        var out: [Int] = [], before = 0, at = text.startIndex
+        // No word boundaries here: Swift's treat "1,3" as one number.
+        for m in text.matches(of: #/([Ww]?)(\d+)(?:[ \t]*(?:[-‐‑‒–—−]|to|through)[ \t]*([Ww]?)(\d+))?/#) {
+            let first = Int(m.2) ?? .max, last = m.4.map { Int($0) ?? .max } ?? first
+            if m.1.isEmpty {
+                let gap = text[at..<m.range.lowerBound].trimmingCharacters(in: .whitespaces)
+                guard m.4 == nil, first > before, first <= most, [",", ";", "&", "+", "and", "or", ", and", ", or"].contains(gap) else { return nil }
+            } else if m.3?.isEmpty == true {
+                guard last > first, last <= most else { return nil }
+            }
+            let low = max(min(first, last), 1), high = min(max(first, last), most)
+            if low <= high { out += (low...high).filter { !out.contains($0) } }
+            before = last
+            at = m.range.upperBound
         }
         return out
     }
