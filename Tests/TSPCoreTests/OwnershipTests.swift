@@ -251,4 +251,61 @@ final class OwnershipTests: XCTestCase {
         let error = await failure { try await self.store.setOwner("transactions", id: 1, person: self.me) }
         XCTAssertEqual(error as? OwnerError, .notOwnable("transactions"))
     }
+
+    /// Check 9: "The assistant can't add an item without its owner or give it to everyone, and is told to ask Harsh
+    /// whose it is; it can't take an owner away; naming the owner of an old item answers its Who owns this? card."
+    func testTheAssistantAsksWhoseItIs() async throws {
+        let runner = ToolRunner(tools: SaveTools.all)
+        func ask(_ tool: String, _ input: [String: JSONValue]) async -> ToolResult {
+            await runner.run(tool, input: .object(input), context: AgentContext(engine: engine, today: "2026-12-13"))
+        }
+        let adds: [(String, String, [String: JSONValue])] = [
+            ("save_deposit", "person", ["action": "add", "bank": "Made Up Bank", "put_in": 100_000, "reason": "x"]),
+            ("save_holding", "person", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "units": 10, "reason": "x"]),
+            ("save_account_or_balance", "person", ["action": "add", "bank": "Made Up Bank", "kind": "bank", "reason": "x"]),
+            ("save_loan_or_policy", "person", ["what": "loan", "action": "add", "lender": "Made Up Bank", "kind": "car", "still_owed": 150_000,
+                                               "reason": "x"]),
+            ("save_loan_or_policy", "person", ["what": "policy", "action": "add", "insurer": "Made Up Insurer", "kind": "health", "reason": "x"]),
+            ("save_property", "owner", ["action": "add", "name": "Made Up Plot", "kind": "plot", "reason": "x"]),
+        ]
+        for (tool, key, input) in adds {
+            let none = await ask(tool, input)
+            XCTAssertTrue(none.isError, "\(tool) added with no owner: \(none.content)")
+            XCTAssertTrue(none.content.contains("If Harsh hasn't said whose it is, ask him; don't guess."), none.content)
+            var everyone = input
+            everyone[key] = "family"
+            let family = await ask(tool, everyone)
+            XCTAssertTrue(family.isError, "\(tool) given to everyone: \(family.content)")
+        }
+        for table in ["fixed_deposits", "holdings", "accounts", "loans", "insurance_policies", "properties"] {
+            let saved = try await count(table)
+            XCTAssertEqual(saved, 0, "\(table): nothing saved without an owner")
+        }
+
+        // With its owner it saves, and an edit can't take the owner away; other edits still save.
+        let added = await ask("save_deposit", ["action": "add", "bank": "Made Up Bank", "put_in": 100_000, "person": "Mother", "reason": "x"])
+        XCTAssertFalse(added.isError, added.content)
+        let fd = try XCTUnwrap(JSONValue.parse(added.content)?["id"]?.double.map(Int.init), added.content)
+        var whose = try await owner("fixed_deposits", fd)
+        XCTAssertEqual(whose, mother)
+        for taken: JSONValue in [.null, "", "family", "everyone"] {
+            let r = await ask("save_deposit", ["action": "edit", "id": .number(Double(fd)), "person": taken, "reason": "x"])
+            XCTAssertTrue(r.isError, "owner taken away with \(taken): \(r.content)")
+        }
+        let rate = await ask("save_deposit", ["action": "edit", "id": .number(Double(fd)), "rate": 7, "reason": "x"])
+        XCTAssertFalse(rate.isError, rate.content)
+        whose = try await owner("fixed_deposits", fd)
+        XCTAssertEqual(whose, mother)
+
+        // An old deposit with no owner: naming its owner answers its card.
+        let old = try await store.add("fixed_deposits", ["bank": "Made Up Bank Two", "principal": 5_000], label: "old")
+        var cards = await ownerCards()
+        XCTAssertEqual(cards.map(\.refId), [old])
+        let named = await ask("save_deposit", ["action": "edit", "id": .number(Double(old)), "person": "Sister", "reason": "x"])
+        XCTAssertFalse(named.isError, named.content)
+        whose = try await owner("fixed_deposits", old)
+        XCTAssertEqual(whose, sister)
+        cards = await ownerCards()
+        XCTAssertTrue(cards.isEmpty)
+    }
 }
