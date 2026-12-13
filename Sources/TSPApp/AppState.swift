@@ -97,6 +97,9 @@ final class AppState: ObservableObject {
         var sample = UserDefaults.standard.bool(forKey: Self.sampleKey)
         #if DEBUG
         if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { sample = true }
+        // A throwaway run can also start on its own (empty) made-up data, for checks that the sample family turns off,
+        // such as backups and restore, without changing any saved setting.
+        if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "0" { sample = false }
         #endif
         sampleMode = sample
         engine = Self.makeEngine(sample: sample)
@@ -411,6 +414,7 @@ final class AppState: ObservableObject {
         Task {
             guard let item = await DailyNews.item(engine.db, id: id) else { return }
             Self.askModel.draft = "About this news from \(item.source): \"\(item.title)\". "
+            Self.askModel.draftFromNews = true
             UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
@@ -424,6 +428,7 @@ final class AppState: ObservableObject {
                 return
             }
             Self.askModel.draft = LookAgain.askDraft(note.body)
+            Self.askModel.draftFromNews = false
             UserDefaults.standard.set("ask", forKey: "tsp.sideTab")
         }
     }
