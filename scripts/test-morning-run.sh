@@ -12,12 +12,18 @@ top="$(git rev-parse --show-toplevel)"
 morning="$top/.github/workflows/morning-run.yml"
 checks="$top/.github/workflows/checks.yml"
 failures=0
+# The live text of a file (comments and empty lines dropped) is kept in a variable and
+# matched there, so no pipe is cut short by grep -q (which pipefail would turn into a
+# random failure once a file grows).
 live() { sed -e 's/[[:space:]]*#.*$//' "$1" | grep -v '^[[:space:]]*$'; }
+has_line() { printf '%s\n' "$1" | grep -Fx -- "$2" > /dev/null; }
 need() { # need <file> <whole line, as written> <what it means>
-  if live "$1" | grep -qFx -- "$2"; then echo "ok: $3"; else echo "FAILED: $3"; failures=$((failures+1)); fi
+  local text; text="$(live "$1")"
+  if has_line "$text" "$2"; then echo "ok: $3"; else echo "FAILED: $3"; failures=$((failures+1)); fi
 }
-refuse() { # refuse <file> <whole line, as written> <what it means>
-  if live "$1" | grep -qFx -- "$2"; then echo "FAILED: $3"; failures=$((failures+1)); else echo "ok: $3"; fi
+refuse() { # refuse <file> <key, at any indentation and with anything after it> <what it means>
+  local text; text="$(live "$1")"
+  if printf '%s\n' "$text" | grep -E -- "^[[:space:]]*$2[[:space:]]*:" > /dev/null; then echo "FAILED: $3"; failures=$((failures+1)); else echo "ok: $3"; fi
 }
 [ -f "$morning" ] || { echo "FAILED: $morning is missing"; exit 1; }
 need "$morning" '  schedule:' "the morning run has a schedule"
@@ -25,7 +31,7 @@ need "$morning" '    - cron: "30 1 * * *"' "the morning run fires at 7:00 AM IST
 need "$morning" '  workflow_dispatch:' "the morning run can be started by hand"
 need "$morning" '    uses: ./.github/workflows/checks.yml' "the morning run calls Checks"
 need "$checks" '  workflow_call:' "Checks can be called by the morning run"
-refuse "$checks" '  schedule:' "Checks has no schedule of its own (a schedule there could switch off the required checks)"
+refuse "$checks" 'schedule' "Checks has no schedule of its own (a schedule there could switch off the required checks)"
 need "$checks" "  group: checks-\${{ github.event_name == 'pull_request' && github.ref || (github.event_name == 'push' && github.sha) || github.run_id }}" "a run that is not a pull request or a push gets a concurrency group of its own"
 need "$checks" "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" "only pull request runs are ever cancelled"
 [ $failures -eq 0 ] || { echo "$failures check(s) of the morning run failed"; exit 1; }
