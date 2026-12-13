@@ -337,16 +337,20 @@ final class FamilyTransfersTests: XCTestCase {
 
     /// "A full name is the first name and the surname side by side": a payer outside the family who shares Mom's first
     /// name, beside Harsh's own name (cut short or not, with "/" or spaces between), or a shop named after the sister
-    /// stays income; Mom's or the sister's full name after Harsh's own, or Mom's with her surname first, is her. With Mom
-    /// saved as "Meera Devi Testkumar", a helper called Meera Devi, a Meera Rani Testkumar or "MEERA T" isn't her either;
-    /// her name with or without her middle name or its initial is.
+    /// stays income, also when Harsh is printed with an initial; Mom's or the sister's full name before or after Harsh's
+    /// own, or Mom's with her surname first, is her. With Mom saved as "Meera Devi Testkumar", a helper called Meera Devi,
+    /// a Meera Rani Testkumar or "MEERA T" isn't her either; her name with or without her middle name or its initial is,
+    /// and so is a Mom saved as "Meera Rani Testkumar" whose middle initial is Harsh's initial.
     func testAFullNameIsTheFirstNameAndTheSurnameSideBySide() {
         judge(family(), [(1, "NEFT CR/MADE UP BANK/MEERA SHARMA/ROHAN TESTKUMAR", "in", false),
                          (1, "NEFT CR/ROHAN TESTKUMAR/MEERA SHARMA", "in", false), (2, "NEFT CR/TARA FASHIONS/MEERA TESTKUMAR", "in", false),
                          (1, "NEFT CR ROHAN TESTKUMAR MEERA SHARMA", "in", false), (1, "NEFT CR/ROHAN TESTKU/MADE UP EMPLOYER LTD", "in", false),
                          (1, "NEFT CR/ROHAN TESTKUMAR/MEERA TESTKUMAR", "in", true), (1, "NEFT CR/TESTKUMAR MEERA/household", "in", true),
                          (1, "NEFT CR ROHAN TESTKUMAR MEERA TESTKUMAR", "in", true), (1, "NEFT CR/ROHAN TESTKU/TARA TESTKUMAR", "in", true),
-                         (1, "UPI/CR/MEERA T/okaxis", "in", false)])
+                         (1, "UPI/CR/MEERA T/okaxis", "in", false), (1, "NEFT CR MEERA TESTKUMAR ROHAN TESTKUMAR", "in", true),
+                         (3, "IMPS MEERA TESTKUMAR TARA TESTKUMAR", "in", true), (1, "NEFT CR R TESTKUMAR MEERA SHARMA", "in", false),
+                         (1, "NEFT CR ROHAN K TESTKUMAR MEERA SHARMA", "in", false)])
+        judge(family(mom: "Meera Rani Testkumar"), [(1, "NEFT CR MEERA R TESTKUMAR/household", "in", true)])
         judge(family(mom: "Meera Devi Testkumar"), [
             (1, "UPI/CR/MEERA DEVI/maid@okaxis", "in", false), (1, "UPI/CR/MEERA RANI TESTKUMAR", "in", false),
             (1, "UPI/CR/MEERA T/okaxis", "in", false), (1, "NEFT CR/MEERA DEVI TESTKUMAR", "in", true),
@@ -428,7 +432,9 @@ final class FamilyTransfersTests: XCTestCase {
             let row = try await saved(words)
             _ = try await engine.setCategory(transaction: try XCTUnwrap(row, words), category: "Transfer", rememberSimilar: true)
         }
-        try await read(me, ref: "000011112222", [("2027-01-01", "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR", 80_000, "in"),
+        // January's statement comes through Mom's mailbox, so the reading guesses her as its holder; the account is still
+        // saved as Rohan's, and that decides.
+        try await read(mother, ref: "000011112222", [("2027-01-01", "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR", 80_000, "in"),
                                                  ("2027-01-02", "NEFT CR/MEERA/SBIN/household", 3_000, "in"),
                                                  ("2027-01-03", "CHQ DEP/CTS INWARD/MADE UP TRADERS", 12_000, "in"),
                                                  ("2027-01-04", "NEFT CR/ROHAN TESTKU/MADE UP TENANT", 20_000, "in")])
@@ -443,6 +449,7 @@ final class FamilyTransfersTests: XCTestCase {
         // The holder's own name, not the family's surname: "M TESTKUMAR" may be anyone in the family (check 6).
         XCTAssertEqual(["ROHAN TESTKU", "TESTKUMAR ROHAN", "M TESTKUMAR", "ROHAN TESTKUMAR TARA"].map { FamilyTransfers.holderOnly($0, ["ROHAN", "TESTKUMAR"]) },
                        [true, true, false, false])
+        XCTAssertEqual(["SMT MEERA TESTKUMAR", "MEERA TEST KUMAR"].map { FamilyTransfers.holderOnly($0, ["MEERA", "TESTKUMAR"]) }, [true, true])
     }
 
     /// "A category Harsh chose beats the transfer words": a sweep he filed as "Investments" stays his investment next

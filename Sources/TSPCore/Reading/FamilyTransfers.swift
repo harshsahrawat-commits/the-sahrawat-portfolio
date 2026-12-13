@@ -1,26 +1,18 @@
 import Foundation
 
-/// Money moved between the family's own bank accounts is "Transferred money between family members": it is neither
-/// spending nor income, so the family's figures count it once, where it first came in from outside (Harsh, 13 December
-/// 2026: "Any money that is moved between any of the family accounts (whether it be the mother's account, my account, or
-/// my sister's account), if we are just transferring money between accounts, should be labeled as "transferred money
-/// between family members."").
+/// Money moved between the family's own bank accounts is "Transferred money between family members": neither spending
+/// nor income, so the family's figures count it once, where it first came in from outside (Harsh, 13 December 2026: "Any
+/// money that is moved between any of the family accounts (whether it be the mother's account, my account, or my
+/// sister's account), if we are just transferring money between accounts, should be labeled as "transferred money between
+/// family members."").
 ///
-/// A row is recognised from its own words, as the bank printed them, never by finding the same amount on the same day in
-/// another account (Harsh: "they always show some detail about where it is going. We don't always have to guess based on
-/// that X amount entered on this account and then, on the same day, X amount left"). It shows another family account's
-/// number (masked, such as XXXX1234, or in full), says the money went to the owner's own account ("SELF TRANSFER", "OWN
-/// A/C", a sweep), is a card's own "payment received" line, or names someone in the family in full. The names are the
-/// family's own, as saved for each person, and nothing else (Harsh, 13 December 2026, naming himself, his mother and his
-/// sister in full: "To make sure TSP identifies the right transactions as family transfers: only look out for the
-/// following names"): the first name and the surname side by side, the surname perhaps cut short ("TESTKU" for
-/// "TESTKUMAR") or split with a stray space ("TEST KUMAR"), so a first name or an initial alone, or a first name beside
-/// someone else's surname, is not enough. Another member counts when theirs is the first name the row prints, leaving
-/// out the holder's own, whatever note follows it ("NEFT TO ROHAN TESTKUMAR/SCHOOL FEES" is money Mom sent her son); a
-/// payee printed before it is who was paid ("LIC PREMIUM/MEERA TESTKUMAR" stays insurance). The holder's own name counts
-/// only when the row names nothing else, as on a move between Harsh's own two banks, and only on a row paid to or from a
-/// person, because banks print the holder's name on a salary too. Money that comes in from outside, such as Mom's
-/// salary, stays income where it first lands; only what she then sends on to Harsh or his sister is a transfer.
+/// A row is recognised from its own words, never by the same amount on the same day in another account (Harsh: "they
+/// always show some detail about where it is going"): another family account's number (masked, such as XXXX1234, or in
+/// full), the bank's words for a move to the owner's own account ("SELF TRANSFER", a sweep), a card's own "payment
+/// received" line, or a family member's full name, as saved for each person and nothing else (Harsh: "only look out for
+/// the following names"). Another member counts when theirs is the first name the row prints, leaving out the holder's
+/// own; the holder's own name counts only when the row names nothing else, on a row paid to or from a person. Mom's
+/// salary stays income where it first lands; only what she sends on to Harsh or his sister is a transfer.
 public enum FamilyTransfers {
     /// The label Harsh gave, shown wherever a transfer's category is. The category is still saved as "Transfer".
     public static let label = "Transferred money between family members"
@@ -131,16 +123,15 @@ public enum FamilyTransfers {
         func names(_ w: String) -> Bool {
             w.count >= 3 && !w.contains(where: \.isNumber) && !w.allSatisfy({ $0 == "X" }) && !filler.contains(w) && !bankWords.contains(w)
         }
-        // Another member as the one the money went to or came from: the first name the row prints, leaving out the
-        // holder's own (banks print it before or after the other side's), stands in that member's full name, whatever
-        // note follows. A payee printed first is who was paid, and a family name after it whose policy, fees or flat it
-        // was. An account with no owner yet has no name to leave out, so this isn't looked for there. The holder's own
-        // name lends no surname to the next one: "ROHAN TESTKUMAR MEERA SHARMA" in Rohan's account is Meera Sharma.
+        // The one the money went to or came from: the first name the row prints, leaving out the holder's own, stands in
+        // another member's full name, whatever note follows; a payee printed first is who was paid. Not looked for on an
+        // account with no owner yet. The holder's own name printed before that word lends no surname to the next one
+        // ("R TESTKUMAR MEERA SHARMA" in Rohan's account), and takes none from a family name before it ("MEERA TESTKUMAR
+        // ROHAN TESTKUMAR" is Mom).
         if let owner = account.personId {
-            let holder = family.members.first { $0.personId == owner }
-            let own = holder?.parts ?? []
+            let own = family.members.first { $0.personId == owner }?.parts ?? []
             if let at = firstWord(in: fields, where: { w in names(w) && !own.contains(where: { cutShort(w, of: $0) }) }) {
-                let held = Set((holder.map { spans($0, in: fields[at.field]) } ?? []).flatMap { Array($0) })
+                let held = Set(holderSpans(own, in: fields[at.field]).filter { $0.upperBound < at.word }.flatMap { Array($0) })
                 if named.contains(where: { m in
                     spans(m, in: fields[at.field]).contains { $0.contains(at.word) && !$0.contains(where: held.contains) }
                 }) { return true }
@@ -183,6 +174,20 @@ public enum FamilyTransfers {
         return out
     }
 
+    /// Where the holder's own name stands in one field, in its usual order only: the first name or its initial, any
+    /// initials or saved middle names, then the surname, which may be cut short.
+    static func holderSpans(_ parts: [String], in field: [String]) -> [ClosedRange<Int>] {
+        guard parts.count >= 2, let first = parts.first, let last = parts.last else { return [] }
+        let middle = parts.dropFirst().dropLast()
+        var out: [ClosedRange<Int>] = []
+        for start in field.indices where field[start] == first || (field[start].count == 1 && first.hasPrefix(field[start])) {
+            var end = start + 1
+            while end < field.count, field[end].count == 1 || middle.contains(where: { cutShort(field[end], of: $0) }) { end += 1 }
+            if end < field.count, cutShort(field[end], of: last) { out.append(start...end) }
+        }
+        return out
+    }
+
     /// The first word in the fields that `keep` accepts: which field, and where in it.
     static func firstWord(in fields: [[String]], where keep: (String) -> Bool) -> (field: Int, word: Int)? {
         for (f, field) in fields.enumerated() {
@@ -218,10 +223,11 @@ public enum FamilyTransfers {
         return out
     }
 
-    /// Whether a categorizer's key is only the holder's own name, whole or cut short ("ROHAN TESTKU" in Rohan's account).
-    /// It holds the holder's first name: the surname alone, or with an initial ("M TESTKUMAR"), may be anyone in the family.
+    /// Whether a categorizer's key is only the holder's own name, whole or cut short ("ROHAN TESTKU" in Rohan's account),
+    /// with a title or a stray space as the bank prints them ("SMT MEERA TEST KUMAR"). It holds the holder's first name:
+    /// the surname alone, or with an initial ("M TESTKUMAR"), may be anyone in the family.
     static func holderOnly(_ key: String, _ holder: [String]) -> Bool {
-        let named = key.split(separator: " ").map(String.init).filter { $0.count >= 3 }
+        let named = joined(key.split(separator: " ").map(String.init), parts: holder).filter { $0.count >= 3 && !filler.contains($0) }
         guard let first = holder.first, named.contains(where: { cutShort($0, of: first) }) else { return false }
         return named.allSatisfy { w in holder.contains { cutShort(w, of: $0) } }
     }

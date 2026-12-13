@@ -178,6 +178,7 @@ public struct Importer {
         }
 
         // Bank transactions
+        var holders: [Int: [String]] = [:]
         var byAccount: [Int: [(id: Int?, amount: Double, direction: String, balance: Double?)]] = [:]
         for t in x["transactions"]?.array ?? [] {
             let tref = Self.norm(t["account_ref"]?.string)
@@ -197,9 +198,12 @@ public struct Importer {
                 byAccount[accountId, default: []].append((existing, amount, direction, balance))
                 continue
             }
-            let owner = people.first { $0.id == accountPeople[accountId] ?? nil }
-            let holder = owner.map { FamilyTransfers.Member(personId: $0.id, name: $0.name).parts } ?? []
-            let cat = categorizer.categorize(description: description, direction: direction, holder: holder)
+            // The holder is the account's saved owner, as for markTransfers, never this statement's guess at it.
+            if holders[accountId] == nil {
+                let owner = try await tx.rows(Account.self, "select * from accounts where id = $1", [.int(accountId)]).first?.personId
+                holders[accountId] = people.first { $0.id == owner }.map { FamilyTransfers.Member(personId: $0.id, name: $0.name).parts } ?? []
+            }
+            let cat = categorizer.categorize(description: description, direction: direction, holder: holders[accountId] ?? [])
             // A category Harsh chose for rows like this decides alone, and his "Transfer", remembered only for rows from
             // the same place (Categorizer), marks the row as one too, so it stays out of spending and income (issue #124);
             // otherwise the row's own words decide. Rows naming another family member or account are marked after
