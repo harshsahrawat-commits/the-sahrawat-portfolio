@@ -109,7 +109,10 @@ struct TransactionList: View {
                 ListRow {
                     Text(Dates.short(t.date)).font(.tsp(12.5, 700)).frame(width: 70, alignment: .leading)
                     if t.notSure { NotSureBadge() }
-                    Text(t.description).font(.tsp(13, 600)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    // A family transfer's label takes two lines, so its description may too: that keeps who the money
+                    // went to in view on a narrow window.
+                    Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
                     if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = FamilyTransfers.shown(t.category) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
