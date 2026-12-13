@@ -115,10 +115,17 @@ extension Store {
         return try await add(table, values, label: label)
     }
 
-    /// Saves a hand edit; it can't take an item's owner away.
+    /// Saves a hand edit; it can't take an item's owner away. An account's owner also goes to its holdings that have no
+    /// owner of their own, as they are held in its name, the same as answering its "Who owns this?" card.
     public func editByHand(_ table: String, id: Int, _ values: [String: JSONValue], label: String) async throws {
         try Ownership.check(table, values, adding: false)
-        try await edit(table, id: id, values, label: label)
+        guard table == "accounts", let person = values["person_id"]?.double.map(Int.init) else {
+            return try await edit(table, id: id, values, label: label)
+        }
+        _ = try await db.batch(label, source: "manual") { (tx: Tx) -> Void in
+            try await tx.update("accounts", id: id, values)
+            try await tx.execute("update holdings set person_id = $1 where account_id = $2 and person_id is null", [.int(person), .int(id)])
+        }
     }
 
     /// Adds a property with its owners, as one change: at least one person must own a share, and the shares are

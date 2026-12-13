@@ -202,7 +202,8 @@ final class OwnershipTests: XCTestCase {
         XCTAssertEqual(cards.map(\.refId), [fd])
     }
 
-    /// Check 7: "An account's answer also covers the holdings in it that have no owner, never one that has an owner."
+    /// Check 7: "An account's answer, on its card or in its edit window, also covers the holdings in it that have no owner,
+    /// never one that has an owner."
     func testAnAccountsAnswerCoversItsHoldings() async throws {
         let demat = try await store.add("accounts", ["kind": "demat", "institution": "Made Up Broker"], label: "old")
         let a = try await store.add("holdings", ["kind": "stock_in", "name": "Example Share A", "units": 5, "account_id": .from(demat)], label: "old")
@@ -227,6 +228,15 @@ final class OwnershipTests: XCTestCase {
         XCTAssertEqual(back.map(\.refId), [demat])
         let undone = try await owner("holdings", a)
         XCTAssertNil(undone)
+
+        // The same when the owner is chosen in the account's own edit window.
+        try await store.editByHand("accounts", id: demat, ["person_id": .from(mother)], label: "Edit account: Made Up Broker")
+        for (id, expected) in [(a, mother), (b, mother), (c, sister)] {
+            let whose = try await owner("holdings", id)
+            XCTAssertEqual(whose, expected)
+        }
+        let none = await ownerCards()
+        XCTAssertTrue(none.isEmpty)
     }
 
     /// Check 8: "A property's answer gives it to that person in full; an item answered already is left as it is."

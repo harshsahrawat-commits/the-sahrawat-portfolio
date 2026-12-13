@@ -137,7 +137,7 @@ struct NeedsCard: View {
             // Whose it is, in one press: that person owns it in full. A shared property is split on its own page.
             ForEach(app.people) { p in
                 Button(p.label) {
-                    app.perform("Saved as \(p.label)'s") {
+                    app.perform("Owner saved") {
                         try await app.store.setOwner(item.table ?? "", id: item.refId!, person: p.id, words: item.detail)
                     }
                 }.buttonStyle(.smallInk)

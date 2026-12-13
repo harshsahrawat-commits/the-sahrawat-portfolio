@@ -82,9 +82,12 @@ struct RecordEditor: View {
         .background(Color.paper)
         .task { if spec.table == "holdings", let id { why = await WhyBox.notes(app, NoteLink(.holding, id)) } }
         .onAppear {
-            // Added on one person's view, or in a family of one, it starts as that person's in full.
-            guard addingProperty else { return }
-            if app.people.count == 1 { shares[app.people[0].id] = "100" } else if let p = app.person { shares[p] = "100" }
+            // Added on one person's view, or in a family of one, it starts as that person's (a property in full).
+            guard id == nil, let whose = app.people.count == 1 ? app.people[0].id : app.person else { return }
+            if addingProperty { shares[whose] = "100" }
+            if spec.fields.contains(where: { $0.key == "person_id" && $0.required }), (values["person_id"] ?? "").isEmpty {
+                values["person_id"] = String(whose)
+            }
         }
         .confirmationDialog("Leave without saving?", isPresented: $confirmLeave) {
             Button("Leave without saving", role: .destructive) { leaveForMemory() }
