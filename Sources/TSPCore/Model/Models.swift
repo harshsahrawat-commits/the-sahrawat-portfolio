@@ -210,8 +210,8 @@ public struct PropertyOwner: Codable, Hashable, Sendable {
 
     /// The owners the sheet's boxes say, or nil when they say what is already saved, so nothing is written. A box left
     /// as it was shown keeps its saved share to the last decimal; an empty box, or 0, means that person doesn't own it;
-    /// a "%" typed after the number is fine. A box that isn't a number, or new shares that don't add up to 100, are
-    /// refused with the reason, so no owner is ever dropped or miscounted without a word.
+    /// a "%" typed after the number is fine. A box that isn't a number, new shares that don't add up to 100, or no owner
+    /// at all are refused with the reason, so no owner is ever dropped or miscounted without a word.
     public static func owners(from boxes: [Int: String], saved: [PropertyOwner]) throws -> [PropertyOwner]? {
         let before = Dictionary(saved.map { ($0.personId, $0.share) }, uniquingKeysWith: { a, _ in a })
         var owners: [PropertyOwner] = []
@@ -227,6 +227,8 @@ public struct PropertyOwner: Codable, Hashable, Sendable {
             if share > 0 { owners.append(PropertyOwner(personId: k, share: share)) }
         }
         owners.sort { $0.personId < $1.personId }
+        // Every property has an owner (issue #27, option A), so boxes left all empty are refused, never saved as no one.
+        if owners.isEmpty { throw OwnerBoxError.noOwner }
         let after = Dictionary(owners.map { ($0.personId, $0.share) }, uniquingKeysWith: { a, _ in a })
         if after == before.filter({ $0.value > 0 }) { return nil }
         let total = owners.reduce(0) { $0 + $1.share }
@@ -241,11 +243,13 @@ public struct PropertyOwner: Codable, Hashable, Sendable {
 public enum OwnerBoxError: Error, LocalizedError, Equatable {
     case unreadable(String)
     case notHundred(Double)
+    case noOwner
 
     public var errorDescription: String? {
         switch self {
         case .unreadable(let text): return "\"\(text)\" isn't a share. Type a number such as 50 or 12.5."
         case .notHundred(let total): return "The shares add up to \(Money.shareText(total, digits: 2))%. Make them add up to 100."
+        case .noOwner: return "Give at least one person a share. Every property needs an owner."
         }
     }
 }

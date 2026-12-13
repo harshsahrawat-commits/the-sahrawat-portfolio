@@ -432,10 +432,7 @@ public struct Importer {
             try await review("\(what): \(why)")
             reviews += 1
         }
-        if holderPerson == nil && summary.total > 0 && people.count > 1 {
-            try await review("Couldn't tell whose this is. Set the owner on the items it added.")
-            reviews += 1
-        }
+        // An item whose holder matched nobody in the family asks "Who owns this?" in Needs you by itself (issue #27).
         summary.notSure = reviews
         return summary
     }

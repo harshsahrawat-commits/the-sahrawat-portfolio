@@ -32,6 +32,8 @@ struct RecordEditor: View {
     /// An existing holding's notes, for its "Why" box (memory step 3b).
     @State private var why: [MemoryPage.Item] = []
     @State private var confirmLeave = false
+    /// A new property's owners, one share box per person: every property has an owner (issue #27, option A).
+    @State private var shares: [Int: String] = [:]
     /// The values the window opened with, to tell whether anything typed would be lost.
     private let opened: [String: String]
 
@@ -59,6 +61,7 @@ struct RecordEditor: View {
                     ForEach(spec.fields) { f in field(f) }
                 }
                 .padding(4)
+                if addingProperty { ownerBoxes.padding(4) }
             }
             if let error { Text(error).font(.small).padding(8).outlined(10, fill: .coral) }
             HStack {
@@ -78,10 +81,33 @@ struct RecordEditor: View {
         .frame(width: 640, height: min(CGFloat(220 + (spec.fields.count + 1) / 2 * 72), 680))
         .background(Color.paper)
         .task { if spec.table == "holdings", let id { why = await WhyBox.notes(app, NoteLink(.holding, id)) } }
+        .onAppear {
+            // Added on one person's view, or in a family of one, it starts as that person's in full.
+            guard addingProperty else { return }
+            if app.people.count == 1 { shares[app.people[0].id] = "100" } else if let p = app.person { shares[p] = "100" }
+        }
         .confirmationDialog("Leave without saving?", isPresented: $confirmLeave) {
             Button("Leave without saving", role: .destructive) { leaveForMemory() }
             Button("Keep editing", role: .cancel) {}
         } message: { Text("Your changes to this \(spec.title.lowercased()) aren't saved yet.") }
+    }
+
+    /// Adding a property asks who owns it, as the "Who owns" sheet does: a share for each owner, adding up to 100.
+    var addingProperty: Bool { spec.table == "properties" && id == nil }
+
+    var ownerBoxes: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Who owns it").font(.bodyStrong)
+            Text("Give each owner a share. Leave blank for people who don't own it.").font(.small).foregroundStyle(Color.muted)
+            ForEach(app.people) { p in
+                HStack {
+                    Text(p.label).font(.bodyStrong).frame(width: 120, alignment: .leading)
+                    TSPTextField(placeholder: "%", text: Binding(get: { shares[p.id] ?? "" }, set: { shares[p.id] = $0 })).frame(width: 100)
+                    Text("%").font(.bodyStrong)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     func leaveForMemory() {
@@ -97,7 +123,8 @@ struct RecordEditor: View {
             case .choice(let options):
                 TSPPicker(options: options, selection: binding(f.key))
             case .person:
-                TSPPicker(options: [("", "Nobody yet")] + app.people.map { (String($0.id), $0.label) }, selection: binding(f.key))
+                // Whose an item is must be chosen (issue #27); a watchlist item can still be for nobody in particular.
+                TSPPicker(options: [("", f.required ? "Choose" : "Nobody yet")] + app.people.map { (String($0.id), $0.label) }, selection: binding(f.key))
             case .toggle:
                 Toggle("", isOn: Binding(get: { values[f.key] == "true" }, set: { values[f.key] = $0 ? "true" : "false" }))
                     .toggleStyle(.switch).labelsHidden()
@@ -141,10 +168,13 @@ struct RecordEditor: View {
     func save() {
         do {
             let data = try payload()
+            // A new property's owners are checked before anything is saved; empty boxes are refused.
+            let owners: [PropertyOwner] = try addingProperty ? (PropertyOwner.owners(from: shares, saved: []) ?? []) : []
             Task {
                 do {
-                    if let id { try await app.store.edit(spec.table, id: id, data, label: "Edit \(spec.title.lowercased())") }
-                    else { try await app.store.add(spec.table, data, label: "Add \(spec.title.lowercased())") }
+                    if let id { try await app.store.editByHand(spec.table, id: id, data, label: "Edit \(spec.title.lowercased())") }
+                    else if addingProperty { try await app.store.addProperty(data, owners: owners, label: "Add \(spec.title.lowercased())") }
+                    else { try await app.store.addByHand(spec.table, data, label: "Add \(spec.title.lowercased())") }
                     await app.afterChange("Saved")
                     dismiss()
                 } catch { self.error = error.localizedDescription }
@@ -221,7 +251,7 @@ enum Specs {
             .init(key: "currency", label: "Currency", kind: .choice([("INR", "Rupees"), ("USD", "Dollars")])),
             .init(key: "plan", label: "Plan", kind: .choice([("", "Not a fund"), ("direct", "Direct"), ("regular", "Regular")])),
             .init(key: "metal", label: "Gold or silver fund", kind: .choice([("", "No"), ("gold", "Gold"), ("silver", "Silver")])),
-            .init(key: "person_id", label: "Whose", kind: .person),
+            .init(key: "person_id", label: "Whose", kind: .person, required: true),
             .init(key: "as_of", label: "Units as of", kind: .date),
             .init(key: "note", label: "Note"),
         ])
@@ -232,7 +262,7 @@ enum Specs {
         .init(key: "kind", label: "Kind", kind: .choice([("bank", "Bank account"), ("cash", "Cash at home"), ("wallet", "Wallet")])),
         .init(key: "name", label: "Name", hint: "e.g. Savings"),
         .init(key: "number", label: "Account number"),
-        .init(key: "person_id", label: "Whose", kind: .person),
+        .init(key: "person_id", label: "Whose", kind: .person, required: true),
         .init(key: "note", label: "Note"),
     ])
 
@@ -251,7 +281,7 @@ enum Specs {
         .init(key: "payout", label: "Interest paid", kind: .choice([("cumulative", "At the end"), ("monthly", "Monthly"), ("quarterly", "Quarterly"), ("yearly", "Yearly")])),
         .init(key: "number", label: "FD number"),
         .init(key: "closed", label: "Closed (paid out or renewed)", kind: .toggle),
-        .init(key: "person_id", label: "Whose", kind: .person),
+        .init(key: "person_id", label: "Whose", kind: .person, required: true),
         .init(key: "note", label: "Note"),
     ])
 
@@ -263,7 +293,7 @@ enum Specs {
         .init(key: "maturity_date", label: "Matures on", kind: .date),
         .init(key: "deposited_this_year", label: "Put in this year", kind: .number),
         .init(key: "number", label: "Account number"),
-        .init(key: "person_id", label: "Whose", kind: .person),
+        .init(key: "person_id", label: "Whose", kind: .person, required: true),
     ])
 
     static let metal = RecordSpec(table: "metals", title: "Gold or silver item", fields: [
@@ -276,7 +306,7 @@ enum Specs {
         .init(key: "cost", label: "Paid", kind: .number),
         .init(key: "value", label: "Worth now", kind: .number),
         .init(key: "value_date", label: "Worth on", kind: .date),
-        .init(key: "person_id", label: "Whose", kind: .person),
+        .init(key: "person_id", label: "Whose", kind: .person, required: true),
     ])
 
     static let insurance = RecordSpec(table: "insurance_policies", title: "Policy", fields: [
@@ -290,7 +320,7 @@ enum Specs {
         .init(key: "end_date", label: "Ends on", kind: .date),
         .init(key: "fund_value", label: "Cash value now", kind: .number, hint: "Only for plans that build savings"),
         .init(key: "number", label: "Policy number"),
-        .init(key: "person_id", label: "Who is covered", kind: .person),
+        .init(key: "person_id", label: "Who is covered", kind: .person, required: true),
         .init(key: "note", label: "Note"),
     ])
 
@@ -321,7 +351,7 @@ enum Specs {
             .init(key: "start_date", label: "Started", kind: .date),
             .init(key: "end_date", label: "Ends", kind: .date),
             .init(key: "property_id", label: "For property", kind: .choice([("", "None")] + properties.map { (String($0.id), $0.name) })),
-            .init(key: "person_id", label: "Whose", kind: .person),
+            .init(key: "person_id", label: "Whose", kind: .person, required: true),
             .init(key: "number", label: "Loan number"),
             .init(key: "note", label: "Note"),
         ])

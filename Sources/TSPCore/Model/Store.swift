@@ -313,7 +313,9 @@ public final class Store: @unchecked Sendable {
         try await tx.delete(table, id: id)
     }
 
+    /// Replaces a property's owners. Someone always owns it (issue #27, option A): no owner at all is refused.
     public func setPropertyOwners(_ property: Int, owners: [PropertyOwner]) async throws {
+        guard owners.contains(where: { $0.share > 0 }) else { throw OwnerBoxError.noOwner }
         _ = try await db.batch("Change owners", source: "manual") { tx in
             try await tx.execute("delete from property_owners where property_id = $1", [.int(property)])
             for o in owners {

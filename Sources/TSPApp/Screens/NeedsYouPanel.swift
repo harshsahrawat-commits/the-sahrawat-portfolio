@@ -48,6 +48,7 @@ struct NeedsCard: View {
         case .newsBrief, .newsItem: ("doc", .lime)
         case .newsFailed: ("alert", .coral)
         case .lookAgain: ("cal", .lime)
+        case .owner: ("people", .lime)
         case .pausedMonth, .pausedDay: ("spark", .coral)
         }
     }
@@ -65,7 +66,12 @@ struct NeedsCard: View {
                     if let d = item.detail { Text(d).font(.small).foregroundStyle(Color.muted).lineLimit(2) }
                 }
             }
-            HStack(spacing: 8) { actions }
+            if item.kind == .owner {
+                // One button per person, wrapping in a narrow panel; a property can also be shared.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], alignment: .leading, spacing: 8) { actions }
+            } else {
+                HStack(spacing: 8) { actions }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(dashed: item.kind == .notSure)
@@ -127,6 +133,18 @@ struct NeedsCard: View {
             Button("Done") { app.perform { try await LookAgain.done(app.engine.db, cardID: item.id) } }.buttonStyle(.smallInk)
             Button("See notes") { app.openMemory() }.buttonStyle(.smallPlain)
             Button("Ask about this") { app.askAbout(note: item.refId!) }.buttonStyle(.smallPlain)
+        case .owner:
+            // Whose it is, in one press: that person owns it in full. A shared property is split on its own page.
+            ForEach(app.people) { p in
+                Button(p.label) {
+                    app.perform("Saved as \(p.label)'s") {
+                        try await app.store.setOwner(item.table ?? "", id: item.refId!, person: p.id, words: item.detail)
+                    }
+                }.buttonStyle(.smallInk)
+            }
+            if item.table == "properties" {
+                Button("Shared") { app.screen = .properties; app.openProperty = item.refId }.buttonStyle(.smallPlain)
+            }
         case .pausedDay:
             Button("Carry on today") {
                 app.perform("The assistant carries on today") { try await Spending(db: app.engine.db).carryOnToday() }
