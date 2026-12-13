@@ -135,20 +135,49 @@ public final class PostgresServer: @unchecked Sendable {
         try run("pg_dump", ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user, "-Fc", "-f", url.path, databaseName])
     }
 
-    /// Replaces the database with a dump. The dump is first restored into a separate database; the live one is
-    /// swapped out only after that succeeds, so a failed restore leaves everything as it was.
+    /// Replaces the database with a dump: staged, then swapped in.
     public func restore(from url: URL) throws {
+        try stage(from: url)
+        try swapInStaged()
+    }
+
+    /// The separate database a dump is restored into before it replaces the live one.
+    public var stagedName: String { databaseName + "_restore" }
+
+    /// Restores a dump into the staged database. The live one is untouched, so a failure here, or a staged copy that is
+    /// then dropped, leaves everything as it was.
+    public func stage(from url: URL) throws {
         let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
-        let staging = databaseName + "_restore"
-        let old = databaseName + "_before_restore"
+        let staging = stagedName
         try run("dropdb", host + ["--if-exists", "--force", staging])
         try run("createdb", host + [staging])
         do {
             try run("pg_restore", host + ["-d", staging, "--no-owner", "--exit-on-error", url.path])
         } catch {
-            _ = try? run("dropdb", host + ["--if-exists", "--force", staging], allowFailure: true)
+            dropStaged()
             throw error
         }
+    }
+
+    /// Drops the staged copy, leaving the live database as it was.
+    public func dropStaged() {
+        let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
+        _ = try? run("dropdb", host + ["--if-exists", "--force", stagedName], allowFailure: true)
+    }
+
+    /// Whether a staged copy is still there (or the server can't say, which counts as yes).
+    public var stagedLeftOver: Bool {
+        let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
+        guard let (status, out) = try? run("psql", host + ["-d", "postgres", "-tAc", "select 1 from pg_database where datname = '\(stagedName)'"],
+                                           allowFailure: true), status == 0 else { return true }
+        return !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Swaps the staged copy in for the live database.
+    public func swapInStaged() throws {
+        let host = ["-h", paths.socketDir.path, "-p", "\(port)", "-U", user]
+        let staging = stagedName
+        let old = databaseName + "_before_restore"
         try run("dropdb", host + ["--if-exists", "--force", old])
         try run("psql", host + ["-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
                                 "select pg_terminate_backend(pid) from pg_stat_activity where datname = '\(databaseName)' and pid <> pg_backend_pid()",

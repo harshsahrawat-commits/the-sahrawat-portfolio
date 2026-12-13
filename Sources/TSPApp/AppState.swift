@@ -107,6 +107,9 @@ final class AppState: ObservableObject {
         var sample = UserDefaults.standard.bool(forKey: Self.sampleKey)
         #if DEBUG
         if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "1" { sample = true }
+        // A throwaway run can also start on its own (empty) made-up data, for checks that the sample family turns off,
+        // such as backups and restore, without changing any saved setting.
+        if Self.throwaway != nil && ProcessInfo.processInfo.environment["TSP_DEMO"] == "0" { sample = false }
         // A check run on the family's figures opens them, never the sample family an earlier run left switched on.
         if Self.familyFile != nil { sample = false }
         #endif
