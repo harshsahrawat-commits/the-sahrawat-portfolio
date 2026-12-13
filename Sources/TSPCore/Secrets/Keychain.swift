@@ -13,6 +13,8 @@ public protocol SecretStore: Sendable {
 public enum SecretService {
     /// Created by Harsh with `security add-generic-password -s finance-platform-claude-key -w`.
     public static let claudeKey = "finance-platform-claude-key"
+    /// Typed by Harsh in Settings, for the wider web part of a news look-up.
+    public static let firecrawlKey = "tsp.firecrawl-key"
     public static let googleClient = "tsp.google-client"
     public static let mail = "tsp.mail"
     public static let pdfPassword = "tsp.pdf-password"

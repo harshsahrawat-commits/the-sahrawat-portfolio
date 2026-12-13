@@ -10,7 +10,7 @@ public struct DemoAssistant: AssistantModel {
     /// The assistant's tools for the sample family. The money check that guards a note is a stand-in too: the Mac's own
     /// checks still refuse amounts and secrets, and nothing is sent to Claude.
     public static var tools: [AgentTool] {
-        Assistant.tools(check: { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) }, research: { ResearchRoom(db: $0.engine.db, call: DemoResearchCall()) })
+        Assistant.tools(check: { MoneyCheck(call: DemoMoneyCall(), db: $0.engine.db) }, research: { ResearchRoom(db: $0.engine.db, call: DemoResearchCall(), wider: WiderSearch(db: $0.engine.db, secrets: $0.engine.secrets, call: DemoWiderCall())) })
     }
 
     /// The money check for the sample family's memory page: the stand-in, after the Mac's own checks. `delay` makes it
@@ -107,7 +107,8 @@ public struct DemoAssistant: AssistantModel {
         let value = JSONValue.parse(result)
         if let answer = value?["answer"]?.string {
             let from = (value?["sources"]?.array ?? []).compactMap { $0["title"]?.string }.joined(separator: "; ")
-            return "From a news look-up: \(answer)\(from.isEmpty ? "" : " Source: \(from).") (This is a stand-in assistant, not Claude.)"
+            let wider = value?["wider_web"]?.string.map { " \($0)" } ?? ""
+            return "From a news look-up: \(answer)\(from.isEmpty ? "" : " Source: \(from).")\(wider) (This is a stand-in assistant, not Claude.)"
         }
         if value?["held"] == true, let question = value?["question"]?.string {
             return "The app is asking you below: \(question) Press Yes or No. (This is a stand-in assistant, not Claude.)"

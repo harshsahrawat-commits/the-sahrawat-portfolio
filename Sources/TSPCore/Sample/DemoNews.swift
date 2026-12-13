@@ -65,16 +65,28 @@ struct DemoResearchCall: ResearchCall {
         let slug = name.lowercased().filter { $0.isLetter || $0.isNumber }
         let url = "https://example.com/sample/\(slug)-news"
         let title = "Made-up: \(name) news for the sample family"
+        let wider = JSONValue.parse(content)?["wider_web"]?.array?.first?["title"]?.string.map { " \($0). [W1]" } ?? ""
         return [
             "model": "stand-in", "stop_reason": "end_turn",
             "content": [
                 ["type": "server_tool_use", "id": "srvtoolu_demo", "name": "web_search", "input": ["query": .string(name)]],
                 ["type": "web_search_tool_result", "tool_use_id": "srvtoolu_demo",
                  "content": [["type": "web_search_result", "url": .string(url), "title": .string(title), "page_age": "today"]]],
-                ["type": "text", "text": .string("Made-up for the sample family: \(name) announced its quarterly results this week."),
+                ["type": "text", "text": .string("Made-up for the sample family: \(name) announced its quarterly results this week.\(wider)"),
                  "citations": [["type": "web_search_result_location", "url": .string(url), "title": .string(title), "cited_text": "Made-up results."]]],
             ],
             "usage": ["input_tokens": 0, "output_tokens": 0, "server_tool_use": ["web_search_requests": 0]],
         ]
+    }
+}
+
+/// A stand-in for Firecrawl, for the sample family: one made-up headline in the shape its news search answers in. Nothing
+/// goes online, and any made-up key typed in the sample's Settings works.
+struct DemoWiderCall: WiderCall {
+    func send(_ body: JSONValue, key: String) async throws -> JSONValue {
+        let query = body["query"]?.string ?? ""
+        return ["success": true, "creditsUsed": 2, "data": ["news": [
+            ["title": .string("Made-up headline for \(query)"), "url": "https://example.org/sample/wider-news", "date": "2 days ago", "snippet": "Made up."],
+        ]]]
     }
 }
