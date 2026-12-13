@@ -21,6 +21,23 @@ final class ResearchRoomTests: XCTestCase {
         }
     }
 
+    /// Claude's search refuses a whole request when it can't open one of its sites, naming them; this one can't open `closed`.
+    final class Closed: ResearchCall, @unchecked Sendable {
+        let closed: [String], inner = StandIn([ResearchRoomTests.answer("Made-up: Example Share announced results.")])
+        private let lock = NSLock()
+        private var _asked: [[String]] = []
+        var asked: [[String]] { lock.withLock { _asked } }
+        init(_ closed: [String]) { self.closed = closed }
+
+        func send(_ body: JSONValue) async throws -> JSONValue {
+            let sites = (body["tools"]?.array ?? []).flatMap { ($0["allowed_domains"]?.array ?? []).compactMap(\.string) }
+            lock.withLock { _asked.append(sites) }
+            let bad = closed.filter(sites.contains)
+            if !bad.isEmpty { throw ClaudeError.http(400, "The following domains are not accessible to our user agent: ['\(bad.joined(separator: "', '"))'].") }
+            return try await inner.send(body)
+        }
+    }
+
     static func answer(_ text: String, stop: String = "end_turn", url: String = "https://example.com/made-up/news", searches: Int = 2) -> JSONValue {
         [
             "model": "claude-sonnet-5-5", "stop_reason": .string(stop),
@@ -116,6 +133,28 @@ final class ResearchRoomTests: XCTestCase {
                 XCTAssertFalse(sites.contains { $0 == gone || gone.hasSuffix("." + $0) || $0.hasSuffix("." + gone) }, gone)
             }
         }
+    }
+
+    /// Claude's search can't open some trusted sites (the live check, 13 December 2026: four of them), and refused every
+    /// look-up for it. The look-up asks again without those, in both tools, and never with no site list at all.
+    func testASiteClaudeCantOpenDoesntStopTheLookUp() async throws {
+        let (engine, root) = try await freshEngine()
+        defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        let closed = ["livemint.com", "thehindubusinessline.com", "hindustantimes.com", "magicbricks.com"]
+        let call = Closed(closed)
+        let finding = try await ResearchRoom(db: engine.db, call: call, wider: Self.noWider(engine.db)).lookUp(names: ["Example Share Limited"], topic: .results, today: today)
+        XCTAssertEqual(finding.answer, "Made-up: Example Share announced results.")
+        XCTAssertEqual(call.asked.count, 2)
+        let open = ResearchRoom.trustedSites.filter { !closed.contains($0) }
+        XCTAssertEqual(call.asked.last, open + open)
+
+        let none = Closed(ResearchRoom.trustedSites)
+        do {
+            _ = try await ResearchRoom(db: engine.db, call: none, wider: Self.noWider(engine.db)).lookUp(names: ["Example Share Limited"], topic: .results, today: today)
+            XCTFail("with no site it can open, the look-up fails")
+        } catch {}
+        XCTAssertEqual(none.asked.count, 1)
+        await engine.stop()
     }
 
     /// A name must be a real holding or watchlist item, by its name, ticker or name without legal words; what goes out is

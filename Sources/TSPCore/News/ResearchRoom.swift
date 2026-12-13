@@ -145,10 +145,11 @@ public struct ResearchRoom: Sendable {
         var found: [Source] = []
         var searched = 0
         var container: String?
+        var sites = Self.trustedSites
         var cutShort = false
         for _ in 0...Self.continuations {
             try await guardCheck()
-            let answer = try await call.send(Self.body(messages, container: container))
+            let answer = try await send(messages, container: container, sites: &sites)
             searched += await record(answer, chat: chat)
             guard let content = answer["content"]?.array else { throw Refused.unreadable }
             for block in content {
@@ -210,6 +211,19 @@ public struct ResearchRoom: Sendable {
         // Still paused after the last carry-on: say the search was cut short, so it isn't taken as the whole story.
         if cutShort { text += "\n(The search was cut short, so this may be incomplete.)" }
         return Finding(answer: text, sources: sources, searches: searched, sent: sent, widerNote: outside.note)
+    }
+
+    /// Claude's search can't open every site (some keep it out), and it refuses a whole request that lists one, naming the
+    /// ones it can't. The request is then sent again without them, so the other sites are still searched; those that are
+    /// left out can still come up in the wider web. Never with an empty list, which would let it search anywhere.
+    private func send(_ messages: [JSONValue], container: String?, sites: inout [String]) async throws -> JSONValue {
+        while true {
+            do { return try await call.send(Self.body(messages, container: container, sites: sites)) } catch ClaudeError.http(400, let message) {
+                let open = sites.filter { !message.contains($0) }
+                guard !open.isEmpty, open.count < sites.count else { throw ClaudeError.http(400, message) }
+                sites = open
+            }
+        }
     }
 
     /// One wider web id ("W2") or a run of them ("W1–W3"), on one line.
@@ -323,8 +337,8 @@ public struct ResearchRoom: Sendable {
         return JSONValue.object(o).encodedString()
     }
 
-    static func body(_ messages: [JSONValue], container: String? = nil) -> JSONValue {
-        let sites = JSONValue.array(trustedSites.map(JSONValue.string))
+    static func body(_ messages: [JSONValue], container: String? = nil, sites: [String] = trustedSites) -> JSONValue {
+        let sites = JSONValue.array(sites.map(JSONValue.string))
         var body: JSONValue = [
             "model": .string(ModelMix.sonnet.id), "max_tokens": 8000, "stream": false,
             "output_config": ["effort": .string(ModelMix.sonnet.effort)],

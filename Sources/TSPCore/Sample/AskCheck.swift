@@ -48,12 +48,12 @@ public enum AskCheck {
     }
 
     /// The whole check with the real keys.
-    public static func run(secrets: SecretStore = Keychain(), progress: @escaping @Sendable (Line) -> Void = { _ in }) async throws -> Result {
+    public static func run(only: String? = nil, secrets: SecretStore = Keychain(), progress: @escaping @Sendable (Line) -> Void = { _ in }) async throws -> Result {
         guard Engine.hasClaudeKey(secrets) else { throw ClaudeError.noKey }
-        return try await run(.real(secrets), stopAt: stopAt, progress: progress)
+        return try await run(.real(secrets), stopAt: stopAt, only: only, progress: progress)
     }
 
-    static func run(_ services: Services, stopAt: Double, progress: @escaping @Sendable (Line) -> Void = { _ in }) async throws -> Result {
+    static func run(_ services: Services, stopAt: Double, only: String? = nil, progress: @escaping @Sendable (Line) -> Void = { _ in }) async throws -> Result {
         // Under /tmp, so the path to the database's socket stays short.
         let paths = AppPaths(root: URL(fileURLWithPath: "/tmp/tsp-ask-\(UUID().uuidString.prefix(6)) Sample", isDirectory: true))
         let engine = SampleHousehold.engine(paths: paths)
@@ -61,7 +61,7 @@ public enum AskCheck {
             try await engine.start()
             try await SampleHousehold.load(into: engine)
             let bench = Bench(engine, services, stopAt: stopAt, progress: progress)
-            try await bench.askEverything()
+            try await bench.askEverything(only: only)
             let result = try await bench.result()
             await engine.stop()
             try? SampleHousehold.remove(paths)
