@@ -48,27 +48,27 @@ final class SaveToolsTests: XCTestCase {
         deposits = try await store.fixedDeposits(person: nil)
         XCTAssertEqual(deposits.count, 1, "Undo puts it back")
 
-        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "reason": "x"], engine)
+        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "units are needed")
-        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "crypto", "units": 10, "reason": "x"], engine)
+        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "crypto", "units": 10, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "a kind the app doesn't have")
         r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "units": 10.5, "total_paid": 5000,
-                                       "plan": "direct", "reason": "x"], engine)
+                                       "plan": "direct", "person": "Me", "reason": "x"], engine)
         XCTAssertFalse(r.isError, r.content)
         let funds = try await store.holdings(kinds: ["mutual_fund"], person: nil)
         XCTAssertEqual(funds.first?.units, 10.5)
 
-        r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "still_owed": 500000, "cover": 1, "reason": "x"], engine)
+        r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "still_owed": 500000, "cover": 1, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "cover belongs to a policy")
         XCTAssertTrue(r.content.contains("cover isn't a field of a loan"), r.content)
         r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "still_owed": 500000, "property_id": 999,
-                                              "reason": "x"], engine)
+                                              "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "no such property")
         r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "still_owed": 500000, "emi_day": 5,
-                                              "reason": "x"], engine)
+                                              "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "a loan needs its kind")
         r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "kind": "home", "still_owed": 500000,
-                                              "emi_day": 5, "reason": "x"], engine)
+                                              "emi_day": 5, "person": "Me", "reason": "x"], engine)
         XCTAssertFalse(r.isError, r.content)
         r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "health", "cover": 500000,
                                               "how_often": "yearly", "person": "Me", "reason": "x"], engine)
@@ -77,7 +77,7 @@ final class SaveToolsTests: XCTestCase {
         let policies = try await store.insurance(person: nil)
         XCTAssertEqual(loans.first?.outstanding, 500000)
         XCTAssertEqual(policies.first?.sumAssured, 500000)
-        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": -5, "reason": "x"], engine)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": -5, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "no negative amounts")
         await engine.stop()
     }
@@ -101,7 +101,7 @@ final class SaveToolsTests: XCTestCase {
         let worth = try await store.properties().first?.value
         XCTAssertEqual(worth, 5000000)
 
-        r = await run("save_account_or_balance", ["action": "add", "bank": "Test Bank", "kind": "bank", "name": "Savings", "reason": "x"], engine)
+        r = await run("save_account_or_balance", ["action": "add", "bank": "Test Bank", "kind": "bank", "name": "Savings", "person": "Me", "reason": "x"], engine)
         XCTAssertFalse(r.isError, r.content)
         let account = try XCTUnwrap(id(r))
         for amount in [1000.0, 1500.0] {
@@ -193,17 +193,18 @@ final class SaveToolsTests: XCTestCase {
     func testDetailsFromTheSecondSelfCheck() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store!.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
         let store = engine.store!
         var r = await run("save_holding", ["action": "add", "name": "Example US Corp", "kind": "stock_us", "symbol": "EXUS", "units": 10,
-                                           "avg_price": 150, "reason": "x"], engine)
+                                           "avg_price": 150, "person": "Me", "reason": "x"], engine)
         XCTAssertFalse(r.isError, r.content)
         let us = try await store.holdings(kinds: ["stock_us"], person: nil)
         XCTAssertEqual(us.first?.currency, "USD")
 
-        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "maturity_amount": 1100, "reason": "x"], engine)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "maturity_amount": 1100, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "a misnamed field is refused, not dropped")
         XCTAssertTrue(r.content.contains("maturity_amount isn't a field"), r.content)
-        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "reason": "x"], engine)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "person": "Me", "reason": "x"], engine)
         let fd = try XCTUnwrap(id(r))
         r = await run("save_deposit", ["action": "edit", "id": .number(Double(fd)), "closed": .null, "reason": "x"], engine)
         XCTAssertTrue(r.isError)
@@ -301,14 +302,15 @@ final class SaveToolsTests: XCTestCase {
     func testHugeNumbersAreRefusedNotCrashing() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store!.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
         let store = engine.store!
         var r = await run("save_account_or_balance", ["action": "edit", "id": 1e20, "institution": "X", "reason": "x"], engine)
         XCTAssertTrue(r.isError, r.content)
         r = await run("save_account_or_balance", ["action": "record_balance", "account_id": 1e20, "balance": 100, "on": "2026-11-10", "reason": "x"], engine)
         XCTAssertTrue(r.isError, r.content)
-        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1e20, "reason": "x"], engine)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1e20, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "an amount past any real one is refused: \(r.content)")
-        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "units": 1e20, "reason": "x"], engine)
+        r = await run("save_holding", ["action": "add", "name": "Example Fund", "kind": "mutual_fund", "units": 1e20, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, r.content)
         let bank = try await store.add("accounts", ["kind": "bank", "institution": "Test Bank", "currency": "INR"], label: "made up")
         r = await run("save_account_or_balance", ["action": "record_balance", "account_id": .number(Double(bank)), "balance": 1e20, "on": "2026-11-10",
@@ -327,13 +329,14 @@ final class SaveToolsTests: XCTestCase {
     func testAbsurdRecordsCannotStopTheApp() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
+        _ = try await engine.store!.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
         let store = engine.store!
-        var r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "start": "0202-05-01", "reason": "x"], engine)
+        var r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "start": "0202-05-01", "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "a mistyped year is refused: \(r.content)")
-        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "rate": 150, "reason": "x"], engine)
+        r = await run("save_deposit", ["action": "add", "bank": "Test Bank", "put_in": 1000, "rate": 150, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "a rate past 100 is refused: \(r.content)")
         r = await run("save_loan_or_policy", ["what": "loan", "action": "add", "lender": "Test Bank", "kind": "home", "still_owed": 100,
-                                              "as_of": "2999-01-01", "reason": "x"], engine)
+                                              "as_of": "2999-01-01", "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, r.content)
         let watch = await ToolRunner(tools: ChangeTools.all).run("change_watchlist", input: ["action": "add", "kind": "share", "name": "Example Share",
                                                                                             "buy_at": 1e20, "reason": "x"],
@@ -365,9 +368,10 @@ final class SaveToolsTests: XCTestCase {
     func testDetailsFromTheSelfCheck() async throws {
         let (engine, root) = try await freshEngine()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
-        var r = await run("save_holding", ["action": "add", "name": "Example Share", "kind": "stock_in", "units": -10, "reason": "x"], engine)
+        _ = try await engine.store!.add("people", ["name": "Test Person", "label": "Me", "sort": 1], label: "made up")
+        var r = await run("save_holding", ["action": "add", "name": "Example Share", "kind": "stock_in", "units": -10, "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "no negative units")
-        r = await run("save_property", ["action": "add", "name": "Made up flat", "kind": "flat", "tenant": "Made up tenant", "reason": "x"], engine)
+        r = await run("save_property", ["action": "add", "name": "Made up flat", "kind": "flat", "tenant": "Made up tenant", "owner": "Me", "reason": "x"], engine)
         let flat = try XCTUnwrap(id(r))
         r = await run("save_property", ["action": "edit", "id": .number(Double(flat)), "tenant": .null, "reason": "The tenant left"], engine)
         XCTAssertFalse(r.isError, r.content)
@@ -375,11 +379,11 @@ final class SaveToolsTests: XCTestCase {
         XCTAssertNil(tenant)
         r = await run("save_property", ["action": "edit", "id": .number(Double(flat)), "name": "", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "a needed field can't be emptied")
-        r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "term", "reason": "x"], engine)
+        r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "term", "person": "Me", "reason": "x"], engine)
         XCTAssertFalse(r.isError, r.content)
-        r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "car", "reason": "x"], engine)
+        r = await run("save_loan_or_policy", ["what": "policy", "action": "add", "insurer": "Test Insurer", "kind": "car", "person": "Me", "reason": "x"], engine)
         XCTAssertTrue(r.isError, "car is a loan kind")
-        r = await run("save_account_or_balance", ["action": "add", "bank": "Test Bank", "kind": "bank", "reason": "x"], engine)
+        r = await run("save_account_or_balance", ["action": "add", "bank": "Test Bank", "kind": "bank", "person": "Me", "reason": "x"], engine)
         let account = try XCTUnwrap(id(r))
         r = await run("save_account_or_balance", ["action": "record_balance", "account_id": .number(Double(account)), "balance": 10, "on": "2026-11-10",
                                                   "name": "Renamed", "reason": "x"], engine)

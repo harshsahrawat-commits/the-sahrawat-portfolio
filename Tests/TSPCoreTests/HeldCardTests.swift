@@ -12,6 +12,7 @@ final class HeldCardTests: XCTestCase {
         try await engine.start()
         defer { Task { await engine.stop(); try? FileManager.default.removeItem(at: root) } }
         let runner = ToolRunner(tools: ChangeTools.all + SaveTools.all)
+        _ = try await engine.store!.add("people", ["name": "Made Up One", "label": "Me"], label: "made up")
         // Ten records already changed in this question: the next change waits for a Yes.
         func pastTheLimit() -> AgentContext {
             let tally = ChangeTally()
@@ -30,7 +31,7 @@ final class HeldCardTests: XCTestCase {
 
         let longNote = "Opened for the made-up school fees, to be renewed each year until the course finishes"
         let deposit = await runner.run("save_deposit", input: ["action": "add", "bank": "Made Up Bank", "put_in": 50000, "note": .string(longNote),
-                                                              "reason": "Harsh asked"], context: pastTheLimit())
+                                                              "person": "Me", "reason": "Harsh asked"], context: pastTheLimit())
         let depositAsk = try XCTUnwrap(JSONValue.parse(deposit.content)?["question"]?.string, deposit.content)
         XCTAssertTrue(depositAsk.contains("\"\(longNote)\""), depositAsk)
         XCTAssertFalse(depositAsk.contains("Needs you"), "no not-sure note, no mention of one")

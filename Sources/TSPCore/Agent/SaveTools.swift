@@ -83,7 +83,11 @@ public enum SaveTools {
             case .bool:
                 if let v = try input.bool(f.key) { out[f.column] = .bool(v) }
             case .person:
-                out[f.column] = .from(try await ReadTools.person(input, ctx)?.id)
+                // Every item has an owner (issue #27, option A): one person, never "everyone".
+                guard let who = try await ReadTools.person(input, ctx) else {
+                    throw ToolError.badInput("\(f.key) must be one person in the family: every \(form.words) belongs to someone. \(Self.askWhose)")
+                }
+                out[f.column] = .number(Double(who.id))
             case .day:
                 out[f.column] = .number(Double(try input.int(f.key, default: 1, range: 1...28)))
             case .property:
@@ -93,7 +97,10 @@ public enum SaveTools {
         }
         if adding {
             let missing = form.needed.filter { key in out[form.fields.first { $0.key == key }?.column ?? key] == nil }
-            guard missing.isEmpty else { throw ToolError.badInput("To add a \(form.words), give \(missing.joined(separator: ", ")).") }
+            guard missing.isEmpty else {
+                let whose = missing.contains("person") ? " \(Self.askWhose)" : ""
+                throw ToolError.badInput("To add a \(form.words), give \(missing.joined(separator: ", ")).\(whose)")
+            }
         }
         return out
     }
@@ -101,7 +108,9 @@ public enum SaveTools {
     /// Fields that always have a value: a kind, the closed switch, the currency and the units.
     static let alwaysKept: Set<String> = ["kind", "closed", "currency", "units"]
 
-    static let person = Field("person", "person_id", .person, "Whose it is: a person's label or name. Leave out for the family.")
+    static let person = Field("person", "person_id", .person, "Whose it is: one person's label or name. Needed to add one.")
+    /// What the assistant does when Harsh hasn't said whose an item is (issue #27, option A: TSP asks whose it is).
+    static let askWhose = "If Harsh hasn't said whose it is, ask him; don't guess."
     static let note = Field("note", "note", .text, "A short note.")
     static let number = Field("number", "number", .text, "The number printed on it, if Harsh gives it.")
 
@@ -115,7 +124,7 @@ public enum SaveTools {
         Field("interest_paid", "payout", .choice(["cumulative", "monthly", "quarterly", "yearly"]), "When interest is paid out."),
         Field("closed", "closed", .bool, "true once it is paid out or renewed (a renewal is a new deposit)."),
         number, person, note,
-    ], needed: ["bank", "put_in"])
+    ], needed: ["bank", "put_in", "person"])
 
     static let holding = Form(table: "holdings", words: "holding", nameColumn: "name", fields: [
         Field("name", "name", .text, "Its name."),
@@ -130,14 +139,14 @@ public enum SaveTools {
         Field("metal", "metal", .choice(["gold", "silver"]), "For a gold or silver fund."),
         Field("units_as_of", "as_of", .date, "The date the units are counted on, YYYY-MM-DD."),
         person, note,
-    ], needed: ["name", "kind", "units"])
+    ], needed: ["name", "kind", "units", "person"])
 
     static let account = Form(table: "accounts", words: "account", nameColumn: "institution", fields: [
         Field("bank", "institution", .text, "The bank, or where the cash is."),
         Field("kind", "kind", .choice(["bank", "cash", "wallet"]), "A bank account, cash at home, or a wallet."),
         Field("name", "name", .text, "A short name, such as Savings."),
         number, person, note,
-    ], needed: ["bank", "kind"])
+    ], needed: ["bank", "kind", "person"])
 
     static let loan = Form(table: "loans", words: "loan", nameColumn: "lender", fields: [
         Field("lender", "lender", .text, "Who lent it."),
@@ -152,7 +161,7 @@ public enum SaveTools {
         Field("ends", "end_date", .date, "When it ends, YYYY-MM-DD."),
         Field("property_id", "property_id", .property, "The property it is for, by its id from find_records."),
         number, person, note,
-    ], needed: ["lender", "kind", "still_owed"])
+    ], needed: ["lender", "kind", "still_owed", "person"])
 
     static let policy = Form(table: "insurance_policies", words: "insurance policy", nameColumn: "insurer", fields: [
         Field("insurer", "insurer", .text, "The insurer."),
@@ -164,8 +173,8 @@ public enum SaveTools {
         Field("next_due", "next_due", .date, "When the next premium is due, YYYY-MM-DD."),
         Field("ends", "end_date", .date, "When it ends, YYYY-MM-DD."),
         Field("cash_value", "fund_value", .money, "Cash value now, only for plans that build savings."),
-        number, Field("person", "person_id", .person, "Who is covered: a person's label or name."), note,
-    ], needed: ["insurer", "kind"])
+        number, Field("person", "person_id", .person, "Who is covered: one person's label or name; for a family policy, the person who holds it. Needed to add one."), note,
+    ], needed: ["insurer", "kind", "person"])
 
     static let property = Form(table: "properties", words: "property", nameColumn: "name", fields: [
         Field("name", "name", .text, "A short name, such as Flat in Kochi."),
@@ -419,7 +428,7 @@ public enum SaveTools {
             "what": ToolSchema.choice(["loan", "policy"], "A loan or an insurance policy."),
             "kind": ToolSchema.choice(["home", "car", "personal", "education", "gold", "card", "life", "term", "health", "vehicle", "other"],
                                       "A loan: home, car, personal, education, gold, card or other. A policy: life, term, health, vehicle, home or other."),
-            "person": ToolSchema.text("Whose loan it is, or who the policy covers: a person's label or name."),
+            "person": ToolSchema.text("Whose loan it is, or who the policy covers (for a family policy, who holds it): one person's label or name. Needed to add one."),
         ], required: ["what", "action", "reason"]),
         changes: true
     ) { input, ctx in
@@ -430,11 +439,17 @@ public enum SaveTools {
 
     static let saveProperty = AgentTool(
         name: "save_property",
-        description: "Add a property, or edit one's details. When adding, owner gives it to one person in full; shared owners are set on the Properties page.",
-        inputSchema: schema([property], extra: ["owner": ToolSchema.text("For add: the one person who owns it, by label or name.")]),
+        description: "Add a property, or edit one's details. Adding needs owner, which gives it to one person in full; shared owners are set on the Properties page.",
+        inputSchema: schema([property], extra: ["owner": ToolSchema.text("Needed to add: the one person who owns it, by label or name.")]),
         changes: true
     ) { input, ctx in
-        guard let given = input.raw["owner"], given != .null else { return try await addOrEdit("save_property", property, input, ctx, others: ["owner"]) }
+        guard let given = input.raw["owner"], given != .null else {
+            // Every property has an owner (issue #27, option A), so an add names one.
+            if try input.choice("action", ["add", "edit"]) == "add" {
+                throw ToolError.badInput("To add a property, give owner: the one person who owns it. \(askWhose)")
+            }
+            return try await addOrEdit("save_property", property, input, ctx, others: ["owner"])
+        }
         guard try input.choice("action", ["add", "edit"]) == "add" else {
             throw ToolError.badInput("owner can only be given when adding. Shared owners are set on the Properties page.")
         }
