@@ -288,22 +288,27 @@ final class FamilyFileTests: XCTestCase {
              {"date": "2026-11-06", "description": "NEFT FROM USHA", "amount": 10000, "direction": "in"},
              {"date": "2026-11-10", "description": "NEFT FROM USHA EXAMPLE", "amount": 4000, "direction": "in"}]}]}
         """#)
-        _ = try await FamilyFile.load(file, into: engine)
-        // The daily work runs the same pair check again; it changes nothing.
-        try await engine.markTransfers()
-        let rows = try await engine.store.transactions(person: nil)
-        for words in ["NEFT TO KAVI EXAMPLE", "NEFT FROM USHA", "NEFT TO KAVI EXAMPLE FOR RENT", "NEFT FROM USHA EXAMPLE"] {
-            let row = rows.first { $0.description == words }
-            XCTAssertEqual(row?.isTransfer, true, words)
-            XCTAssertEqual(row?.category, "Transfer", words)
+        func checkPaired(_ when: String) async throws {
+            let rows = try await engine.store.transactions(person: nil)
+            for words in ["NEFT TO KAVI EXAMPLE", "NEFT FROM USHA", "NEFT TO KAVI EXAMPLE FOR RENT", "NEFT FROM USHA EXAMPLE"] {
+                let row = rows.first { $0.description == words }
+                XCTAssertEqual(row?.isTransfer, true, "\(words), \(when)")
+                XCTAssertEqual(row?.category, "Transfer", "\(words), \(when)")
+            }
+            XCTAssertEqual(rows.first { $0.description == "UPI/SWIGGY/ORDER" }?.isTransfer, false, when)
+            // Spending is only the food; nothing came in from outside the family.
+            let spent = try await engine.store.categoryTotals(direction: "out", month: "2026-11", person: nil)
+            XCTAssertEqual(spent.map(\.total).reduce(0, +), 500, accuracy: 0.001, when)
+            let earned = try await engine.store.categoryTotals(direction: "in", month: "2026-11", person: nil)
+            XCTAssertEqual(earned.map(\.total).reduce(0, +), 0, accuracy: 0.001, when)
         }
-        XCTAssertEqual(rows.first { $0.description == "UPI/SWIGGY/ORDER" }?.isTransfer, false)
 
-        // Spending is only the food; nothing came in from outside the family.
-        let spent = try await engine.store.categoryTotals(direction: "out", month: "2026-11", person: nil)
-        XCTAssertEqual(spent.map(\.total).reduce(0, +), 500, accuracy: 0.001)
-        let earned = try await engine.store.categoryTotals(direction: "in", month: "2026-11", person: nil)
-        XCTAssertEqual(earned.map(\.total).reduce(0, +), 0, accuracy: 0.001)
+        // Loading the file pairs them on its own.
+        _ = try await FamilyFile.load(file, into: engine)
+        try await checkPaired("straight after loading")
+        // The daily work runs the same pair check again, and it changes nothing.
+        try await engine.markTransfers()
+        try await checkPaired("after the next day's pair check")
     }
 
     /// A check run on the family's figures reads no file and asks for no Claude key, so it never calls Claude; the real
