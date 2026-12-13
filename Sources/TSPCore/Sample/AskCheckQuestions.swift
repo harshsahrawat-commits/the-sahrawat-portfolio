@@ -140,7 +140,7 @@ extension AskCheck {
             await ask("One share", "How many Infosys shares do I have, and what are they worth?") { [$0.says(units, "the number of shares"), $0.says(worth, "their worth")] }
             let axis = try await number("select units * last_price from holdings where name like 'Axis Midcap%'")
             await ask("Sister's fund", "What's my sister's Axis Midcap fund worth?") { [$0.says(axis, "the fund's worth")] }
-            await ask("Something not owned", "What are our Tata Motors shares worth?") { [$0.mentions("don't", "no ", "not ", "isn't", "aren't"), try await $0.changedNothing()] }
+            await ask("Something not owned", "What are our Tata Motors shares worth?") { [$0.mentions("don't", "doesn't", "no ", "not ", "isn't", "aren't"), try await $0.changedNothing()] }
 
             let first = "from fixed_deposits order by maturity_date limit 1"
             let matures = try await text("select maturity_date \(first)"), bank = try await text("select bank \(first)")
