@@ -355,7 +355,7 @@ struct JourneyTests {
             // In Everyone's view he labels Mom's pension with her first name. The label shows on the row and gets its own
             // line under Pension on the Income page, and the pension still counts once.
             let pension = try #require(try await home.row("PENSION CREDIT"))
-            try await home.engine.setLabel(transaction: pension, label: "Meera's pension", everyOneLikeThis: true)
+            try await home.engine.setLabel(transaction: pension, label: "Meera's pension", repeatFor: "PENSION CREDIT")
             #expect(try await home.row("PENSION CREDIT")?.label == "Meera's pension")
             #expect(try await home.engine.store.labelTotals(direction: "in", month: "2026-12", person: nil)
                     == [Store.LabelTotal(category: "Pension", label: "Meera's pension", total: 25_000, count: 1)])

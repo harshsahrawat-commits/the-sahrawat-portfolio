@@ -249,28 +249,32 @@ public final class Engine: @unchecked Sendable {
     public static let labelLimit = 40
 
     public enum LabelError: LocalizedError, Equatable {
-        case tooLong, gone
+        case tooLong, gone, notOnThisRow
         public var errorDescription: String? {
             switch self {
             case .tooLong: return "A label is at most \(Engine.labelLimit) letters."
             case .gone: return "This transaction is no longer there."
+            case .notOnThisRow: return "Those words aren't on this payment any more."
             }
         }
     }
 
     /// Puts Harsh's own label on a bank row, given in Everyone's view (Harsh, 14 December 2026: "we should have the option
-    /// to attach certain labels to certain recurring money movement or even a one-time movement"). With
-    /// `everyOneLikeThis` it is kept for rows from the same place, going the same way, in the same person's accounts: the
-    /// rows already read that have no label, or the label kept for that place until now, get it at once, and later ones
-    /// when their statement is read. An empty label takes it off this row and, when it is the one kept for the place,
-    /// stops the repeat; other rows keep theirs. One step in History, which Undo takes back whole. Returns how many rows
-    /// changed.
+    /// to attach certain labels to certain recurring money movement or even a one-time movement"). With `repeatFor`, one
+    /// of the row's places that Harsh picked as naming the payer (the label box shows them), it is kept for that payer:
+    /// rows going the same way in the same person's accounts whose places include it, so a payer's note that changes
+    /// each month ("rent nov", "rent dec") doesn't stop the repeat, and bank words every payer's rows share are never
+    /// matched unless Harsh picks them (review of pull request 156, round 2; Harsh's 14 December rule: what TSP can't
+    /// tell, it doesn't guess). The rows already read that have no label, or the label kept for that payer until now,
+    /// get it at once; later ones when their statement is read. Without `repeatFor`, the label is this row's alone; saved
+    /// unchanged, a repeat it had stops, as it does when the label is taken off; other rows keep theirs. One step
+    /// in History, which Undo takes back whole. Returns how many rows changed.
     @discardableResult
-    public func setLabel(transaction t: BankTransaction, label: String, everyOneLikeThis: Bool) async throws -> Int {
+    public func setLabel(transaction t: BankTransaction, label: String, repeatFor: String?) async throws -> Int {
         let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.labelFits(text) else { throw LabelError.tooLong }
         let (count, _) = try await db.batch(text.isEmpty ? "Label removed" : "Label: \(text)", source: "manual") { tx in
-            try await Self.applyLabel(t.id, label: text, everyOneLikeThis: everyOneLikeThis, in: tx)
+            try await Self.applyLabel(t.id, label: text, repeatFor: text.isEmpty ? nil : repeatFor, in: tx)
         }
         return count
     }
@@ -281,41 +285,54 @@ public final class Engine: @unchecked Sendable {
         text.count <= labelLimit && text.unicodeScalars.count <= 200
     }
 
-    /// The place a label on this row would repeat for, as the label box names it.
+    /// What the label box offers for a row: the places its bank words name, for Harsh to pick the one that names the
+    /// payer, and the label kept for one of them in this person's accounts, going this way, if any.
     public struct LabelPlace: Equatable, Sendable {
-        /// The row's places without the words the bank prints on other payers' rows too, such as "MADE UP EMPLOYER
-        /// SALARY": the box names the payer, not garbled bank words (screen check of pull request 156). The row's whole
-        /// place when every one of its words is on other payers' rows too.
-        public let shown: String
-        /// The row's label repeats for this place now, so the box opens with "every one like this" as it was saved.
-        public let repeats: Bool
+        /// The row's places in the order printed, without the account holder's own name.
+        public let places: [String]
+        /// The label kept for one of these places, so the box opens as it was saved.
+        public let kept: KeptLabel?
+
+        /// How the label box opens, as the label was saved: "every payment from this payer" on for a row carrying the
+        /// label kept for its payer, or for a new label on a row with one possible payer and no label kept for it; off
+        /// otherwise, so a one-off label stays one-off and a label kept for the payer is never replaced unless Harsh turns
+        /// it on (review of pull request 156, rounds 1 and 2). The payer starts as the kept one, or the only one.
+        public static func opening(label: String?, place: LabelPlace?) -> (everyOne: Bool, payer: String?) {
+            guard let place else { return (false, nil) }
+            if let kept = place.kept { return (label != nil && kept.label == label, kept.place) }
+            let only = place.places.count == 1 ? place.places[0] : nil
+            return (label == nil && only != nil, only)
+        }
     }
 
-    /// The place a label on this row would repeat for, or nil when it can't repeat: the row names only the holder's own
-    /// name, or its account has no owner yet. The label box says which.
-    public func labelPlace(of t: BankTransaction) async -> LabelPlace? {
-        guard let person = t.personId, let holder = try? await Self.labelHolder(account: t.accountId, in: db) else { return nil }
-        let parts = Categorizer.labelParts(t.description, holder: holder)
-        guard !parts.isEmpty else { return nil }
-        let key = parts.joined(separator: " / ")
-        struct Other: Decodable { let description: String }
-        let others = (try? await db.rows(Other.self, """
-        select t.description from transactions t join accounts a on a.id = t.account_id where t.direction = $1 and a.person_id = $2
-        """, [.text(t.direction), .int(person)])) ?? []
-        var shared = Set<String>()
-        for o in others {
-            let theirs = Categorizer.labelParts(o.description, holder: holder)
-            if theirs.joined(separator: " / ") != key { shared.formUnion(theirs) }
-        }
-        let own = parts.filter { !shared.contains($0) }
-        var repeats = false
-        if let label = t.label {
-            let kept = try? await db.scalarInt("""
-            select count(*)::int from label_rules where pattern = $1 and direction = $2 and person_id = $3 and label = $4
-            """, [.text(key), .text(t.direction), .int(person), .text(label)])
-            repeats = (kept ?? 0) > 0
-        }
-        return LabelPlace(shown: (own.isEmpty ? parts : own).joined(separator: " / "), repeats: repeats)
+    public struct KeptLabel: Equatable, Sendable {
+        public let place: String
+        public let label: String
+    }
+
+    /// What the label box offers for this row, or nil when its label can't repeat: the row's bank words name only the
+    /// holder, or its account has no owner yet.
+    public func labelPlace(of t: BankTransaction) async throws -> LabelPlace? {
+        guard let person = t.personId else { return nil }
+        let places = Categorizer.labelParts(t.description, holder: try await Self.labelHolder(account: t.accountId, in: db))
+        guard !places.isEmpty else { return nil }
+        return LabelPlace(places: places, kept: try await Self.keptLabel(places, direction: t.direction, person: person, in: db))
+    }
+
+    /// The label kept for one of these places, in this person's accounts, for money going this way: the longest place
+    /// first, as the Importer picks.
+    static func keptLabel(_ places: [String], direction: String, person: Int, in db: SQLRunner) async throws -> KeptLabel? {
+        struct Kept: Decodable { let pattern: String; let label: String }
+        return try await db.row(Kept.self, """
+        select pattern, label from label_rules
+        where pattern in (select jsonb_array_elements_text($1::jsonb)) and direction = $2 and person_id = $3
+        order by char_length(pattern) desc, id limit 1
+        """, [.text(placesJSON(places)), .text(direction), .int(person)]).map { KeptLabel(place: $0.pattern, label: $0.label) }
+    }
+
+    /// A row's places as a JSON list, for SQL to read as a set.
+    static func placesJSON(_ places: [String]) -> String {
+        (try? String(decoding: JSONEncoder().encode(places), as: UTF8.self)) ?? "[]"
     }
 
     /// The words of the account owner's name, whatever kind of account it is, as the Importer finds them when it reads a
@@ -329,7 +346,7 @@ public final class Engine: @unchecked Sendable {
         return FamilyTransfers.Member(personId: owner.id, name: owner.name).parts
     }
 
-    static func applyLabel(_ id: Int, label text: String, everyOneLikeThis: Bool, in tx: Tx) async throws -> Int {
+    static func applyLabel(_ id: Int, label text: String, repeatFor: String?, in tx: Tx) async throws -> Int {
         struct Row: Decodable {
             let id: Int; let accountId: Int; let description: String; let direction: String; let personId: Int?; let label: String?
         }
@@ -338,39 +355,41 @@ public final class Engine: @unchecked Sendable {
         from transactions t join accounts a on a.id = t.account_id where t.id = $1 for update of t
         """, [.int(id)]) else { throw LabelError.gone }
         let holder = try await labelHolder(account: row.accountId, in: tx)
-        let key = Categorizer.labelKey(row.description, holder: holder)
+        let places = Categorizer.labelParts(row.description, holder: holder)
+        if let repeatFor, !places.contains(repeatFor) { throw LabelError.notOnThisRow }
         var changed = 0
         if row.label != (text.isEmpty ? nil : text) {
             try await tx.update("transactions", id: row.id, ["label": text.isEmpty ? .null : .string(text)])
             changed += 1
         }
-        guard !key.isEmpty, let person = row.personId else { return changed }
-        let place: [SQLValue] = [.text(key), .text(row.direction), .int(person)]
-        if text.isEmpty {
-            // Only the label kept for the place stops repeating: clearing a one-off label on a row leaves another label
-            // that repeats for the same place alone.
-            if let old = row.label {
-                try await tx.execute("delete from label_rules where pattern = $1 and direction = $2 and person_id = $3 and label = $4",
-                                     place + [.text(old)])
-            }
-            return changed
+        guard !places.isEmpty, let person = row.personId else { return changed }
+        // A repeat of this row's old label for any of its places stops, unless it is the payer kept again: when the label
+        // is taken off, when the same label is saved with "every payment from this payer" turned off, and when it is kept
+        // for other words than before. A new one-off label on one of the payer's rows leaves the payer's repeat alone, as
+        // does a repeat of another label for the same payer.
+        if let old = row.label, repeatFor != nil || text.isEmpty || text == old {
+            try await tx.execute("""
+            delete from label_rules where pattern in (select jsonb_array_elements_text($1::jsonb)) and direction = $2
+              and person_id = $3 and label = $4 and pattern is distinct from $5
+            """, [.text(placesJSON(places)), .text(row.direction), .int(person), .text(old), .opt(repeatFor)])
         }
-        guard everyOneLikeThis else { return changed }
-        let kept = try await tx.scalarText("select label from label_rules where pattern = $1 and direction = $2 and person_id = $3", place)
+        guard let payer = repeatFor else { return changed }
+        let kept = try await tx.scalarText("select label from label_rules where pattern = $1 and direction = $2 and person_id = $3",
+                                           [.text(payer), .text(row.direction), .int(person)])
         try await tx.execute("""
         insert into label_rules(pattern, direction, person_id, label) values ($1, $2, $3, $4)
         on conflict on constraint label_rules_one_label do update set label = excluded.label
         where label_rules.label is distinct from excluded.label
-        """, place + [.text(text)])
-        // The rows already read: those with no label, and those with the label kept for this place until now, so a label
-        // changed with the box ticked (a spelling fixed) changes on every row it repeated on.
+        """, [.text(payer), .text(row.direction), .int(person), .text(text)])
+        // The rows already read from that payer: those with no label, and those with the label kept for the payer until
+        // now, so a label changed with "every one like this" on (a spelling fixed) changes on every row it repeated on.
         struct Other: Decodable { let id: Int; let description: String; let label: String? }
         let others = try await tx.rows(Other.self, """
         select t.id, t.description, t.label from transactions t join accounts a on a.id = t.account_id
         where t.direction = $1 and a.person_id = $2 and t.id <> $3 and (t.label is null or t.label = $4)
         order by t.id for update of t
         """, [.text(row.direction), .int(person), .int(row.id), .opt(kept)])
-        for o in others where o.label != text && Categorizer.labelKey(o.description, holder: holder) == key {
+        for o in others where o.label != text && Categorizer.labelParts(o.description, holder: holder).contains(payer) {
             try await tx.update("transactions", id: o.id, ["label": .string(text)])
             changed += 1
         }
@@ -511,7 +530,7 @@ public final class Engine: @unchecked Sendable {
     public func unsortedRows(limit: Int = 500) async throws -> [BankTransaction] {
         try await db.rows(BankTransaction.self, """
         select t.id, t.account_id, t.date, t.description, t.amount, t.direction, t.balance_after, t.ref, t.category,
-               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id, t.note
+               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id, t.note, t.label
         from transactions t join accounts a on a.id = t.account_id
         where t.category_by = 'guess' and not t.is_transfer
         order by t.date desc, t.id desc

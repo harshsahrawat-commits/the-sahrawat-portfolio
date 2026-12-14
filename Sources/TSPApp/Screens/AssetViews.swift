@@ -200,16 +200,17 @@ struct TransferNoteButton: View {
     }
 }
 
-/// Harsh's own label for a row, such as "Meera's salary" (Harsh, 14 December 2026). With "Every one like this" it is kept
-/// for rows from the same place in the same person's accounts, now and when later statements are read. Saving is one
-/// change in History; an empty label takes it off this row and stops the repeat.
+/// Harsh's own label for a row, such as "Meera's salary" (Harsh, 14 December 2026). With "every payment from this payer"
+/// on, it is kept for the payer Harsh picks from the row's bank words, in the same person's accounts, now and when later
+/// statements are read. Saving is one change in History; an empty label takes it off this row and stops its repeat.
 struct LabelButton: View {
     @EnvironmentObject var app: AppState
     let transaction: BankTransaction
     @State private var open = false
     @State private var text = ""
-    @State private var everyOne = true
-    @State private var place: Engine.LabelPlace?
+    @State private var everyOne = false
+    @State private var payer: String?
+    @State private var info: Engine.LabelPlace?
     @State private var looked = false
 
     /// The account holder's first name, as the app shows people (Harsh, 14 December 2026: first names, not "Mom").
@@ -223,8 +224,9 @@ struct LabelButton: View {
     var body: some View {
         Button {
             text = transaction.label ?? ""
-            everyOne = transaction.label == nil
-            place = nil
+            everyOne = false
+            payer = nil
+            info = nil
             looked = false
             open = true
         } label: {
@@ -240,6 +242,8 @@ struct LabelButton: View {
         .popover(isPresented: $open, arrowEdge: .bottom) {
             let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let long = !Engine.labelFits(label)
+            let kept = info?.kept
+            let needsPayer = !label.isEmpty && everyOne && info != nil && payer == nil
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your label for this money").font(.bodyStrong)
                 Text("A short name you choose, such as whose salary it is. The money still counts once, in the same kind as before. Leave it empty to take the label off.")
@@ -247,19 +251,36 @@ struct LabelButton: View {
                 FocusedField(placeholder: "For example: whose salary this is", text: $text)
                 Text("\(label.count) of \(Engine.labelLimit) letters").font(.small).foregroundStyle(Color.muted)
                 if long { Text("Keep it to \(Engine.labelLimit) letters or fewer.").font(.small).padding(8).outlined(10, fill: .coral) }
-                // The box names the place the label would repeat for. A row whose bank words name no payer of their own
-                // keeps the label on this row alone, and says so. Taking off a label that repeats says what happens to
-                // the other rows (screen check of PR 156).
-                if !label.isEmpty {
-                    if let place {
-                        Toggle("Also label every payment \(fromOrTo) “\(place.shown)” in \(whose) accounts, now and in later statements", isOn: $everyOne)
-                            .toggleStyle(.switch).font(.small).fixedSize(horizontal: false, vertical: true)
-                    } else if looked {
-                        Text("TSP can't tell from the bank's words who this payment is \(fromOrTo), so the label goes on this payment only.")
+                // Harsh picks which of the bank's words name the payer, so the label repeats for the payer and never for a
+                // note that changes each month or bank words every payer's rows share (review of PR 156, round 2). Each
+                // line says what Save will do with a label kept for the payer.
+                if !label.isEmpty, let info {
+                    Toggle("Also label every payment \(fromOrTo) this payer in \(whose) accounts, now and in later statements", isOn: $everyOne)
+                        .toggleStyle(.switch).font(.small).fixedSize(horizontal: false, vertical: true)
+                    if everyOne {
+                        if info.places.count == 1 {
+                            Text("The payer: “\(info.places[0])”").font(.small).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("Which of the bank's words name who this payment is \(fromOrTo)?").font(.small)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Picker("", selection: $payer) {
+                                ForEach(info.places, id: \.self) { Text($0).font(.small).tag(Optional($0)) }
+                            }
+                            .pickerStyle(.radioGroup).labelsHidden()
+                        }
+                        if let kept, kept.place == payer, kept.label != label, kept.label != transaction.label {
+                            Text("Payments \(fromOrTo) “\(kept.place)” labelled “\(kept.label)” get this label instead.")
+                                .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if let kept, kept.label == transaction.label, label == transaction.label {
+                        Text("Later payments \(fromOrTo) “\(kept.place)” stop getting this label. Those already labelled keep it.")
                             .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                     }
-                } else if transaction.label != nil, let place, place.repeats {
-                    Text("This takes the label off this payment only. Other payments \(fromOrTo) “\(place.shown)” keep theirs, and later statements won't add it.")
+                } else if !label.isEmpty, looked {
+                    Text("TSP can't tell from the bank's words who this payment is \(fromOrTo), so the label goes on this payment only.")
+                        .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                } else if label.isEmpty, let kept, kept.label == transaction.label {
+                    Text("This takes the label off this payment only. Other payments \(fromOrTo) “\(kept.place)” keep theirs, and later statements won't add it.")
                         .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 10) {
@@ -269,25 +290,32 @@ struct LabelButton: View {
                         // Read when pressed, not when the box was drawn: Return saved stale text otherwise (screen check
                         // of PR 156).
                         let t = transaction, now = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let repeatIt = everyOne && place != nil
-                        guard Engine.labelFits(now), !(now.isEmpty && t.label == nil) else { return }
+                        let repeatFor = everyOne && info != nil && !now.isEmpty ? payer : nil
+                        guard Engine.labelFits(now), !(now.isEmpty && t.label == nil),
+                              !(everyOne && info != nil && !now.isEmpty && payer == nil) else { return }
                         open = false
                         app.perform(now.isEmpty ? "Label taken off." : "Label saved.") {
-                            _ = try await app.engine.setLabel(transaction: t, label: now, everyOneLikeThis: repeatIt)
+                            _ = try await app.engine.setLabel(transaction: t, label: now, repeatFor: repeatFor)
                         }
                     }
                     .buttonStyle(.smallPrimary)
-                    .disabled(long || (label.isEmpty && transaction.label == nil))
+                    .disabled(long || (label.isEmpty && transaction.label == nil) || needsPayer)
                     .keyboardShortcut(.defaultAction)
                 }
+                if needsPayer {
+                    Text("Pick the words that name who it's \(fromOrTo), or turn the switch off.").font(.small).foregroundStyle(Color.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(16).frame(width: 360)
+            .padding(16).frame(width: 380)
             // Keeps its full height when the page behind it changes, as when a "saved" message goes (screen check of PR 156).
             .fixedSize(horizontal: false, vertical: true)
             .task {
-                let found = await app.engine.labelPlace(of: transaction)
-                place = found
-                if transaction.label != nil { everyOne = found?.repeats ?? false }
+                let found = try? await app.engine.labelPlace(of: transaction)
+                info = found ?? nil
+                let opening = Engine.LabelPlace.opening(label: transaction.label, place: found ?? nil)
+                everyOne = opening.everyOne
+                payer = opening.payer
                 looked = true
             }
         }
