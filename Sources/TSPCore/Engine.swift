@@ -281,12 +281,52 @@ public final class Engine: @unchecked Sendable {
         text.count <= labelLimit && text.unicodeScalars.count <= 200
     }
 
-    /// The place a label on this row would repeat for, such as "MADE UP EMPLOYER SALARY", or nil when it can't repeat:
-    /// the row names only the holder's own name, or its account has no owner yet. The label box says which.
-    public func labelPlace(of t: BankTransaction) async -> String? {
-        guard t.personId != nil, let family = try? await FamilyTransfers.Family.load(db) else { return nil }
-        let key = Categorizer.labelKey(t.description, holder: family.holder(of: t.accountId))
-        return key.isEmpty ? nil : key
+    /// The place a label on this row would repeat for, as the label box names it.
+    public struct LabelPlace: Equatable, Sendable {
+        /// The row's places without the words the bank prints on other payers' rows too, such as "MADE UP EMPLOYER
+        /// SALARY": the box names the payer, not garbled bank words (screen check of pull request 156). The row's whole
+        /// place when every one of its words is on other payers' rows too.
+        public let shown: String
+        /// The row's label repeats for this place now, so the box opens with "every one like this" as it was saved.
+        public let repeats: Bool
+    }
+
+    /// The place a label on this row would repeat for, or nil when it can't repeat: the row names only the holder's own
+    /// name, or its account has no owner yet. The label box says which.
+    public func labelPlace(of t: BankTransaction) async -> LabelPlace? {
+        guard let person = t.personId, let holder = try? await Self.labelHolder(account: t.accountId, in: db) else { return nil }
+        let parts = Categorizer.labelParts(t.description, holder: holder)
+        guard !parts.isEmpty else { return nil }
+        let key = parts.joined(separator: " / ")
+        struct Other: Decodable { let description: String }
+        let others = (try? await db.rows(Other.self, """
+        select t.description from transactions t join accounts a on a.id = t.account_id where t.direction = $1 and a.person_id = $2
+        """, [.text(t.direction), .int(person)])) ?? []
+        var shared = Set<String>()
+        for o in others {
+            let theirs = Categorizer.labelParts(o.description, holder: holder)
+            if theirs.joined(separator: " / ") != key { shared.formUnion(theirs) }
+        }
+        let own = parts.filter { !shared.contains($0) }
+        var repeats = false
+        if let label = t.label {
+            let kept = try? await db.scalarInt("""
+            select count(*)::int from label_rules where pattern = $1 and direction = $2 and person_id = $3 and label = $4
+            """, [.text(key), .text(t.direction), .int(person), .text(label)])
+            repeats = (kept ?? 0) > 0
+        }
+        return LabelPlace(shown: (own.isEmpty ? parts : own).joined(separator: " / "), repeats: repeats)
+    }
+
+    /// The words of the account owner's name, whatever kind of account it is, as the Importer finds them when it reads a
+    /// statement, so a label's place matches the one later statements give (review of pull request 156: the family list
+    /// leaves out accounts of kind "other").
+    static func labelHolder(account: Int, in db: SQLRunner) async throws -> [String] {
+        struct Owner: Decodable { let id: Int; let name: String }
+        guard let owner = try await db.row(Owner.self, """
+        select p.id, p.name from accounts a join people p on p.id = a.person_id where a.id = $1
+        """, [.int(account)]) else { return [] }
+        return FamilyTransfers.Member(personId: owner.id, name: owner.name).parts
     }
 
     static func applyLabel(_ id: Int, label text: String, everyOneLikeThis: Bool, in tx: Tx) async throws -> Int {
@@ -297,7 +337,7 @@ public final class Engine: @unchecked Sendable {
         select t.id, t.account_id, t.description, t.direction, a.person_id, t.label
         from transactions t join accounts a on a.id = t.account_id where t.id = $1 for update of t
         """, [.int(id)]) else { throw LabelError.gone }
-        let holder = try await FamilyTransfers.Family.load(tx).holder(of: row.accountId)
+        let holder = try await labelHolder(account: row.accountId, in: tx)
         let key = Categorizer.labelKey(row.description, holder: holder)
         var changed = 0
         if row.label != (text.isEmpty ? nil : text) {

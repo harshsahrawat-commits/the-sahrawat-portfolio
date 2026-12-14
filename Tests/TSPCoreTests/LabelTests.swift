@@ -56,6 +56,8 @@ final class LabelTests: XCTestCase {
         return try XCTUnwrap(rows.first { $0.description == words && $0.date.hasPrefix(date) }, "\(words) on \(date)")
     }
 
+    struct LabelRule: Decodable { let label: String }
+
     func labelRules() async throws -> Int {
         try await engine.db.scalarInt("select count(*)::int from label_rules") ?? -1
     }
@@ -69,7 +71,106 @@ final class LabelTests: XCTestCase {
         XCTAssertEqual(Categorizer.labelKey(Self.tenant, holder: holder), "MADE UP TENANT")
         XCTAssertEqual(Categorizer.labelKey("UPI/MADE UP SHOP/okaxis", holder: holder), "MADE UP SHOP")
         XCTAssertEqual(Categorizer.labelKey("NEFT CR/N123/MEERA TESTKU", holder: holder), "", "a row naming only the holder has no place of its own")
-        XCTAssertEqual(Categorizer.labelKey(Self.salary, holder: []), "MEERA TESTKU", "an account with no owner yet keeps the first place")
+        XCTAssertEqual(Categorizer.labelKey(Self.salary, holder: []), "MEERA TESTKU / MADE UP EMPLOYER SALARY",
+                       "an account with no owner yet keeps every place")
+    }
+
+    /// Review of pull request 156, finding 1: the box opens with "every one like this" ticked only for a row with no label
+    /// or one carrying the label kept for its place. A one-off label beside a repeating one opens unticked, and saved again
+    /// unticked it stays on its one row: no rule is kept and the repeating label's rows keep theirs (check 3).
+    func testAOneOffLabelSavedAgainStaysOnItsOneRow() async throws {
+        try await read([("2026-11-01", Self.salary, 50000, "in"), ("2026-12-01", Self.salary, 50000, "in")])
+        let november = try await row(Self.salary, on: "2026-11-01")
+        try await engine.setLabel(transaction: november, label: "Meera's salary", everyOneLikeThis: true)
+        let december = try await row(Self.salary, on: "2026-12-01")
+        try await engine.setLabel(transaction: december, label: "Bonus month", everyOneLikeThis: false)
+        let oneOff = try await row(Self.salary, on: "2026-12-01")
+        let place = await engine.labelPlace(of: oneOff)
+        XCTAssertEqual(place?.repeats, false, "the one-off label opens unticked")
+        let repeating = try await row(Self.salary, on: "2026-11-01")
+        let kept = await engine.labelPlace(of: repeating)
+        XCTAssertEqual(kept?.repeats, true, "the kept label opens ticked")
+
+        try await engine.setLabel(transaction: oneOff, label: "Bonus month, December", everyOneLikeThis: false)
+        let resaved = try await row(Self.salary, on: "2026-12-01")
+        XCTAssertEqual(resaved.label, "Bonus month, December")
+        let stillNovember = try await row(Self.salary, on: "2026-11-01")
+        XCTAssertEqual(stillNovember.label, "Meera's salary", "the repeating label's row keeps it")
+        let rules = try await engine.db.rows(LabelRule.self, "select label from label_rules")
+        XCTAssertEqual(rules.map(\.label), ["Meera's salary"], "no rule is kept for the one-off label")
+    }
+
+    /// Review of pull request 156, finding 3: the repeat stays inside its limits. It skips the same place's rows in another
+    /// person's accounts, money going the other way (already read, and read later), and a row with a label of its own.
+    func testTheRepeatStaysWithinItsPersonItsDirectionAndOtherLabels() async throws {
+        let office = "QXZ RTVP PLMK UPI CR/MADE UP PAY OFFICE"
+        try await read([("2026-11-01", office, 30000, "in"), ("2026-11-02", office, 500, "out"), ("2026-11-03", office, 30000, "in")])
+        try await read([("2026-11-01", office, 30000, "in")], tara: true)
+        let other = try await row(office, on: "2026-11-03")
+        try await engine.setLabel(transaction: other, label: "Arrears", everyOneLikeThis: false)
+
+        let first = try await row(office, on: "2026-11-01")
+        let changed = try await engine.setLabel(transaction: first, label: "Meera's pension", everyOneLikeThis: true)
+        XCTAssertEqual(changed, 1, "only the row Harsh labelled")
+        let arrears = try await row(office, on: "2026-11-03")
+        XCTAssertEqual(arrears.label, "Arrears", "a row with a label of its own keeps it")
+        let paidOut = try await store.transactions(person: meera).first { $0.direction == "out" }
+        XCTAssertNil(paidOut?.label, "money going the other way doesn't get it")
+        let taras = try await store.transactions(person: tara).first { $0.description == office }
+        XCTAssertNil(taras?.label, "the same place in Tara's account is her money")
+
+        try await read([("2027-01-01", office, 30000, "in"), ("2027-01-02", office, 600, "out")])
+        let january = try await store.transactions(person: meera).filter { $0.date.hasPrefix("2027-01") }
+        XCTAssertEqual(january.first { $0.direction == "in" }?.label, "Meera's pension")
+        XCTAssertNil(january.first { $0.direction == "out" }?.label, "a later statement's money going out doesn't get it")
+    }
+
+    /// Review of pull request 156, finding 2: on an account saved as kind "other", the holder's name is still left out of
+    /// the place, as the Importer leaves it out, so the repeat reaches the next statement.
+    func testALabelRepeatsOnAnAccountOfAnyKind() async throws {
+        try await read([("2026-12-01", Self.salary, 50000, "in")])
+        _ = try await engine.db.batch("Made-up account kind", source: "manual") { tx in
+            try await tx.execute("update accounts set kind = 'other'", [])
+        }
+        let december = try await row(Self.salary, on: "2026-12-01")
+        let place = await engine.labelPlace(of: december)
+        XCTAssertEqual(place?.shown, "MADE UP EMPLOYER SALARY")
+        try await engine.setLabel(transaction: december, label: "Meera's salary", everyOneLikeThis: true)
+        try await read([("2027-01-01", Self.salary, 50000, "in")])
+        let january = try await row(Self.salary, on: "2027-01-01")
+        XCTAssertEqual(january.label, "Meera's salary")
+    }
+
+    /// Screen check of pull request 156: in one of the family's accounts, money in from every payer starts with the same
+    /// garbled bank words and the transfer type, and a label ticked for one payer reached a pension office's rows and an
+    /// insurer's alike. The label repeats only for rows with the same places, and the box names the payer, not the
+    /// garbled words every payer's rows share.
+    func testALabelDoesNotSpreadThroughBankWordsEveryPayerShares() async throws {
+        let office = "QXZ RTVP PLMK UPI CR/MADE UP PAY OFFICE", insurer = "QXZ RTVP PLMK UPI CR/MADE UP INSURER"
+        try await read([("2026-11-01", office, 30000, "in"), ("2026-11-05", insurer, 8000, "in"), ("2026-12-01", office, 30000, "in")])
+        let december = try await row(office, on: "2026-12-01")
+        let place = await engine.labelPlace(of: december)
+        XCTAssertEqual(place, Engine.LabelPlace(shown: "MADE UP PAY OFFICE", repeats: false))
+
+        let changed = try await engine.setLabel(transaction: december, label: "Meera's pension", everyOneLikeThis: true)
+        XCTAssertEqual(changed, 2, "December's and November's rows from the pay office")
+        let theInsurer = try await row(insurer, on: "2026-11-05")
+        XCTAssertNil(theInsurer.label, "the insurer's row is another payer's")
+        try await read([("2027-01-01", office, 30000, "in"), ("2027-01-05", insurer, 8000, "in")])
+        let january = try await row(office, on: "2027-01-01")
+        XCTAssertEqual(january.label, "Meera's pension")
+        let januaryInsurer = try await row(insurer, on: "2027-01-05")
+        XCTAssertNil(januaryInsurer.label, "a later statement's insurer row doesn't get it either")
+
+        // Edited later, the box opens with "every one like this" as it was saved: on for a label that repeats, off for one
+        // given to a single row.
+        let labelled = try await row(office, on: "2026-12-01")
+        let repeating = await engine.labelPlace(of: labelled)
+        XCTAssertEqual(repeating?.repeats, true)
+        try await engine.setLabel(transaction: theInsurer, label: "Policy money", everyOneLikeThis: false)
+        let oneOff = try await row(insurer, on: "2026-11-05")
+        let single = await engine.labelPlace(of: oneOff)
+        XCTAssertEqual(single, Engine.LabelPlace(shown: "MADE UP INSURER", repeats: false))
     }
 
     /// Check 1 and answer (a): "In Everyone's view, Harsh gives Meera's December salary row the label "Meera's salary". The
@@ -243,7 +344,7 @@ final class LabelTests: XCTestCase {
         try await read([("2026-12-01", Self.salary, 50000, "in"), ("2026-12-02", onlyMeera, 1000, "in")])
         let salary = try await row(Self.salary, on: "2026-12-01")
         let place = await engine.labelPlace(of: salary)
-        XCTAssertEqual(place, "MADE UP EMPLOYER SALARY")
+        XCTAssertEqual(place, Engine.LabelPlace(shown: "MADE UP EMPLOYER SALARY", repeats: false))
         let bare = try await row(onlyMeera, on: "2026-12-02")
         let none = await engine.labelPlace(of: bare)
         XCTAssertNil(none)

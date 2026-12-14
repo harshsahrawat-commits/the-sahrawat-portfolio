@@ -79,12 +79,20 @@ public struct Categorizer: Sendable {
         keyParts(description).first ?? ""
     }
 
-    /// The place a label repeats for: the first of the row's places that isn't only the account holder's own name. Many
-    /// banks print the holder's name first on money coming in ("NEFT CR/MEERA TESTKU/MADE UP TENANT" in Meera's account),
-    /// and a label kept for that name would land on every payer's rows in her account, not only the one Harsh labelled.
+    /// The place a label repeats for: every one of the row's places that isn't only the account holder's own name, in the
+    /// order printed. Many banks print the holder's name first on money coming in ("NEFT CR/MEERA TESTKU/MADE UP TENANT" in
+    /// Meera's account), and a label kept for that name would land on every payer's rows in her account. Every place, not
+    /// only the first: some statements start money coming in with the same garbled bank words on every payer's row, and a
+    /// label kept for those words reached a pension office's rows and an insurer's alike (screen check of pull request
+    /// 156). A row whose other words differ gets no repeat, which leaves a label off rather than on the wrong payer.
     /// Empty when the row names no place of its own: the label then stays on that one row.
     public static func labelKey(_ description: String, holder: [String]) -> String {
-        keyParts(description).first { !FamilyTransfers.holderOnly($0, holder) } ?? ""
+        labelParts(description, holder: holder).joined(separator: " / ")
+    }
+
+    /// The row's places a label key is made of.
+    static func labelParts(_ description: String, holder: [String]) -> [String] {
+        keyParts(description).filter { !FamilyTransfers.holderOnly($0, holder) }
     }
 
     /// The row's parts that can name a place, in the order printed: `merchantKey` takes the first.

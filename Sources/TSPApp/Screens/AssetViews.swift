@@ -114,13 +114,19 @@ struct TransactionList: View {
                     // still fill both lines before the name. Harsh's label and note, if any, go under it.
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
-                        if let label = t.label { Chip(text: label, fill: .lime, icon: "tag", size: 11).help("Your label") }
+                        // The label and its button sit under the description, so a family transfer's row keeps its
+                        // width for the other person's name, and a long label shortens rather than widening the page
+                        // (screen check of PR 156). Labels are given and changed only in Everyone's view (Harsh,
+                        // 14 December 2026: "when we are viewing them together as a family"); one person's view shows them.
+                        if t.label != nil || (app.person == nil && showCategoryMenu) {
+                            HStack(spacing: 6) {
+                                if let label = t.label { Chip(text: label, fill: .lime, icon: "tag", size: 11, shortens: true).help("Your label: \(label)") }
+                                if app.person == nil && showCategoryMenu { LabelButton(transaction: t) }
+                            }
+                        }
                         if let note = t.note { Text(note).font(.small).foregroundStyle(Color.muted).lineLimit(2) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
-                    // Labels are given and changed only in Everyone's view (Harsh, 14 December 2026: "when we are
-                    // viewing them together as a family"); one person's view shows them and can't change them.
-                    if app.person == nil && showCategoryMenu { LabelButton(transaction: t) }
                     if ((t.isTransfer || t.category == "Transfer") && t.category != "Fixed deposit") || t.note != nil { TransferNoteButton(transaction: t) }
                     if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = Categorizer.shown(t.category, direction: t.direction) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
@@ -183,6 +189,8 @@ struct TransferNoteButton: View {
                 }
             }
             .padding(16).frame(width: 340)
+            // Keeps its full height when the page behind it changes, as when a "saved" message goes (screen check of PR 156).
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -196,7 +204,7 @@ struct LabelButton: View {
     @State private var open = false
     @State private var text = ""
     @State private var everyOne = true
-    @State private var place: String?
+    @State private var place: Engine.LabelPlace?
     @State private var looked = false
 
     /// The account holder's first name, as the app shows people (Harsh, 14 December 2026: first names, not "Mom").
@@ -205,10 +213,12 @@ struct LabelButton: View {
         return name.map { "\($0)'s" } ?? "this person's"
     }
 
+    var fromOrTo: String { transaction.direction == "in" ? "from" : "to" }
+
     var body: some View {
         Button {
             text = transaction.label ?? ""
-            everyOne = true
+            everyOne = transaction.label == nil
             place = nil
             looked = false
             open = true
@@ -232,25 +242,33 @@ struct LabelButton: View {
                 FocusedField(placeholder: "For example: whose salary this is", text: $text)
                 Text("\(label.count) of \(Engine.labelLimit) letters").font(.small).foregroundStyle(Color.muted)
                 if long { Text("Keep it to \(Engine.labelLimit) letters or fewer.").font(.small).padding(8).outlined(10, fill: .coral) }
-                // The box names the place the label would repeat for. A row that names no place of its own (only the
-                // account holder's name) keeps the label on this row alone, and says so.
+                // The box names the place the label would repeat for. A row whose bank words name no payer of their own
+                // keeps the label on this row alone, and says so. Taking off a label that repeats says what happens to
+                // the other rows (screen check of PR 156).
                 if !label.isEmpty {
                     if let place {
-                        Toggle("Also label every \(transaction.direction == "in" ? "payment from" : "payment to") “\(place)” in \(whose) accounts, now and in later statements", isOn: $everyOne)
-                            .toggleStyle(.checkbox).font(.small).fixedSize(horizontal: false, vertical: true)
+                        Toggle("Also label every payment \(fromOrTo) “\(place.shown)” in \(whose) accounts, now and in later statements", isOn: $everyOne)
+                            .toggleStyle(.switch).font(.small).fixedSize(horizontal: false, vertical: true)
                     } else if looked {
-                        Text("The bank's words on this payment name no one else, so the label goes on this payment only.")
+                        Text("TSP can't tell from the bank's words who this payment is \(fromOrTo), so the label goes on this payment only.")
                             .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                     }
+                } else if transaction.label != nil, let place, place.repeats {
+                    Text("This takes the label off this payment only. Other payments \(fromOrTo) “\(place.shown)” keep theirs, and later statements won't add it.")
+                        .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 10) {
                     Spacer()
                     Button("Cancel") { open = false }.buttonStyle(.smallPlain)
                     Button("Save") {
-                        let t = transaction, repeatIt = everyOne && place != nil
+                        // Read when pressed, not when the box was drawn: Return saved stale text otherwise (screen check
+                        // of PR 156).
+                        let t = transaction, now = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let repeatIt = everyOne && place != nil
+                        guard Engine.labelFits(now), !(now.isEmpty && t.label == nil) else { return }
                         open = false
-                        app.perform(label.isEmpty ? "Label taken off." : "Label saved.") {
-                            _ = try await app.engine.setLabel(transaction: t, label: label, everyOneLikeThis: repeatIt)
+                        app.perform(now.isEmpty ? "Label taken off." : "Label saved.") {
+                            _ = try await app.engine.setLabel(transaction: t, label: now, everyOneLikeThis: repeatIt)
                         }
                     }
                     .buttonStyle(.smallPrimary)
@@ -259,7 +277,14 @@ struct LabelButton: View {
                 }
             }
             .padding(16).frame(width: 360)
-            .task { place = await app.engine.labelPlace(of: transaction); looked = true }
+            // Keeps its full height when the page behind it changes, as when a "saved" message goes (screen check of PR 156).
+            .fixedSize(horizontal: false, vertical: true)
+            .task {
+                let found = await app.engine.labelPlace(of: transaction)
+                place = found
+                if transaction.label != nil { everyOne = found?.repeats ?? false }
+                looked = true
+            }
         }
     }
 }
