@@ -137,7 +137,6 @@ struct TransferNoteButton: View {
     let transaction: BankTransaction
     @State private var open = false
     @State private var text = ""
-    @FocusState private var typing: Bool
 
     var body: some View {
         Button {
@@ -161,7 +160,7 @@ struct TransferNoteButton: View {
                 Text("What was this money for? Leave it empty to take the note away.").font(.small).foregroundStyle(Color.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 // The cursor starts in the field, so typing goes into the note, not the side menu's search (screen check).
-                TSPTextField(placeholder: "For example: share of the house rent", text: $text).focused($typing)
+                FocusedField(placeholder: "For example: share of the house rent", text: $text)
                 if long { Text("Keep it to \(Store.noteLimit) letters or fewer.").font(.small).padding(8).outlined(10, fill: .coral) }
                 HStack(spacing: 10) {
                     Spacer()
@@ -180,8 +179,21 @@ struct TransferNoteButton: View {
                 }
             }
             .padding(16).frame(width: 340)
-            .onAppear { DispatchQueue.main.async { typing = true } }
         }
+    }
+}
+
+/// A text field that takes the cursor as soon as it shows, for a small pop-up box. The cursor is set from inside the box:
+/// set from the button that opens it, it has no effect (screen check of PR 153).
+struct FocusedField: View {
+    let placeholder: String
+    @Binding var text: String
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        TSPTextField(placeholder: placeholder, text: $text)
+            .focused($typing)
+            .onAppear { typing = true }
     }
 }
 
