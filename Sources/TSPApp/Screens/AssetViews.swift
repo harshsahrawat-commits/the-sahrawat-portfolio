@@ -184,7 +184,8 @@ struct TransferNoteButton: View {
 }
 
 /// A text field that takes the cursor as soon as it shows, for a small pop-up box. The cursor is set from inside the box:
-/// set from the button that opens it, it has no effect (screen check of PR 153).
+/// set from the button that opens it, it has no effect, and it is set a moment after the field shows, once the box can
+/// take it (screen check of PR 153).
 struct FocusedField: View {
     let placeholder: String
     @Binding var text: String
@@ -193,7 +194,7 @@ struct FocusedField: View {
     var body: some View {
         TSPTextField(placeholder: placeholder, text: $text)
             .focused($typing)
-            .onAppear { typing = true }
+            .onAppear { DispatchQueue.main.async { typing = true } }
     }
 }
 
