@@ -178,6 +178,36 @@ final class UnsortedRowsTests: XCTestCase {
         XCTAssertEqual(other?.total, 850)
     }
 
+    /// Check 7: "Money into Meera's account on a deposit row whose words point two ways, an interest or loan reversal beside
+    /// the deposit closing, or a tax refund beside a tax-saver deposit, asks in Needs you instead of TSP guessing. A TDS
+    /// refund on a deposit is still a refund, and a reversed deposit booking or closing is still the deposit's own money."
+    /// The fifth review of the fixed-deposit pull request found these wordings; Harsh's rule sends them here.
+    func testADepositRowWhoseWordsPointTwoWaysAsks() async throws {
+        let unclear = ["FD PREMAT CLOSURE INT REVERSAL", "TRF FROM FD 0012 PRIN+INT REVERSAL", "LOAN AGAINST FD CLOSURE REVERSAL",
+                       "TAX REFUND ON TAX SAVER FIXED DEPOSIT", "TAX REFUND ON FIXED DEPOSIT CR TO SAVINGS AC"]
+        try await read([("2027-03-10", unclear[0], 101, "in"), ("2027-03-11", unclear[1], 102, "in"), ("2027-03-12", unclear[2], 103, "in"),
+                        ("2027-03-13", unclear[3], 104, "in"), ("2027-03-14", unclear[4], 105, "in"),
+                        ("2027-03-20", "TDS REFUND ON TAX SAVER FIXED DEPOSIT", 70, "in"),
+                        ("2027-03-21", "REVERSAL TRF TO TAX SAVER FIXED DEPOSIT 0012", 30_000, "in"),
+                        ("2027-03-22", "FD CLOSURE REVERSAL 0033", 20_000, "in")])
+        let asked = try await asking()
+        XCTAssertEqual(asked, Array(unclear.reversed()))
+        for words in unclear {
+            let row = try await saved(words)
+            XCTAssertEqual(row?.category, "Other income", words)
+            XCTAssertEqual(row?.categoryBy, "guess", words)
+        }
+        let tds = try await saved("TDS REFUND ON TAX SAVER FIXED DEPOSIT")
+        XCTAssertEqual(tds?.category, "Refunds")
+        for words in ["REVERSAL TRF TO TAX SAVER FIXED DEPOSIT 0012", "FD CLOSURE REVERSAL 0033"] {
+            let row = try await saved(words)
+            XCTAssertEqual(Categorizer.shown(row?.category, direction: row?.direction), "Fixed deposit matured", words)
+        }
+        let shown = await card()
+        XCTAssertEqual(shown?.title, "What were these 5 bank rows?")
+        XCTAssertEqual(shown?.detail, "TSP couldn't tell from the bank's words. Until you pick, they count under Other income.")
+    }
+
     /// Check 6: "Rows from Meera's account and Rohan's ask on the same card, for the whole family, and the list says whose
     /// account each row is from."
     func testTheCardCountsTheWholeFamilyAndEachRowSaysWhose() async throws {

@@ -362,8 +362,9 @@ public final class Engine: @unchecked Sendable {
 
     // MARK: - Needs you
 
-    /// Bank rows TSP couldn't tell from the bank's words: no word rule and nothing Harsh picked matched, so the category
-    /// is a guess ("Other" or "Other income") and the row counts there. A family transfer or a deposit's own money is
+    /// Bank rows TSP couldn't tell from the bank's words: no word rule and nothing Harsh picked matched, or the words point
+    /// two ways (`Categorizer.unclearAroundADeposit`), so the category is a guess ("Other" or "Other income") and the row
+    /// counts there. A family transfer or a deposit's own money is
     /// never one of them. A row leaves the list once Harsh picks its category, or a pick for a row from the same place
     /// reaches it. Newest first, as the account pages list rows.
     public func unsortedRows(limit: Int = 500) async throws -> [BankTransaction] {
