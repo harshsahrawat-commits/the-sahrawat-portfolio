@@ -91,19 +91,36 @@ public struct Categorizer: Sendable {
     /// A row that only mentions a deposit is not the deposit moving: the words that say what the money was win over the
     /// deposit words. Going out, tax, a charge or a penalty on a deposit, a loan or an overdraft against one, or interest
     /// on one is money spent ("TDS ON FIXED DEPOSIT INTEREST", "FD PREMAT CLOSURE PENALTY", "LOAN AGAINST FIXED DEPOSIT
-    /// EMI"); "TAX" counts only when "SAVER" or "SAVING" isn't beside it, because a tax-saver deposit is a deposit
-    /// ("TRF TO TAX SAVER FIXED DEPOSIT"). Coming in, the interest a deposit pays is Interest unless the deposit is closing
-    /// too ("INT PAID ON TERM DEPOSIT", "STDR INTEREST"; but "FD CLOSURE PROCEEDS INCL INTEREST" is the deposit coming back).
-    /// Review of the fixed-deposit pull request, round 1.
+    /// EMI"); "TAX" counts only when "SAVER", "SAVING" or "SAVINGS" isn't beside it, because a tax-saver deposit is a
+    /// deposit ("TRF TO TAX SAVER FIXED DEPOSIT"). Coming in, a refund is a refund ("TDS REFUND ON FIXED DEPOSIT"), and the
+    /// interest a deposit pays is Interest ("INT PAID ON TERM DEPOSIT", "STDR INTEREST"), unless the deposit's own money is
+    /// coming back with it (`depositComingBack`). Review of the fixed-deposit pull request, rounds 1 and 2.
     static let spentOnADeposit: Set<String> = ["TDS", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST",
                                                "LOAN", "EMI", "OD", "OVERDRAFT", "INT", "INTT", "INTEREST"]
     static let taxSaver: Set<String> = ["SAVER", "SAVING", "SAVINGS"]
     static let depositInterest: Set<String> = ["INT", "INTT", "INTEREST"]
+    /// The deposit's own money coming back: a word that starts with one of `depositClosing`, the word PRIN or PRINCIPAL, or
+    /// one of the deposit list's own phrases for money coming back. Such a credit is the deposit matured even when its
+    /// interest comes with it ("FD CLOSURE PROCEEDS INCL INTEREST", "TRF FROM FD 0012 PRIN+INT").
     static let depositClosing = ["CLOS", "MATUR", "PREMAT", "PROCEEDS", "LIQUIDAT", "REDEMPTION", "REDEEM"]
+    static let depositPrincipal: Set<String> = ["PRIN", "PRINCIPAL"]
+    static let depositReturning = ["TRF FROM FD", "TRANSFER FROM FD"]
+    /// The interest words that name a deposit only by the letters FD. They file a credit as Interest before the deposit
+    /// words are looked at, so a credit that holds one of them and also says the deposit's money is coming back is
+    /// checked first ("FD INT AND PRIN 0012" is the deposit matured).
+    static let depositInterestPhrases = ["FD INT", "INT ON FD", "INTEREST ON FD"]
 
-    /// Money in that holds the deposit words but is the interest the deposit pays, not the deposit coming back.
-    static func interestOnADeposit(_ words: Set<String>) -> Bool {
-        !words.isDisjoint(with: depositInterest) && !words.contains { w in depositClosing.contains { w.hasPrefix($0) } }
+    static func depositComingBack(_ words: Set<String>, _ upper: String) -> Bool {
+        words.contains { w in depositClosing.contains { w.hasPrefix($0) } } || !words.isDisjoint(with: depositPrincipal)
+            || depositReturning.contains { upper.contains($0) }
+    }
+
+    /// Money in that holds the deposit words but is the interest the deposit pays.
+    static func interestOnADeposit(_ words: Set<String>) -> Bool { !words.isDisjoint(with: depositInterest) }
+
+    /// Money in that holds the deposit words but is a refund, by the Refunds words below.
+    static func refundAroundADeposit(_ upper: String) -> Bool {
+        builtIn.contains { entry in entry.category == "Refunds" && entry.words.contains { upper.contains($0) } }
     }
 
     /// Money out that holds the deposit words but was spent: tax, a charge, a loan, an overdraft or interest.
@@ -130,9 +147,17 @@ public struct Categorizer: Sendable {
         }
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
         let words = Set(upper.split(whereSeparator: { !$0.isLetter }).map(String.init))
+        let found: ([String]) -> Bool = { list in list.contains { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) } }
+        // A deposit's own money coming back is the deposit matured, before any interest words: the whole credit is not income.
+        if direction == "in", Self.depositComingBack(words, upper),
+           Self.builtIn.contains(where: { entry in entry.category == Self.fixedDeposit && found(entry.words) }) || found(Self.depositInterestPhrases) {
+            return (Self.fixedDeposit, "rule")
+        }
         for entry in Self.builtIn where entry.direction == nil || entry.direction == direction {
-            guard entry.words.contains(where: { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) }) else { continue }
+            guard found(entry.words) else { continue }
             if entry.category == Self.fixedDeposit {
+                // A refund coming in goes on to the Refunds words below.
+                if direction == "in", Self.refundAroundADeposit(upper) { continue }
                 if direction == "in", Self.interestOnADeposit(words) { return ("Interest", "rule") }
                 // Money spent around a deposit goes on to the other words below ("LOAN AGAINST FIXED DEPOSIT EMI" is a loan).
                 if direction == "out", Self.spentAroundADeposit(words) { continue }

@@ -175,7 +175,9 @@ final class FixedDepositTests: XCTestCase {
     /// Interest however the bank words it, a deposit closing with its interest is the deposit coming back, and a loan, an
     /// overdraft, interest or tax charged against a deposit stays Spending. A tax-saver deposit is still a deposit. Check 3
     /// (a deposit's interest stays income) and Harsh's "it is not a spending ... when an FD matures, it is not an income"
-    /// (14 December 2026), which names only the deposit itself moving. Review round 1.
+    /// (14 December 2026), which names only the deposit itself moving. Review round 1. Round 2: the deposit's own money
+    /// coming back with its interest ("TRF FROM FD 0012 PRIN+INT") is the deposit matured, not Interest (check 2); a tax
+    /// refund on a deposit stays Refunds; "FEES" alone is the app's school-fees word, so that row is Education.
     func testARowThatOnlyMentionsADepositCountsAsWhatTheMoneyWas() async throws {
         try await read([("2027-05-02", "INT PAID ON TERM DEPOSIT 0013", 100, "in"),
                         ("2027-05-02", "BY INT ON STDR 0012", 200, "in"),
@@ -197,7 +199,41 @@ final class FixedDepositTests: XCTestCase {
                         ("2027-05-05", "INTEREST ON FIXED DEPOSIT LIEN 0017", 60, "out"),
                         ("2027-05-05", "TAX ON FIXED DEPOSIT 0018", 70, "out"),
                         ("2027-05-06", "TRF TO TAX SAVER FIXED DEPOSIT 0012", 50_000, "out"),
-                        ("2027-05-06", "TRF TO FD TAX SAVER 0013", 60_000, "out")])
+                        ("2027-05-06", "TRF TO FD TAX SAVER 0013", 60_000, "out"),
+                        // Review round 2: the deposit's own money coming back with its interest, refunds, and one row for
+                        // each word the rules above rely on, so that taking any one of them out fails a row.
+                        ("2027-05-07", "TRF FROM FD 0012 PRIN+INT", 50_000, "in"),
+                        ("2027-05-07", "TRANSFER FROM FD 0012 PRINCIPAL AND INTEREST", 60_000, "in"),
+                        ("2027-05-07", "TRF FROM FD 0013 WITH INT", 70_000, "in"),
+                        ("2027-05-07", "TRANSFER FROM FD 0014 INTEREST", 80_000, "in"),
+                        ("2027-05-07", "TERM DEPOSIT 0015 PRIN AND INT", 90_000, "in"),
+                        ("2027-05-07", "FIXED DEPOSIT 0016 PRINCIPAL WITH INTEREST", 11_000, "in"),
+                        ("2027-05-07", "FD LIQUIDATION WITH INTEREST 0016", 12_000, "in"),
+                        ("2027-05-07", "FD REDEMPTION INCL INT 0017", 13_000, "in"),
+                        ("2027-05-07", "TERM DEPOSIT REDEEMED WITH INT 0018", 14_000, "in"),
+                        ("2027-05-07", "FD INT AND PRIN 0019", 15_000, "in"),
+                        ("2027-05-07", "INT ON FD 0020 WITH PRINCIPAL", 16_000, "in"),
+                        ("2027-05-07", "INTEREST ON FD 0021 AND PRIN", 17_000, "in"),
+                        ("2027-05-07", "TDS REFUND ON FIXED DEPOSIT 0012", 25, "in"),
+                        ("2027-05-07", "TDS REVERSAL FIXED DEPOSIT 0012", 35, "in"),
+                        ("2027-05-07", "CASHBACK ON TERM DEPOSIT 0013", 45, "in"),
+                        ("2027-05-08", "TDS ON TERM DEPOSIT 0012", 20, "out"),
+                        ("2027-05-08", "CHARGE ON FIXED DEPOSIT 0020", 11, "out"),
+                        ("2027-05-08", "CHARGES ON TERM DEPOSIT 0021", 12, "out"),
+                        ("2027-05-08", "CHRG FIXED DEPOSIT 0022", 13, "out"),
+                        ("2027-05-08", "PENAL AMT FIXED DEPOSIT 0023", 14, "out"),
+                        ("2027-05-08", "PENALTY ON TERM DEPOSIT 0024", 15, "out"),
+                        ("2027-05-08", "FEE ON FIXED DEPOSIT 0025", 16, "out"),
+                        ("2027-05-08", "FEES TERM DEPOSIT 0026", 17, "out"),
+                        ("2027-05-08", "GST ON FIXED DEPOSIT 0027", 18, "out"),
+                        ("2027-05-08", "TRF TO TAX SAVINGS FIXED DEPOSIT 0013", 70_000, "out"),
+                        ("2027-05-08", "TRF TO TAX SAVING FIXED DEPOSIT 0014", 80_000, "out"),
+                        ("2027-05-08", "FD FUNDING 0030", 21_000, "out"),
+                        ("2027-05-08", "TRANSFER TO FD 0031", 22_000, "out"),
+                        ("2027-05-08", "FD BOOKING 0032", 23_000, "out"),
+                        ("2027-05-07", "FD CLOSED 0033", 24_000, "in"),
+                        ("2027-05-07", "FD MATURED 0034", 26_000, "in"),
+                        ("2027-05-08", "UPI/DR/FD/MADE UP SHOP", 30, "out")])
         try await shows(["INT PAID ON TERM DEPOSIT 0013": ("Interest", true), "BY INT ON STDR 0012": ("Interest", true),
                          "INT. ON FIXED DEPOSIT 0013": ("Interest", true), "INTT PD ON TERM DEPOSIT": ("Interest", true),
                          "STDR INTEREST 0013": ("Interest", true),
@@ -213,8 +249,40 @@ final class FixedDepositTests: XCTestCase {
                          "TAX ON FIXED DEPOSIT 0018": ("Other", true),
                          "TRF TO TAX SAVER FIXED DEPOSIT 0012": ("Fixed deposit opened", false),
                          "TRF TO FD TAX SAVER 0013": ("Fixed deposit opened", false)])
-        try await adds("in", "2027-05", to: 1_500)
-        try await adds("out", "2027-05", to: 10_390)
+        try await shows(["TRF FROM FD 0012 PRIN+INT": ("Fixed deposit matured", false),
+                         "TRANSFER FROM FD 0012 PRINCIPAL AND INTEREST": ("Fixed deposit matured", false),
+                         "TRF FROM FD 0013 WITH INT": ("Fixed deposit matured", false),
+                         "TRANSFER FROM FD 0014 INTEREST": ("Fixed deposit matured", false),
+                         "TERM DEPOSIT 0015 PRIN AND INT": ("Fixed deposit matured", false),
+                         "FIXED DEPOSIT 0016 PRINCIPAL WITH INTEREST": ("Fixed deposit matured", false),
+                         "FD LIQUIDATION WITH INTEREST 0016": ("Fixed deposit matured", false),
+                         "FD REDEMPTION INCL INT 0017": ("Fixed deposit matured", false),
+                         "TERM DEPOSIT REDEEMED WITH INT 0018": ("Fixed deposit matured", false),
+                         "FD INT AND PRIN 0019": ("Fixed deposit matured", false),
+                         "INT ON FD 0020 WITH PRINCIPAL": ("Fixed deposit matured", false),
+                         "INTEREST ON FD 0021 AND PRIN": ("Fixed deposit matured", false),
+                         "TDS REFUND ON FIXED DEPOSIT 0012": ("Refunds", true),
+                         "TDS REVERSAL FIXED DEPOSIT 0012": ("Refunds", true),
+                         "CASHBACK ON TERM DEPOSIT 0013": ("Refunds", true),
+                         "TDS ON TERM DEPOSIT 0012": ("Taxes", true),
+                         "CHARGE ON FIXED DEPOSIT 0020": ("Other", true),
+                         "CHARGES ON TERM DEPOSIT 0021": ("Fees and charges", true),
+                         "CHRG FIXED DEPOSIT 0022": ("Fees and charges", true),
+                         "PENAL AMT FIXED DEPOSIT 0023": ("Other", true),
+                         "PENALTY ON TERM DEPOSIT 0024": ("Fees and charges", true),
+                         "FEE ON FIXED DEPOSIT 0025": ("Fees and charges", true),
+                         "FEES TERM DEPOSIT 0026": ("Education", true),
+                         "GST ON FIXED DEPOSIT 0027": ("Fees and charges", true),
+                         "TRF TO TAX SAVINGS FIXED DEPOSIT 0013": ("Fixed deposit opened", false),
+                         "TRF TO TAX SAVING FIXED DEPOSIT 0014": ("Fixed deposit opened", false),
+                         "FD FUNDING 0030": ("Fixed deposit opened", false),
+                         "TRANSFER TO FD 0031": ("Fixed deposit opened", false),
+                         "FD BOOKING 0032": ("Fixed deposit opened", false),
+                         "FD CLOSED 0033": ("Fixed deposit matured", false),
+                         "FD MATURED 0034": ("Fixed deposit matured", false),
+                         "UPI/DR/FD/MADE UP SHOP": ("Other", true)])
+        try await adds("in", "2027-05", to: 1_605)
+        try await adds("out", "2027-05", to: 10_556)
     }
 
     /// "A remembered "Fixed deposit" never comes from Meera's own name, or from words found inside another row": banks print
