@@ -591,7 +591,7 @@ final class FamilyTransfersTests: XCTestCase {
         let marked = try await store.transactions(person: nil).filter(\.isTransfer).map(\.date).sorted()
         XCTAssertEqual(marked, ["2026-12-02", "2026-12-03", "2026-12-04", "2027-01-02"])
         XCTAssertEqual(["TO TRANSFER-UPI/DR/4123/TARA/SBIN", "NEFT/STATE BANK OF INDIA/MADE UP TRADERS", "DIRECT DR/MADE UP FINANCE/EMI",
-                        "CAS PRES CHQ/MADE UP TRADERS"].map(Categorizer.merchantKey), ["TARA", "MADE UP TRADERS", "MADE UP FINANCE", "MADE UP TRADERS"])
+                        "CAS PRES CHQ/MADE UP TRADERS"].map { Categorizer.merchantKey($0) }, ["TARA", "MADE UP TRADERS", "MADE UP FINANCE", "MADE UP TRADERS"])
         // Issue #147: the pick on "NEFT CR/ROHAN TESTKU/MEERA" in Rohan's own account remembers Meera, who paid him, never
         // his own name, which the bank prints on rows from anyone there. (Before the fix it remembered "ROHAN TESTKU".)
         let filed = try await engine.db.rows(CategoryRule.self, "select * from category_rules")

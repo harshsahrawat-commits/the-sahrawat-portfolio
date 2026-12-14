@@ -250,8 +250,9 @@ public final class Engine: @unchecked Sendable {
 
     /// The transactions a category change touches: these, and with `rememberSimilar` the others from the same places
     /// going the same way that Harsh hasn't set himself. A row already marked as money moved between the family's own
-    /// accounts, or as a fixed deposit, is never one of the others: it keeps its own label, so a pick never puts family
-    /// money or a deposit back on the Spending or Income page (issue #147). The candidates are read once for each
+    /// accounts, or as a fixed deposit, follows only a pick on a row from the same place marked the same way: a pick on
+    /// an ordinary row never puts family money or a deposit back on the Spending or Income page (issue #147), while
+    /// correcting one wrongly marked row corrects the others marked with it. The candidates are read once for each
     /// direction, so a change to many transactions doesn't read them all again for each one. The assistant counts these
     /// before changing many.
     static func categoryTargets(_ rows: [BankTransaction], rememberSimilar: Bool, in db: SQLRunner) async throws -> Set<Int> {
@@ -259,16 +260,29 @@ public final class Engine: @unchecked Sendable {
         guard rememberSimilar else { return targets }
         let holders = try await Self.holders(in: db)
         for direction in Set(rows.map(\.direction)) {
-            let keys = Set(rows.filter { $0.direction == direction }.map { Self.placeKey($0, holders) }.filter { !$0.isEmpty })
-            guard !keys.isEmpty else { continue }
+            // Each place picked, with the marks its picked rows carry ("" for none).
+            var marks: [String: Set<String>] = [:]
+            for t in rows where t.direction == direction {
+                let key = Self.placeKey(t, holders)
+                if !key.isEmpty { marks[key, default: []].insert(Self.mark(t) ?? "") }
+            }
+            guard !marks.isEmpty else { continue }
             let others = try await db.rows(BankTransaction.self, """
             select t.*, null as institution, null as person_id from transactions t
-            where t.direction = $1 and coalesce(t.category_by, '') <> 'you' and not t.is_transfer
-              and coalesce(t.category, '') not in ('Transfer', $2)
-            """, [.text(direction), .text(Categorizer.fixedDeposit)])
-            targets.formUnion(others.filter { keys.contains(Self.placeKey($0, holders)) }.map(\.id))
+            where t.direction = $1 and coalesce(t.category_by, '') <> 'you'
+            """, [.text(direction)])
+            targets.formUnion(others.filter { o in
+                guard let picked = marks[Self.placeKey(o, holders)] else { return false }
+                return Self.mark(o).map { picked.contains($0) } ?? true
+            }.map(\.id))
         }
         return targets
+    }
+
+    /// What a row is already marked as: a fixed deposit, or money moved between the family's own accounts.
+    static func mark(_ t: BankTransaction) -> String? {
+        if t.category == Categorizer.fixedDeposit { return Categorizer.fixedDeposit }
+        return t.isTransfer || t.category == "Transfer" ? "Transfer" : nil
     }
 
     /// The words of each account holder's name, by account: the account's saved owner whatever its kind, as the Importer
@@ -335,6 +349,7 @@ public final class Engine: @unchecked Sendable {
         """)
         guard !rows.isEmpty else { return }
         let family = try await FamilyTransfers.Family.load(db)
+        let holders = try await Self.holders(in: db)
         let rules = try await db.rows(CategoryRule.self, "select * from category_rules")
         let categorizer = Categorizer(rules: rules)
         let marked = rows.filter { t in
@@ -346,7 +361,7 @@ public final class Engine: @unchecked Sendable {
             // the categorizer decides now. A row an older version filed because his remembered words turned up inside its
             // own keeps counting, as it did then (review of pull request 142).
             guard t.categoryBy == "you" else { return true }
-            let now = categorizer.categorize(description: t.description, direction: t.direction, holder: family.holder(of: t.accountId))
+            let now = categorizer.categorize(description: t.description, direction: t.direction, holder: holders[t.accountId] ?? [])
             return now.category == "Transfer" && now.by == "you"
         }
         guard !marked.isEmpty else { return }

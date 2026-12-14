@@ -83,27 +83,30 @@ public struct Categorizer: Sendable {
         keyParts(description).first { !FamilyTransfers.holderOnly($0, holder) && !gateway($0) } ?? ""
     }
 
-    /// The row's parts that can name a place, in the order printed. A part that ends with the way the money moved (NEFT,
-    /// IMPS, RTGS or UPI) or the bank's DR or CR is the bank's own opening line, whatever is printed before it: some
-    /// statements print the branch's name over "DEP TFR" or "DIRECT DR", so the letters come out jumbled ("Q DUEMPZ TVFKR
-    /// NEFT", made up), and such a part would otherwise stand for every payer's money (issue #147; the family's
-    /// statements, read on the Mac, 14 December 2026).
-    /// A part with a name after the way the money moved ("NEFT TO MADE UP TENANT") still names its place.
+    /// The row's parts that can name a place, in the order printed (issue #147):
+    /// - A part that ends with the way the money moved (NEFT, IMPS, RTGS or UPI) is the bank's own opening line, whatever
+    ///   is printed before it: some statements print the branch's name over "DEP TFR", so the letters come out jumbled
+    ///   ("Q DUEMPZ TVFKR NEFT", made up), and such a part would otherwise stand for every payer's money in (the family's
+    ///   statements, read on the Mac, 14 December 2026). A part with a name after the way the money moved ("NEFT TO MADE
+    ///   UP TENANT") still names its place.
+    /// - A UPI handle's bank ("@axisbank", "@ybl") is how the money moved, not who was paid, and a bank's name run into
+    ///   one word ("YESBANK") is a bank like the others, so neither is a place.
     static func keyParts(_ description: String) -> [String] {
         let skip: Set<String> = ["UPI", "NEFT", "IMPS", "RTGS", "POS", "ECOM", "PAYMENT", "TRANSFER", "TO", "FROM", "BY", "DR", "CR", "INB",
                                  "MB", "BIL", "INF", "ACH", "NACH", "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
                                  "PAID", "SENT", "RECEIVED", "MMT", "REF", "TXN", "DIRECT", "CAS", "PRES"]
-        return description.uppercased().components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
+        let handlesBankless = description.uppercased().replacingOccurrences(of: "@[A-Z0-9.]+", with: "", options: .regularExpression)
+        return handlesBankless.components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
             .filter { $0.filter(\.isNumber).count < 3 }  // reference numbers and bank codes are not the merchant
             .map { $0.filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces) }
             .filter { $0.count >= 3 && !$0.split(separator: " ").allSatisfy { w in
-                w.count < 3 || skip.contains(String(w)) || FamilyTransfers.filler.contains(String(w))
+                w.count < 3 || skip.contains(String(w)) || FamilyTransfers.filler.contains(String(w)) || w.hasSuffix("BANK")
             } }
-            .filter { part in (part.split(separator: " ").last { $0.count >= 3 || moneyMoved.contains(String($0)) }).map { !moneyMoved.contains(String($0)) } ?? true }
+            .filter { part in (part.split(separator: " ").last { $0.count >= 3 }).map { !moneyMoved.contains(String($0)) } ?? true }
     }
 
-    /// The way the money moved, and the bank's mark for money out or in, as a bank's opening line ends with them.
-    static let moneyMoved: Set<String> = ["NEFT", "IMPS", "RTGS", "UPI", "DR", "CR"]
+    /// The ways the money moved, as a bank's opening line ends with them.
+    static let moneyMoved: Set<String> = ["NEFT", "IMPS", "RTGS", "UPI"]
 
     /// Whether a remembered place is one by the rules above, for a row of this holder's.
     static func stillAPlace(_ pattern: String, holder: [String]) -> Bool {

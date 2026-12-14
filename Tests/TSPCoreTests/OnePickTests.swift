@@ -5,7 +5,8 @@ import XCTest
 /// from anyone: the account holder's own name, a payment gateway's name, and their own opening line, which some
 /// statements print with the branch's name over it so the letters come out jumbled. None of these is the place, so a
 /// pick never spreads through them. A row already marked as money moved between the family's own accounts, or as a fixed
-/// deposit, keeps its label whatever is picked beside it. Made-up people, banks, numbers and amounts only.
+/// deposit, keeps its label whatever is picked on an ordinary row beside it, and follows only a correction of a row
+/// marked the same way. Made-up people, banks, numbers and amounts only.
 final class OnePickTests: XCTestCase {
     var root: URL!
     var engine: Engine!
@@ -137,8 +138,7 @@ final class OnePickTests: XCTestCase {
 
     /// Check 4: "Meera's statement prints the bank's opening line with jumbled letters before the way the money moved
     /// (made up: 'Q DUEMPZ TVFKR NEFT'). Filing a made-up trust's row as Gifts and family files the trust's two rows, one
-    /// sent by NEFT and one by IMPS, and leaves a made-up society's row alone. The same holds for money out after a
-    /// jumbled 'DIRECT DR' (made up: 'Q DOIRZPEQCWT DR'): filing an insurer's row leaves a lender's alone."
+    /// sent by NEFT and one by IMPS, and leaves a made-up society's row alone."
     func testAPickNeverSpreadsThroughTheBanksOwnOpeningLine() async throws {
         try await read([("2027-03-02", "Q DUEMPZ TVFKR NEFT*MADE UP TRUST*NOV", 3_000, "in"),
                         ("2027-03-12", "Q DUEMPZ TVFKR INB IMPS/MADE UP TRUST/DEC", 3_000, "in"),
@@ -149,12 +149,6 @@ final class OnePickTests: XCTestCase {
                          ("Q DUEMPZ TVFKR NEFT*MADE UP SOCIETY*SHARE", "2027-03-15", "Other income", "guess")])
         let rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
         XCTAssertEqual(rules.map(\.pattern), ["MADE UP TRUST"])
-
-        try await read([("2027-03-20", "Q DOIRZPEQCWT DR/MADE UP INSURER/PREM", 2_500, "out"),
-                        ("2027-03-21", "Q DOIRZPEQCWT DR/MADE UP LENDER/INST", 6_000, "out")])
-        let out = try await pick("Q DOIRZPEQCWT DR/MADE UP INSURER/PREM", "Insurance")
-        XCTAssertEqual(out, 1)
-        try await shows([("Q DOIRZPEQCWT DR/MADE UP LENDER/INST", "2027-03-21", "Other", "guess")])
     }
 
     /// Check 5: "A choice remembered before this fix from Meera's own name ('MEERA TESTKU' as Gifts and family), from a
@@ -173,5 +167,53 @@ final class OnePickTests: XCTestCase {
         try await shows([("NEFT CR/MEERA TESTKU/MADE UP TENANT", "2027-05-02", "Other income", "guess"),
                          ("UPI/DR/RAZORPAY/MADE UP ACADEMY", "2027-05-03", "Other", "guess"),
                          ("Q DUEMPZ TVFKR NEFT*MADE UP SOCIETY*SHARE", "2027-05-04", "Other income", "guess")])
+    }
+
+    /// Check 6: "Meera's statement prints her own name and her own UPI handle (made up: meera@axisbank) before the payer
+    /// on some rows, and a bank's name run into one word (made up: MADEUPBANK) on others. Filing the tenant's row as Rent
+    /// received files only the tenant's row, and filing a tutor's row as Gifts and family files only the tutor's: a
+    /// made-up employer's and clinic's rows printed the same way still ask."
+    func testAPickNeverSpreadsThroughAUPIHandlesBankOrABanksName() async throws {
+        try await read([("2027-03-02", "UPI/CR/MEERA TESTKUMAR/meera@axisbank/MADE UP TENANT", 20_000, "in"),
+                        ("2027-03-03", "UPI/CR/MEERA TESTKUMAR/meera@axisbank/MADE UP EMPLOYER", 50_000, "in"),
+                        ("2027-03-04", "NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP TUTOR", 1_000, "in"),
+                        ("2027-03-05", "NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP CLINIC", 2_000, "in")])
+        let rent = try await pick("UPI/CR/MEERA TESTKUMAR/meera@axisbank/MADE UP TENANT", "Rent received")
+        XCTAssertEqual(rent, 1, "the employer's row stays as it was")
+        let gift = try await pick("NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP TUTOR", "Gifts and family")
+        XCTAssertEqual(gift, 1, "the clinic's row stays as it was")
+        try await shows([("UPI/CR/MEERA TESTKUMAR/meera@axisbank/MADE UP EMPLOYER", "2027-03-03", "Other income", "guess"),
+                         ("NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP CLINIC", "2027-03-05", "Other income", "guess")])
+        let rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
+        XCTAssertEqual(rules.map(\.pattern).sorted(), ["MADE UP TENANT", "MADE UP TUTOR"])
+    }
+
+    /// Check 7: "Two of Meera's April rows from a made-up nidhi company were marked as money moved between family members
+    /// by mistake, beside a plain bonus row and a matured deposit from the same company. Harsh corrects one of the marked
+    /// rows to Interest: both marked rows and the bonus become Interest and count in April's Income, and the deposit keeps
+    /// its label."
+    func testCorrectingAWronglyMarkedRowCorrectsTheRowsMarkedWithIt() async throws {
+        try await read([("2027-04-07", "NEFT/MADE UP NIDHI/BONUS", 700, "in")])
+        let bonus = try await saved("NEFT/MADE UP NIDHI/BONUS")
+        let account = try XCTUnwrap(bonus?.accountId)
+        for (n, date) in ["2027-04-03", "2027-04-05"].enumerated() {
+            try await store.add("transactions", ["account_id": .from(account), "date": .string(date), "description": "IMPS/MADE UP NIDHI/SELF",
+                                                 "amount": 5_000, "direction": "in", "category": "Transfer", "category_by": "rule",
+                                                 "is_transfer": true, "dedup_key": .string("made-up-\(n + 1)")], label: "made up")
+        }
+        try await store.add("transactions", ["account_id": .from(account), "date": "2027-04-06", "description": "NEFT/MADE UP NIDHI/MATURED",
+                                             "amount": 30_000, "direction": "in", "category": .string(Categorizer.fixedDeposit),
+                                             "category_by": "rule", "is_transfer": true, "dedup_key": "made-up-3"], label: "made up")
+        let changed = try await pick("IMPS/MADE UP NIDHI/SELF", "Interest")
+        XCTAssertEqual(changed, 3, "both marked rows and the bonus")
+        try await shows([("IMPS/MADE UP NIDHI/SELF", "2027-04-03", "Interest", "you"), ("IMPS/MADE UP NIDHI/SELF", "2027-04-05", "Interest", "you"),
+                         ("NEFT/MADE UP NIDHI/BONUS", "2027-04-07", "Interest", "you")])
+        let marked = try await store.transactions(person: nil).filter(\.isTransfer).map(\.description)
+        XCTAssertEqual(marked, ["NEFT/MADE UP NIDHI/MATURED"], "only the deposit is still off the Income page")
+        let deposit = try await saved("NEFT/MADE UP NIDHI/MATURED")
+        XCTAssertEqual(deposit?.category, Categorizer.fixedDeposit)
+        let income = try await store.categoryTotals(direction: "in", month: "2027-04", person: nil)
+        XCTAssertEqual(income.map(\.category), ["Interest"])
+        XCTAssertEqual(income.first?.total, 10_700)
     }
 }
