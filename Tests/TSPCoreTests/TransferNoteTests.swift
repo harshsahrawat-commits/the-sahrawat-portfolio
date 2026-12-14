@@ -115,4 +115,54 @@ final class TransferNoteTests: XCTestCase {
         let saved = try await base.db.scalarText("select note from transactions where id = $1", [.int(row)])
         XCTAssertEqual(saved, "Made up: pocket money")
     }
+
+    /// A note is never stuck: once a row with a note stops counting as a family transfer (say Harsh files it under
+    /// Groceries), the note can still be changed and taken away, each one change in History. A note of exactly the
+    /// longest length is kept.
+    func testANoteCanStillBeChangedAfterItsRowStopsBeingATransfer() async throws {
+        let base = try TestDatabase()
+        defer { base.close() }
+        try await Schema.migrate(base.db)
+        let store = Store(db: base.db)
+        let me = try await store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "made up")
+        let account = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "person_id": .from(me)], label: "made up")
+        let row = try await store.add("transactions", ["account_id": .from(account), "date": "2026-12-05", "description": "NEFT CR/MEERA TESTKU",
+                                                       "amount": 500, "direction": "in", "category": "Transfer", "category_by": "auto",
+                                                       "is_transfer": true, "dedup_key": "s1"], label: "made up")
+        let longest = String(repeating: "a", count: Store.noteLimit)
+        try await store.setTransferNote(row, note: longest)
+        let kept = try await base.db.scalarText("select note from transactions where id = $1", [.int(row)])
+        XCTAssertEqual(kept, longest, "a note of exactly \(Store.noteLimit) letters is kept")
+
+        try await store.edit("transactions", id: row, ["category": "Salary", "is_transfer": false], label: "Category: Salary")
+        try await store.setTransferNote(row, note: "Made up: it was pay after all")
+        let changed = try await base.db.scalarText("select note from transactions where id = $1", [.int(row)])
+        XCTAssertEqual(changed, "Made up: it was pay after all", "the note can still be changed")
+        try await store.setTransferNote(row, note: "")
+        let gone = try await base.db.scalarText("select note from transactions where id = $1", [.int(row)])
+        XCTAssertNil(gone, "and taken away")
+        let history = try await store.batches()
+        XCTAssertEqual(Array(history.prefix(2).map(\.label)), ["Removed a note on a family transfer", "Note on a family transfer"],
+                       "each one change in History")
+    }
+
+    /// A fixed deposit opened or matured counts as the family's own money moving, but not between family members, so it
+    /// takes no note (the fixed deposit label, Harsh, 14 December 2026).
+    func testAFixedDepositRowTakesNoNote() async throws {
+        let base = try TestDatabase()
+        defer { base.close() }
+        try await Schema.migrate(base.db)
+        let store = Store(db: base.db)
+        let me = try await store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "made up")
+        let account = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "person_id": .from(me)], label: "made up")
+        let row = try await store.add("transactions", ["account_id": .from(account), "date": "2026-12-05", "description": "TRF TO FD MADE UP",
+                                                       "amount": 500, "direction": "out", "category": "Fixed deposit", "category_by": "auto",
+                                                       "is_transfer": true, "dedup_key": "d1"], label: "made up")
+        do {
+            try await store.setTransferNote(row, note: "Made up note")
+            XCTFail("a fixed deposit row should take no note")
+        } catch let error as Store.NoteError {
+            XCTAssertEqual(error, .notATransfer)
+        }
+    }
 }

@@ -117,7 +117,7 @@ struct TransactionList: View {
                         if let note = t.note { Text(note).font(.small).foregroundStyle(Color.muted).lineLimit(2) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
-                    if t.isTransfer || t.category == "Transfer" || t.note != nil { TransferNoteButton(transaction: t) }
+                    if ((t.isTransfer || t.category == "Transfer") && t.category != "Fixed deposit") || t.note != nil { TransferNoteButton(transaction: t) }
                     if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = FamilyTransfers.shown(t.category) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
                         .font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)

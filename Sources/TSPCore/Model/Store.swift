@@ -309,13 +309,18 @@ public final class Store: @unchecked Sendable {
         struct Row: Decodable { let familyTransfer: Bool; let note: String? }
         // A family transfer is a row the app marked as one, or one filed under "Transfer" (shown as "Transferred money
         // between family members"), the same test the row's "Add note" button uses.
-        let check = "select (is_transfer or category = 'Transfer') as family_transfer, note from transactions where id = $1"
+        // A fixed deposit opened or matured is the family's own money moving too, but not between family members, so it
+        // takes no note.
+        let check = """
+        select ((is_transfer or category = 'Transfer') and category is distinct from 'Fixed deposit') as family_transfer, note
+        from transactions where id = $1
+        """
         guard let before = try await db.row(Row.self, check, [.int(id)]) else { throw NoteError.gone }
         if text == (before.note ?? "") { return }   // the same note again changes nothing
         // Checked again inside the change, with the row held, so a category change or Undo landing in between can't put
         // a note on a row that is no longer a family transfer.
         _ = try await db.batch(text.isEmpty ? "Removed a note on a family transfer" : "Note on a family transfer", source: "manual") { tx in
-            guard let row = try await tx.row(Row.self, check + " for update", [.int(id)]) else { throw NoteError.gone }
+            guard let row = try await tx.row(Row.self, check + "\nfor update", [.int(id)]) else { throw NoteError.gone }
             guard row.familyTransfer || row.note != nil else { throw NoteError.notATransfer }
             try await tx.update("transactions", id: id, ["note": text.isEmpty ? .null : .string(text)])
         }
