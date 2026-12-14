@@ -664,56 +664,82 @@ public struct Importer {
         return true
     }
 
-    /// The words a bank prints when money moves to the holder's own account, each as whole words in this order. A word
-    /// is also found in its usual other forms (`transferForms`), so "OWN ACCOUNTS" and "SELF TRANSFERRED" count.
-    static let transferWords: [[String]] = [["SELF", "TRANSFER"], ["OWN", "ACCOUNT"], ["TO", "SELF"], ["SELF", "A", "C"],
-                                            ["OWN", "A", "C"], ["TRF", "TO", "OWN"]]
+    /// The words a bank prints when money moves to the holder's own account, each as whole words in this order inside one
+    /// part of the row. A word is also found in its usual other forms (`transferForms`), so "OWN ACCOUNTS" and "SELF
+    /// TRANSFERRED" count, and "A/C" reads as "AC".
+    static let transferWords: [[String]] = [["SELF", "TRANSFER"], ["OWN", "ACCOUNT"], ["TO", "SELF"], ["SELF", "AC"], ["SELF", "A", "C"],
+                                            ["OWN", "AC"], ["OWN", "A", "C"], ["TRF", "TO", "OWN"]]
     static let transferForms: [String: Set<String>] = ["TRANSFER": ["TRANSFER", "TRANSFERS", "TRANSFERRED"],
                                                        "ACCOUNT": ["ACCOUNT", "ACCOUNTS"]]
-    /// The same words as banks also print them, run together, sweeps included ("AUTOSWEEP", "SWEEPOUT").
+    /// The same words as banks also print them, run together, sweeps included ("SELFTRANSFER", "AUTOSWEEP", "SWEEPOUT").
+    /// Harsh counts these as the holder's own money moving whatever the spelling (13 December 2026, asked whether bank
+    /// self-transfer and sweep words count: "Yes that's okay").
     static let joinedTransferWords: Set<String> = ["SELFTRANSFER", "SELFTRF", "TOSELF", "OWNACCOUNT", "OWNAC",
                                                    "AUTOSWEEP", "SWEEPIN", "SWEEPOUT", "SWEEPTRF"]
-    /// What may follow "TO SELF" when the money went to the holder's own account: nothing, a number, an account or
-    /// transfer word, or a bank's own word. Any other word is a payee's name, such as "TO SELF HELP GROUP" or "TO SELF
-    /// DRIVE CARS".
-    static let afterToSelf: Set<String> = ["A", "AC", "ACCOUNT", "ACCOUNTS", "TRANSFER", "TRF", "TFR", "SB", "SAVINGS"]
-    /// The words a bank prints beside "SWEEP" when money sweeps between the holder's own accounts ("AUTO SWEEP", "SWEEP
-    /// IN", "SWEEP TO FD"). A cleaner's "CLEAN SWEEP FACILITY" has none of them.
-    static let besideSweep: Set<String> = ["AUTO", "IN", "OUT", "TO", "FROM", "TRF", "TFR", "FD", "TD", "DEP", "DEPOSIT",
-                                           "REV", "REVERSAL", "CR", "DR", "MOD"]
+    /// What may follow "TO SELF" in its part of the row when the money went to the holder's own account: an account,
+    /// deposit or transfer word, or a bank's own word (`FamilyTransfers.filler`). A number, a masked number or a bank's
+    /// branch code ("XXXXXX1234", "ICIC0001234") counts too, and so does "TO SELF" ending its part ("IMPS/TO SELF/...").
+    /// Any other word is a payee's name, as in "TO SELF HELP GROUP" or "TO SELF DRIVE CARS".
+    static let afterToSelf: Set<String> = ["A", "AC", "ACC", "ACCT", "ACCOUNT", "ACCOUNTS", "TRANSFER", "TRANSFERS", "TRANSFERRED",
+                                           "TRF", "TFR", "SB", "SAVING", "SAVINGS", "CURRENT", "CA", "FD", "TD", "RD", "DEPOSIT"]
+    /// The words a bank prints right after "SWEEP" when money sweeps between the holder's own accounts ("SWEEP IN",
+    /// "SWEEP TO FD", "SWEEP TRANSFER"); a number there counts too. A payee's name after it ("SWEEP SMART") does not.
+    static let afterSweep: Set<String> = ["IN", "OUT", "TO", "FROM", "TRF", "TFR", "TRANSFER", "TRANSFERS", "TRANSFERRED", "FD", "TD",
+                                          "DEP", "DEPOSIT", "REV", "REVERSAL", "CR", "DR", "MOD", "AC", "A"]
+    /// The words a bank prints right before "SWEEP" ("AUTO SWEEP", "REVERSE SWEEP"). Nothing else before it counts: a
+    /// reference number, "TO" or "DR" stands before a payee's name too ("UPI/PAID TO SWEEP SMART").
+    static let beforeSweep: Set<String> = ["AUTO", "REVERSE", "REV"]
 
-    /// The description's words for this check, with letters and digits apart, so "TRANSFER123" reads as "TRANSFER"
-    /// and "123", and "AUTOSWEEP001234" as "AUTOSWEEP" and "001234".
-    static func transferSaid(_ description: String) -> [String] {
-        FamilyTransfers.words(description).flatMap { word -> [String] in
-            var parts: [String] = [], part = ""
-            for ch in word {
-                if let last = part.last, last.isNumber != ch.isNumber { parts.append(part); part = "" }
-                part.append(ch)
+    /// One word of a row for this check, with letters and digits apart ("TRANSFER123" is "TRANSFER" and "123"), and
+    /// whether it stands for a number: digits, a bank's mask ("XXXXXX" of "XXXXXX1234") or part of a bank's branch code
+    /// ("ICIC" of "ICIC0001234": four letters, a 0, then six more).
+    struct TransferWord { let word: String; let number: Bool }
+
+    /// The row's parts as the bank divides them with "/", "|", a backslash, ":" or "*", each as its words. "A/C" stays whole, as
+    /// "AC"; a "-" or a space joins words inside one part ("SELF-TRANSFER", "SWEEP-IN").
+    static func transferParts(_ description: String) -> [[TransferWord]] {
+        let text = description.uppercased()
+            .replacingOccurrences(of: "(?<![A-Z0-9])A/C(?![A-Z0-9])", with: "AC", options: .regularExpression)
+        return text.split(whereSeparator: { "/|\\:*".contains($0) }).map { part in
+            FamilyTransfers.words(String(part)).flatMap { token -> [TransferWord] in
+                let code = token.count == 11 && token.prefix(4).allSatisfy(\.isLetter) && Array(token)[4] == "0"
+                var pieces: [String] = [], piece = ""
+                for ch in token {
+                    if let last = piece.last, last.isNumber != ch.isNumber { pieces.append(piece); piece = "" }
+                    piece.append(ch)
+                }
+                if !piece.isEmpty { pieces.append(piece) }
+                return pieces.map { w in
+                    TransferWord(word: w, number: code || w.allSatisfy(\.isNumber) || w.allSatisfy { $0 == "X" })
+                }
             }
-            return part.isEmpty ? parts : parts + [part]
-        }
+        }.filter { !$0.isEmpty }
     }
 
-    /// Whether a row's words say the money moved to the holder's own account. Whole words only (issue #130), so
-    /// "UPI/RAMU SWEEPER" and "CLEANSWEEP SERVICES" aren't sweeps, and "PAID TO SELF HELP GROUP" is a payment to a
-    /// group, not to the holder. Usual other forms count ("OWN ACCOUNTS", "SELF TRANSFERRED"), as do words run together
-    /// ("SELFTRANSFER", "AUTOSWEEP") and words with a number stuck to them ("SELF TRANSFER123").
+    /// Whether a row's words say the money moved to the holder's own account, judged inside each part of the row the bank
+    /// divides with "/" and the like. Whole words only (issue #130), so "UPI/RAMU SWEEPER" and "CLEANSWEEP SERVICES"
+    /// aren't sweeps, "PAID TO SWEEP SMART" is a payment to a cleaning firm, and "PAID TO SELF HELP GROUP" is a payment to
+    /// a group, not to the holder. Usual other forms count ("OWN ACCOUNTS", "SELF TRANSFERRED"), as do words run together
+    /// or joined by a dash ("SELFTRANSFER", "SELF-TRANSFER", "AUTOSWEEP") and words with a number stuck to them ("SELF
+    /// TRANSFER123").
     static func looksLikeTransfer(_ description: String) -> Bool {
-        let said = transferSaid(description)
-        func word(_ i: Int) -> String? { said.indices.contains(i) ? said[i] : nil }
-        func isNumber(_ w: String?) -> Bool { w.map { $0.allSatisfy(\.isNumber) } ?? false }
-        for (i, w) in said.enumerated() {
-            if joinedTransferWords.contains(w) { return true }
-            let beside = [word(i - 1), word(i + 1)].compactMap { $0 }
-            if w == "SWEEP", beside.contains(where: { isNumber($0) || besideSweep.contains($0) }) { return true }
-            for phrase in transferWords where i + phrase.count <= said.count {
-                guard phrase.indices.allSatisfy({ (transferForms[phrase[$0]] ?? [phrase[$0]]).contains(said[i + $0]) }) else { continue }
-                if phrase == ["TO", "SELF"], let next = word(i + 2), !isNumber(next), !afterToSelf.contains(next),
-                   !FamilyTransfers.filler.contains(next) {
+        for part in transferParts(description) {
+            let said = part.map(\.word)
+            for (i, w) in said.enumerated() {
+                if joinedTransferWords.contains(w) { return true }
+                if w == "SWEEP" {
+                    if i > 0, beforeSweep.contains(said[i - 1]) { return true }
+                    if i + 1 < said.count, afterSweep.contains(said[i + 1]) || said[i + 1].allSatisfy(\.isNumber) { return true }
                     continue
                 }
-                return true
+                for phrase in transferWords where i + phrase.count <= said.count {
+                    guard phrase.indices.allSatisfy({ (transferForms[phrase[$0]] ?? [phrase[$0]]).contains(said[i + $0]) }) else { continue }
+                    if phrase == ["TO", "SELF"], i + 2 < said.count {
+                        let next = part[i + 2]
+                        guard next.number || afterToSelf.contains(next.word) || FamilyTransfers.filler.contains(next.word) else { continue }
+                    }
+                    return true
+                }
             }
         }
         return false
