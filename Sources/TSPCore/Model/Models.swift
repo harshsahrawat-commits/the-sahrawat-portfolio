@@ -99,6 +99,9 @@ public struct BankTransaction: Codable, Identifiable, Hashable, Sendable {
     public var notSure: Bool
     public var institution: String?
     public var personId: Int?
+    /// Harsh's own short note, written on a family transfer (Harsh, 13 December 2026). Stays on the Mac: the assistant's
+    /// answers about transactions leave it out.
+    public var note: String?
 }
 
 public struct FixedDeposit: Codable, Identifiable, Hashable, Sendable {

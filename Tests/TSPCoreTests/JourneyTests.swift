@@ -316,6 +316,13 @@ struct JourneyTests {
             #expect(try await home.netWorth(nil) == 116_500)
             #expect(try await home.netWorth(home.mom) == 76_500)
             #expect(try await home.netWorth(home.harsh) == 40_000)
+
+            // Harsh notes what the money from the made-up mother was for. The note stays on his row, and the figures don't move.
+            let received = try #require(try await home.row("NEFT CR/MEERA TESTKU/SBIN/family"))
+            try await home.engine.store.setTransferNote(received.id, note: "Made up: share of the house rent")
+            #expect(try await home.row("NEFT CR/MEERA TESTKU/SBIN/family")?.note == "Made up: share of the house rent")
+            #expect(try await home.flow("in", "2026-12", home.harsh) == 10_000)
+            #expect(try await home.netWorth(nil) == 116_500)
         }
     }
 }

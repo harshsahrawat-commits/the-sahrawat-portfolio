@@ -38,7 +38,7 @@ public final class Store: @unchecked Sendable {
     public func transactions(account: Int? = nil, direction: String? = nil, month: String? = nil, person: Int?, limit: Int = 500) async throws -> [BankTransaction] {
         try await db.rows(BankTransaction.self, """
         select t.id, t.account_id, t.date, t.description, t.amount, t.direction, t.balance_after, t.ref, t.category,
-               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id
+               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id, t.note
         from transactions t join accounts a on a.id = t.account_id
         where ($1::int is null or a.person_id = $1)
           and ($2::int is null or t.account_id = $2)
@@ -283,6 +283,37 @@ public final class Store: @unchecked Sendable {
 
     public func edit(_ table: String, id: Int, _ values: [String: JSONValue], label: String) async throws {
         _ = try await db.batch(label, source: "manual") { tx in try await tx.update(table, id: id, values) }
+    }
+
+    /// The longest note on a family transfer: a brief, short description (Harsh, 13 December 2026: "I also want an option
+    /// in TSP where I could write a brief or a short description about any money that is transferred among family members").
+    public static let noteLimit = 300
+
+    public enum NoteError: LocalizedError, Equatable {
+        case notATransfer, tooLong, gone
+        public var errorDescription: String? {
+            switch self {
+            case .notATransfer: return "A note goes on money moved between family members."
+            case .tooLong: return "Keep the note to \(Store.noteLimit) letters or fewer."
+            case .gone: return "That transaction is no longer here."
+            }
+        }
+    }
+
+    /// Saves Harsh's note on a family transfer, or takes it away when the note is empty: one change in History, which
+    /// Undo reverses. A note already saved can still be changed or taken away after its row stops counting as a transfer,
+    /// so no note is ever stuck. The same note again changes nothing.
+    public func setTransferNote(_ id: Int, note: String) async throws {
+        let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count <= Self.noteLimit else { throw NoteError.tooLong }
+        struct Row: Decodable { let isTransfer: Bool; let note: String? }
+        guard let row = try await db.row(Row.self, "select is_transfer, note from transactions where id = $1", [.int(id)]) else {
+            throw NoteError.gone
+        }
+        if text == (row.note ?? "") { return }
+        guard row.isTransfer || row.note != nil else { throw NoteError.notATransfer }
+        try await edit("transactions", id: id, ["note": text.isEmpty ? .null : .string(text)],
+                       label: text.isEmpty ? "Removed a note on a family transfer" : "Note on a family transfer")
     }
 
     public func remove(_ table: String, id: Int, label: String) async throws {
