@@ -414,9 +414,11 @@ final class FamilyTransfersTests: XCTestCase {
     }
 
     /// "Each way of writing the words that the pull request names has a row of its own": "TO SELF" before a number or an
-    /// account word, a number after "SWEEP", "OWNAC" and "SWEEPIN" run together, "A/C", and the words joined by a dash
-    /// ("TO-SELF", "SELF-TRANSFER"), which Harsh counts as the same words (13 December 2026: "Yes that's okay"). Each row
-    /// is the only one that a slip in its own rule would turn back into spending (review round 1).
+    /// account word ("SAVINGS" too), a number after "SWEEP", "OWNAC", "TOSELF", "OWNACCOUNT", "SWEEPIN" and "SWEEPTRF" run
+    /// together, "A/C" with a space, a number or a mask after it, each of the marks a bank divides a row with ("/", "*",
+    /// "|", ":", a backslash), and the words joined by a dash ("TO-SELF", "SELF-TRANSFER"), which Harsh counts as the same
+    /// words (13 December 2026: "Yes that's okay"). Each row is the only one that a slip in its own rule would turn back
+    /// into spending (review rounds 1 and 2).
     func testEachWayOfWritingTheTransferWordsHasItsOwnRow() async throws {
         try await read(mother, ref: "000033334444", [
             ("2026-12-03", "NEFT TO SELF 1234", 1_000, "out"),
@@ -428,9 +430,24 @@ final class FamilyTransfersTests: XCTestCase {
             ("2026-12-09", "NEFT/TO-SELF", 7_000, "out"),
             ("2026-12-10", "IMPS/SELF-TRANSFER/123", 8_000, "out"),
             ("2026-12-11", "POS MADE UP GROCERY STORE", 1_500, "out"),
+            ("2026-12-12", "IMPS/SELF A/C1234", 9_000, "out"),
+            ("2026-12-13", "IMPS/OWN A/C1234", 10_000, "out"),
+            ("2026-12-14", "IMPS/SELF A/CXXXX1234", 11_000, "out"),
+            ("2026-12-15", "IMPS*TO SELF*MEERA TESTKUMAR", 12_000, "out"),
+            ("2026-12-16", "IMPS|TO SELF|MEERA TESTKUMAR", 13_000, "out"),
+            ("2026-12-17", "IMPS:TO SELF:MEERA TESTKUMAR", 14_000, "out"),
+            ("2026-12-18", "IMPS\\TO SELF\\MEERA TESTKUMAR", 15_000, "out"),
+            ("2026-12-19", "IMPS/TOSELF/1", 16_000, "out"),
+            ("2026-12-20", "IMPS/OWNACCOUNT/1", 17_000, "out"),
+            ("2026-12-21", "NEFT TO SELF SAVINGS", 18_000, "out"),
+            ("2026-12-22", "SWEEPTRF 0012", 19_000, "out"),
         ])
         try await marks(["NEFT TO SELF 1234": true, "NEFT TO SELF ACCOUNT": true, "SWEEP 0012": true, "IMPS/OWNAC/1": true,
                          "SWEEPIN FROM FD": true, "IMPS/SELF A/C 1234": true, "NEFT/TO-SELF": true, "IMPS/SELF-TRANSFER/123": true,
+                         "IMPS/SELF A/C1234": true, "IMPS/OWN A/C1234": true, "IMPS/SELF A/CXXXX1234": true,
+                         "IMPS*TO SELF*MEERA TESTKUMAR": true, "IMPS|TO SELF|MEERA TESTKUMAR": true,
+                         "IMPS:TO SELF:MEERA TESTKUMAR": true, "IMPS\\TO SELF\\MEERA TESTKUMAR": true, "IMPS/TOSELF/1": true,
+                         "IMPS/OWNACCOUNT/1": true, "NEFT TO SELF SAVINGS": true, "SWEEPTRF 0012": true,
                          "POS MADE UP GROCERY STORE": false])
         try await adds("out", "2026-12", mother, to: 1_500)
         try await adds("in", "2026-12", mother, to: 0)

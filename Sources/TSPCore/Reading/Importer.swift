@@ -696,10 +696,11 @@ public struct Importer {
     struct TransferWord { let word: String; let number: Bool }
 
     /// The row's parts as the bank divides them with "/", "|", a backslash, ":" or "*", each as its words. "A/C" stays whole, as
-    /// "AC"; a "-" or a space joins words inside one part ("SELF-TRANSFER", "SWEEP-IN").
+    /// the word "AC", also with a number or a mask stuck to it ("SELF A/C1234", "SELF A/CXXXX1234"); a "-" or a space joins
+    /// words inside one part ("SELF-TRANSFER", "SWEEP-IN").
     static func transferParts(_ description: String) -> [[TransferWord]] {
         let text = description.uppercased()
-            .replacingOccurrences(of: "(?<![A-Z0-9])A/C(?![A-Z0-9])", with: "AC", options: .regularExpression)
+            .replacingOccurrences(of: "(?<![A-Z0-9])A/C(?=X*(?:[0-9]|[^A-Z0-9]|$))", with: "AC ", options: .regularExpression)
         return text.split(whereSeparator: { "/|\\:*".contains($0) }).map { part in
             FamilyTransfers.words(String(part)).flatMap { token -> [TransferWord] in
                 let code = token.count == 11 && token.prefix(4).allSatisfy(\.isLetter) && Array(token)[4] == "0"
