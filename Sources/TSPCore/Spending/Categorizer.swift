@@ -80,20 +80,25 @@ public struct Categorizer: Sendable {
     /// is from the tenant), and a payment gateway's name printed before the shop's ("UPI/DR/RAZORPAY/MADE UP CAFE" is from
     /// the cafe). Empty when the row names no place of its own: a pick on it then changes that row alone.
     public static func merchantKey(_ description: String, holder: [String] = []) -> String {
-        keyParts(description).first { !holdersOwn($0, holder) && !gateway($0) } ?? ""
+        let tails = handleTails(description)
+        return keyParts(description).first { !holdersOwn($0, holder, tails: tails) && !gateway($0) } ?? ""
     }
 
     /// The holder's own name: whole or cut short, as `FamilyTransfers.holderOnly` reads it, or run together into one word
     /// as a UPI handle prints it ("meeratestkumar@okaxis" gives "MEERATESTKUMAR", "meera.t@oksbi" gives "MEERAT"). Banks
-    /// print it on rows from anyone, so it never names the place (review of pull request 158, finding 2).
-    static func holdersOwn(_ part: String, _ holder: [String]) -> Bool {
-        FamilyTransfers.holderOnly(part, holder) || holdersHandle(part, holder)
+    /// print it on rows from anyone, so it never names the place (review of pull request 158, finding 2). `tails`: the
+    /// row's handles, as `handleTails` reads them.
+    static func holdersOwn(_ part: String, _ holder: [String], tails: [String: String]) -> Bool {
+        FamilyTransfers.holderOnly(part, holder) || holdersHandle(part, holder, tails: tails)
     }
 
     /// One word made only of the holder's name parts run together, two or more of them, the first name whole among them
-    /// and the last part perhaps cut short, to one letter even ("MEERAT"). An initial with the surname ("MTESTKUMAR") may
-    /// be anyone in the family, as "M TESTKUMAR" may, so it is not the holder's.
-    static func holdersHandle(_ part: String, _ holder: [String]) -> Bool {
+    /// and the last part perhaps cut short. Cut to four letters or more it is hers, as `FamilyTransfers.cutShort` reads a
+    /// name ("MEERATEST"). Cut to fewer, only when the row prints it as a UPI handle with a dot, an underscore or a hyphen
+    /// before those letters ("meera.t@oksbi"): run straight on, it is often a payer's own name, as "ANUSHA" (made up) would
+    /// be in the account of a holder named Anu Sharma (review of pull request 158, round 2). An initial with the surname
+    /// ("MTESTKUMAR") may be anyone in the family, as "M TESTKUMAR" may, so it is not the holder's.
+    static func holdersHandle(_ part: String, _ holder: [String], tails: [String: String]) -> Bool {
         guard !part.contains(" "), let first = holder.first, holder.count >= 2, part.contains(first) else { return false }
         func covered(_ rest: Substring, by left: [String], pieces: Int) -> Bool {
             if rest.isEmpty { return pieces >= 2 }
@@ -101,11 +106,23 @@ public struct Categorizer: Sendable {
                 var others = left
                 others.remove(at: i)
                 if rest.hasPrefix(name), covered(rest.dropFirst(name.count), by: others, pieces: pieces + 1) { return true }
-                if pieces >= 1, name.hasPrefix(rest) { return true }
+                if pieces >= 1, name.hasPrefix(rest), rest.count >= 4 || tails[part] == String(rest) { return true }
             }
             return false
         }
         return covered(Substring(part), by: holder, pieces: 0)
+    }
+
+    /// The UPI handles a row prints, by the letters of the name before "@", each with the letters after the name's last
+    /// dot, underscore or hyphen: "meera.t@oksbi" gives "MEERAT" with "T". A handle with none of these is left out.
+    static func handleTails(_ description: String) -> [String: String] {
+        var tails: [String: String] = [:]
+        for before in description.uppercased().components(separatedBy: "@").dropLast() {
+            let name = String(before.reversed().prefix { $0.isLetter || $0.isNumber || ".-_".contains($0) }.reversed())
+            guard let cut = name.lastIndex(where: { ".-_".contains($0) }) else { continue }
+            tails[name.filter(\.isLetter)] = String(name[name.index(after: cut)...].filter(\.isLetter))
+        }
+        return tails
     }
 
     /// Whether the row's place comes only after the holder's own name, as many banks print money coming in ("NEFT
@@ -114,8 +131,9 @@ public struct Categorizer: Sendable {
     /// money or a deposit on such a row changes that row alone: it is never remembered, and it never reaches, or is taken
     /// by, another row (review of pull request 158, finding 1, keeping the guard of pull request 142).
     public static func foundPastTheHolder(_ description: String, holder: [String]) -> Bool {
+        let tails = handleTails(description)
         for part in keyParts(description) {
-            if holdersOwn(part, holder) { return true }
+            if holdersOwn(part, holder, tails: tails) { return true }
             if !gateway(part) { return false }
         }
         return false
@@ -152,9 +170,9 @@ public struct Categorizer: Sendable {
     /// The ways the money moved, as a bank's opening line ends with them.
     static let moneyMoved: Set<String> = ["NEFT", "IMPS", "RTGS", "UPI"]
 
-    /// Whether a remembered place is one by the rules above, for a row of this holder's.
-    static func stillAPlace(_ pattern: String, holder: [String]) -> Bool {
-        keyParts(pattern) == [pattern] && !holdersOwn(pattern, holder) && !gateway(pattern)
+    /// Whether a remembered place is one by the rules above, for a row of this holder's that prints these handles.
+    static func stillAPlace(_ pattern: String, holder: [String], tails: [String: String]) -> Bool {
+        keyParts(pattern) == [pattern] && !holdersOwn(pattern, holder, tails: tails) && !gateway(pattern)
     }
 
     /// Payment gateways and apps that collect for many shops, schools and companies, and print their own name before the
@@ -253,8 +271,9 @@ public struct Categorizer: Sendable {
         // pull request 142).
         // A choice an older version remembered from the holder's own name, a gateway's name or the bank's opening line is
         // not a place either, so it no longer reaches every row that prints those words (issue #147).
+        let tails = Self.handleTails(description)
         for rule in rules where !Self.ownMoneyMoving(rule.category) && rule.pattern.count >= 4 && upper.contains(rule.pattern)
-            && (rule.direction == nil || rule.direction == direction) && Self.stillAPlace(rule.pattern, holder: holder) {
+            && (rule.direction == nil || rule.direction == direction) && Self.stillAPlace(rule.pattern, holder: holder, tails: tails) {
             return (rule.category, "you")
         }
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".

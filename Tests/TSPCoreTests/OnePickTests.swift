@@ -159,11 +159,14 @@ final class OnePickTests: XCTestCase {
         XCTAssertEqual(rules.map(\.pattern), ["MADE UP TRUST"])
     }
 
-    /// Check 5: "A choice remembered before this fix from Meera's own name ('MEERA TESTKU' as Gifts and family), from a
-    /// gateway's name ('RAZORPAY' as Food) or from the bank's jumbled opening line ('Q DUEMPZ TVFKR NEFT' as Pension) no
-    /// longer files the rows read later that only print those words beside another place's."
+    /// Check 5: "A choice remembered before this fix from Meera's own name ('MEERA TESTKU' as Gifts and family, or her
+    /// handle's name run together, 'MEERATESTKUMAR'), from a gateway's name ('RAZORPAY' as Food) or from the bank's jumbled
+    /// opening line ('Q DUEMPZ TVFKR NEFT' as Pension) no longer files the rows read later that only print those words
+    /// beside another place's." The run-together name was added in review round 2 of pull request 158.
     func testAChoiceRememberedFromTheHoldersNameAGatewayOrTheBanksOpeningNoLongerFilesOtherRows() async throws {
         try await store.add("category_rules", ["pattern": "MEERA TESTKU", "category": "Gifts and family", "direction": "in",
+                                               "from_you": true], label: "made up")
+        try await store.add("category_rules", ["pattern": "MEERATESTKUMAR", "category": "Gifts and family", "direction": "in",
                                                "from_you": true], label: "made up")
         try await store.add("category_rules", ["pattern": "RAZORPAY", "category": "Food", "direction": "out", "from_you": true],
                             label: "made up")
@@ -171,8 +174,10 @@ final class OnePickTests: XCTestCase {
                                                "from_you": true], label: "made up")
         try await read([("2027-05-02", "NEFT CR/MEERA TESTKU/MADE UP TENANT", 20_000, "in"),
                         ("2027-05-03", "UPI/DR/RAZORPAY/MADE UP ACADEMY", 9_000, "out"),
-                        ("2027-05-04", "Q DUEMPZ TVFKR NEFT*MADE UP SOCIETY*SHARE", 8_000, "in")])
+                        ("2027-05-04", "Q DUEMPZ TVFKR NEFT*MADE UP SOCIETY*SHARE", 8_000, "in"),
+                        ("2027-05-05", "UPI/CR/meeratestkumar@okaxis/MADE UP CHOIR", 2_000, "in")])
         try await shows([("NEFT CR/MEERA TESTKU/MADE UP TENANT", "2027-05-02", "Other income", "guess"),
+                         ("UPI/CR/meeratestkumar@okaxis/MADE UP CHOIR", "2027-05-05", "Other income", "guess"),
                          ("UPI/DR/RAZORPAY/MADE UP ACADEMY", "2027-05-03", "Other", "guess"),
                          ("Q DUEMPZ TVFKR NEFT*MADE UP SOCIETY*SHARE", "2027-05-04", "Other income", "guess")])
     }
@@ -182,8 +187,11 @@ final class OnePickTests: XCTestCase {
     /// meeratestkumar@okaxis) or cut short (made up: meera.t@oksbi). Other rows print a bank's name run into one word (made
     /// up: MADEUPBANK). Each pick files only the payer's own row: a tenant's as Rent received, a tutor's as Gifts and family,
     /// a gym's as Refunds and a coach's as Family business, while a made-up employer's, choir's, pottery class's and club's
-    /// rows printed the same way still ask." The three handles were made sharper in review round 1 of pull request 158
-    /// (finding 2: Meera's whole-name handle became the place; finding 3: no test needed the handle's bank to be taken out).
+    /// rows printed the same way still ask. A payer whose one-word name only begins like Meera's (made up: Meerat,
+    /// meerat@okaxis, with no dot) is a place of his own: filing his January row as Gifts and family files his February row
+    /// too." The three handles were made sharper in review round 1 of pull request 158 (finding 2: Meera's whole-name
+    /// handle became the place; finding 3: no test needed the handle's bank to be taken out), and Meerat was added in round
+    /// 2 (finding 1: a first name with a few letters after it was taken for hers on any row).
     func testAPickNeverSpreadsThroughAUPIHandleOrABanksName() async throws {
         try await read([("2027-03-02", "UPI/CR/MEERA TESTKUMAR/meera@ptyes/MADE UP TENANT", 20_000, "in"),
                         ("2027-03-03", "UPI/CR/MEERA TESTKUMAR/meera@ptyes/MADE UP EMPLOYER", 50_000, "in"),
@@ -192,7 +200,9 @@ final class OnePickTests: XCTestCase {
                         ("2027-03-06", "UPI/CR/meera.t@oksbi/MADE UP GYM", 500, "in"),
                         ("2027-03-07", "UPI/CR/meera.t@oksbi/MADE UP POTTERY", 700, "in"),
                         ("2027-03-08", "NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP COACH", 3_000, "in"),
-                        ("2027-03-09", "NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP CLUB", 4_000, "in")])
+                        ("2027-03-09", "NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP CLUB", 4_000, "in"),
+                        ("2027-03-10", "UPI/CR/MEERAT/meerat@okaxis/JAN", 1_500, "in"),
+                        ("2027-03-11", "UPI/CR/MEERAT/meerat@okaxis/FEB", 1_500, "in")])
         for (words, category, other) in [("UPI/CR/MEERA TESTKUMAR/meera@ptyes/MADE UP TENANT", "Rent received", "employer"),
                                          ("UPI/CR/meeratestkumar@okaxis/MADE UP TUTOR", "Gifts and family", "choir"),
                                          ("UPI/CR/meera.t@oksbi/MADE UP GYM", "Refunds", "pottery class"),
@@ -204,8 +214,11 @@ final class OnePickTests: XCTestCase {
                          ("UPI/CR/meeratestkumar@okaxis/MADE UP CHOIR", "2027-03-05", "Other income", "guess"),
                          ("UPI/CR/meera.t@oksbi/MADE UP POTTERY", "2027-03-07", "Other income", "guess"),
                          ("NEFT CR/MEERA TESTKU/MADEUPBANK/MADE UP CLUB", "2027-03-09", "Other income", "guess")])
+        let meerat = try await pick("UPI/CR/MEERAT/meerat@okaxis/JAN", "Gifts and family")
+        XCTAssertEqual(meerat, 2, "Meerat's January and February rows")
+        try await shows([("UPI/CR/MEERAT/meerat@okaxis/FEB", "2027-03-11", "Gifts and family", "you")])
         let rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
-        XCTAssertEqual(rules.map(\.pattern).sorted(), ["MADE UP COACH", "MADE UP GYM", "MADE UP TENANT", "MADE UP TUTOR"])
+        XCTAssertEqual(rules.map(\.pattern).sorted(), ["MADE UP COACH", "MADE UP GYM", "MADE UP TENANT", "MADE UP TUTOR", "MEERAT"])
         // An initial with the surname run together may be anyone in the family, as "M TESTKUMAR" may (FamilyTransfersTests,
         // check 6), so it is not taken for Meera's own.
         XCTAssertEqual(Categorizer.merchantKey("UPI/CR/mtestkumar@oksbi/MADE UP GYM", holder: ["MEERA", "TESTKUMAR"]), "MTESTKUMAR")
@@ -297,11 +310,16 @@ final class OnePickTests: XCTestCase {
     /// and Rohan's prints his name first on his tenant's row with the same note. Harsh files Meera's row as money moved
     /// between family members: only her row changes and nothing is remembered. Then he files a row of Meera's that names
     /// HOME first as money moved between family members: Rohan's tenant's row keeps counting as his income, in June and
-    /// in July's statement read later." Added in review round 1 of pull request 158 (finding 1: the note after the
-    /// holder's name was remembered as the place, and took the tenant's rent out of Income).
+    /// in July's statement read later. The same holds for two of Meera's rows that print her own handle first, her whole
+    /// name run together (made up: meeratestkumar@okaxis), then a note (made up: GARDEN): filing her own money there as
+    /// moved between family members leaves her tenant's row worded the same way as income." Added in review round 1 of
+    /// pull request 158 (finding 1: the note after the holder's name was remembered as the place, and took the tenant's
+    /// rent out of Income); the handle rows in round 2 (finding 2: no test had a handle first).
     func testAFamilyMoneyPickOnARowThatShowsTheHoldersNameFirstChangesThatRowAlone() async throws {
         try await read([("2027-06-02", "NEFT CR/MEERA TESTKU/HOME", 5_000, "in"),
-                        ("2027-06-09", "IMPS/HOME/JUNE", 2_000, "in")])
+                        ("2027-06-09", "IMPS/HOME/JUNE", 2_000, "in"),
+                        ("2027-06-10", "UPI/CR/meeratestkumar@okaxis/GARDEN", 2_000, "in"),
+                        ("2027-06-11", "UPI/CR/meeratestkumar@okaxis/GARDEN", 20_000, "in")])
         try await read([("2027-06-03", "NEFT CR/ROHAN TESTKU/HOME", 20_000, "in")], rohans: true)
         let alone = try await pick("NEFT CR/MEERA TESTKU/HOME", "Transfer")
         XCTAssertEqual(alone, 1, "Rohan's tenant's row stays as it was")
@@ -312,11 +330,46 @@ final class OnePickTests: XCTestCase {
         XCTAssertEqual(named, 1, "Rohan's tenant's row prints HOME only after his own name")
         rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
         XCTAssertEqual(rules.map(\.pattern), ["HOME"])
+        let own = try await saved("UPI/CR/meeratestkumar@okaxis/GARDEN", on: "2027-06-10")
+        let handle = try await engine.setCategory(transaction: try XCTUnwrap(own), category: "Transfer", rememberSimilar: true)
+        XCTAssertEqual(handle, 1, "her tenant's row worded the same way stays as it was")
         try await read([("2027-07-03", "NEFT CR/ROHAN TESTKU/HOME", 20_000, "in")], rohans: true)
         try await shows([("NEFT CR/ROHAN TESTKU/HOME", "2027-06-03", "Other income", "guess"),
-                         ("NEFT CR/ROHAN TESTKU/HOME", "2027-07-03", "Other income", "guess")])
+                         ("NEFT CR/ROHAN TESTKU/HOME", "2027-07-03", "Other income", "guess"),
+                         ("UPI/CR/meeratestkumar@okaxis/GARDEN", "2027-06-11", "Other income", "guess")])
+        rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
+        XCTAssertEqual(rules.map(\.pattern), ["HOME"])
         let marked = try await store.transactions(person: nil).filter(\.isTransfer).map(\.date).sorted()
-        XCTAssertEqual(marked, ["2027-06-02", "2027-06-09"])
+        XCTAssertEqual(marked, ["2027-06-02", "2027-06-09", "2027-06-10"])
+        let june = try await total("Other income", "in", "2027-06")
+        XCTAssertEqual(june, 40_000, "Rohan's tenant and Meera's tenant")
+        let july = try await total("Other income", "in", "2027-07")
+        XCTAssertEqual(july, 20_000)
+    }
+
+    /// Check 11: "Meera's June statement prints her name first on a row whose only other word is a note (made up: KITTY),
+    /// and Rohan's prints his name first on his tenant's row with the same note. Harsh files Meera's row as a fixed deposit
+    /// that matured: only her row changes and nothing is remembered. Then he files a row of Meera's that names KITTY first
+    /// as a fixed deposit: Rohan's tenant's row keeps counting as his income, in June and in July's statement read later."
+    /// Added in review round 2 of pull request 158 (finding 2: the fixed-deposit half of the round 1 fix had no test).
+    func testADepositPickOnARowThatShowsTheHoldersNameFirstChangesThatRowAlone() async throws {
+        try await read([("2027-06-02", "NEFT CR/MEERA TESTKU/KITTY", 30_000, "in"),
+                        ("2027-06-09", "IMPS/KITTY/MAY", 40_000, "in")])
+        try await read([("2027-06-03", "NEFT CR/ROHAN TESTKU/KITTY", 20_000, "in")], rohans: true)
+        let alone = try await pick("NEFT CR/MEERA TESTKU/KITTY", Categorizer.fixedDeposit)
+        XCTAssertEqual(alone, 1, "Rohan's tenant's row stays as it was")
+        var rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
+        XCTAssertEqual(rules.map(\.pattern), [], "nothing is remembered from a note after Meera's own name")
+
+        let named = try await pick("IMPS/KITTY/MAY", Categorizer.fixedDeposit)
+        XCTAssertEqual(named, 1, "Rohan's tenant's row prints KITTY only after his own name")
+        rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
+        XCTAssertEqual(rules.map(\.pattern), ["KITTY"])
+        try await read([("2027-07-03", "NEFT CR/ROHAN TESTKU/KITTY", 20_000, "in")], rohans: true)
+        try await shows([("NEFT CR/ROHAN TESTKU/KITTY", "2027-06-03", "Other income", "guess"),
+                         ("NEFT CR/ROHAN TESTKU/KITTY", "2027-07-03", "Other income", "guess"),
+                         ("NEFT CR/MEERA TESTKU/KITTY", "2027-06-02", Categorizer.fixedDeposit, "you"),
+                         ("IMPS/KITTY/MAY", "2027-06-09", Categorizer.fixedDeposit, "you")])
         let june = try await total("Other income", "in", "2027-06")
         XCTAssertEqual(june, 20_000)
         let july = try await total("Other income", "in", "2027-07")
