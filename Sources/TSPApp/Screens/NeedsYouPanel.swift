@@ -49,6 +49,7 @@ struct NeedsCard: View {
         case .newsFailed: ("alert", .coral)
         case .lookAgain: ("cal", .lime)
         case .owner: ("people", .lime)
+        case .unsorted: ("question", .lime)
         case .pausedMonth, .pausedDay: ("spark", .coral)
         }
     }
@@ -145,6 +146,8 @@ struct NeedsCard: View {
             if item.table == "properties" {
                 Button("Shared") { app.screen = .properties; app.openProperty = item.refId }.buttonStyle(.smallPlain)
             }
+        case .unsorted:
+            Button("Pick for each") { app.sheet = .unsorted }.buttonStyle(.smallInk)
         case .pausedDay:
             Button("Carry on today") {
                 app.perform("The assistant carries on today") { try await Spending(db: app.engine.db).carryOnToday() }

@@ -2,7 +2,7 @@ import Foundation
 
 /// One item on the "Needs you" list.
 public struct NeedsYou: Identifiable, Hashable, Sendable {
-    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured, spending, pausedMonth, pausedDay, newsBrief, newsItem, newsFailed, lookAgain, owner }
+    public enum Kind: String, Sendable { case notSure, locked, failed, mailbox, sender, prices, key, backup, people, matured, spending, pausedMonth, pausedDay, newsBrief, newsItem, newsFailed, lookAgain, owner, unsorted }
     public var id: String
     public var kind: Kind
     public var title: String
@@ -377,6 +377,12 @@ public final class Engine: @unchecked Sendable {
         return changed
     }
 
+    /// What the category menu says once a pick is saved: how many rows it changed, since rows from the same place change
+    /// with it only when there are any (a home-services company's six rows, or a stall's one).
+    public static func categorySaved(changed: Int) -> String {
+        changed <= 1 ? "Saved." : "Saved. \(changed - 1) more \(changed == 2 ? "row" : "rows") from the same place changed too."
+    }
+
     /// The transactions a category change touches: these, and with `rememberSimilar` the others from the same places
     /// going the same way that Harsh hasn't set himself. The candidates are read once for each direction, so a change to
     /// many transactions doesn't read them all again for each one. The assistant counts these before changing many.
@@ -497,6 +503,42 @@ public final class Engine: @unchecked Sendable {
 
     // MARK: - Needs you
 
+    /// Bank rows TSP couldn't tell from the bank's words: no word rule and nothing Harsh picked matched, or the words point
+    /// two ways (`Categorizer.unclearAroundADeposit`), so the category is a guess ("Other" or "Other income") and the row
+    /// counts there. A family transfer or a deposit's own money is
+    /// never one of them. A row leaves the list once Harsh picks its category, or a pick for a row from the same place
+    /// reaches it. Newest first, as the account pages list rows.
+    public func unsortedRows(limit: Int = 500) async throws -> [BankTransaction] {
+        try await db.rows(BankTransaction.self, """
+        select t.id, t.account_id, t.date, t.description, t.amount, t.direction, t.balance_after, t.ref, t.category,
+               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id, t.note
+        from transactions t join accounts a on a.id = t.account_id
+        where t.category_by = 'guess' and not t.is_transfer
+        order by t.date desc, t.id desc
+        limit $1
+        """, [.int(limit)])
+    }
+
+    /// How many bank rows `unsortedRows` holds in all, money out and money in.
+    public func unsortedCount() async throws -> (out: Int, incoming: Int) {
+        struct Count: Decodable { let direction: String; let n: Int }
+        let counts = try await db.rows(Count.self, """
+        select direction, count(*)::int as n from transactions where category_by = 'guess' and not is_transfer group by direction
+        """)
+        return (counts.filter { $0.direction == "out" }.map(\.n).reduce(0, +), counts.filter { $0.direction == "in" }.map(\.n).reduce(0, +))
+    }
+
+    /// The Needs-you card for the bank rows TSP couldn't sort, worded for Harsh, or nil when there are none.
+    static func unsortedCard(out: Int, in incoming: Int) -> NeedsYou? {
+        let n = out + incoming
+        guard n > 0 else { return nil }
+        // The card shows two short lines, so its words say only where the rows count meanwhile; the list it opens says why.
+        let place = incoming == 0 ? "Other" : out == 0 ? "Other income" : "Other and Other income"
+        return .init(id: "unsorted", kind: .unsorted,
+                     title: n == 1 ? "What was this bank row?" : "What were these \(n) bank rows?",
+                     detail: "Until you pick, \(n == 1 ? "it counts" : "they count") under \(place).", refId: nil)
+    }
+
     public func needsYou() async -> [NeedsYou] {
         var items: [NeedsYou] = []
         let people = (try? await store.people()) ?? []
@@ -518,6 +560,9 @@ public final class Engine: @unchecked Sendable {
         for u in (try? await Ownership.unowned(db)) ?? [] {
             items.append(.init(id: "owner-\(u.table)-\(u.id)", kind: .owner, title: "Who owns this?", detail: u.words, refId: u.id, table: u.table))
         }
+        // A bank row TSP couldn't tell from the bank's words asks here until Harsh picks what it was (Harsh, 14 December
+        // 2026: "We can just keep using that list so that TSP can send any other doubts or confusions it may have.").
+        if let n = try? await unsortedCount(), let card = Self.unsortedCard(out: n.out, in: n.incoming) { items.append(card) }
         for m in (try? await store.mailboxes()) ?? [] where ["reconnect", "choose", "error"].contains(m.status) {
             let title = m.status == "choose" ? "Pick money senders" : (m.status == "reconnect" ? "Sign in again" : "Mailbox problem")
             items.append(.init(id: "mb\(m.id)", kind: .mailbox, title: title, detail: m.address, refId: m.id))

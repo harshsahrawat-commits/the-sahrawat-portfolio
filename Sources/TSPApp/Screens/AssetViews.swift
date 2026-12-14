@@ -101,6 +101,9 @@ struct TransactionList: View {
     @EnvironmentObject var app: AppState
     let transactions: [BankTransaction]
     var showCategoryMenu = true
+    /// Every word of each description, on as many lines as it takes: in the list of rows TSP couldn't sort, the bank's
+    /// words are all Harsh has to go on, and a long bank code can fill a line before the name.
+    var wholeDescription = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -113,7 +116,9 @@ struct TransactionList: View {
                     // shows on a narrow window, though at its narrowest, with the Ask panel open, a long bank code can
                     // still fill both lines before the name. Harsh's label and note, if any, go under it.
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
+                        Text(t.description).font(.tsp(13, 600))
+                            .lineLimit(wholeDescription ? nil : showCategoryMenu && t.category == "Transfer" ? 2 : 1)
+                            .fixedSize(horizontal: false, vertical: wholeDescription)
                         // The label and its button sit under the description, so a family transfer's row keeps its
                         // width for the other person's name, and a long label shortens rather than widening the page
                         // (screen check of PR 156). Labels are given and changed only in Everyone's view (Harsh,
@@ -314,8 +319,9 @@ struct CategoryMenu: View {
         Menu {
             ForEach(options, id: \.self) { c in
                 Button(Categorizer.shown(c, direction: transaction.direction) ?? c) {
-                    app.perform("Saved. Similar ones changed too.") {
-                        _ = try await app.engine.setCategory(transaction: transaction, category: c, rememberSimilar: true)
+                    app.perform {
+                        let changed = try await app.engine.setCategory(transaction: transaction, category: c, rememberSimilar: true)
+                        app.show(Engine.categorySaved(changed: changed))
                     }
                 }
             }
