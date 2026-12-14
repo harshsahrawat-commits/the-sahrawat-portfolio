@@ -88,9 +88,28 @@ public struct Categorizer: Sendable {
         return parts.first ?? ""
     }
 
-    /// Tax, a charge or a penalty on a deposit is money spent, not the deposit moving, so the deposit words never take a
-    /// row going out that holds one of these ("TDS ON FIXED DEPOSIT INTEREST", "FD PREMAT CLOSURE PENALTY").
-    static let spentOnADeposit: Set<String> = ["TDS", "TAX", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST"]
+    /// A row that only mentions a deposit is not the deposit moving: the words that say what the money was win over the
+    /// deposit words. Going out, tax, a charge or a penalty on a deposit, a loan or an overdraft against one, or interest
+    /// on one is money spent ("TDS ON FIXED DEPOSIT INTEREST", "FD PREMAT CLOSURE PENALTY", "LOAN AGAINST FIXED DEPOSIT
+    /// EMI"); "TAX" counts only when "SAVER" or "SAVING" isn't beside it, because a tax-saver deposit is a deposit
+    /// ("TRF TO TAX SAVER FIXED DEPOSIT"). Coming in, the interest a deposit pays is Interest unless the deposit is closing
+    /// too ("INT PAID ON TERM DEPOSIT", "STDR INTEREST"; but "FD CLOSURE PROCEEDS INCL INTEREST" is the deposit coming back).
+    /// Review of the fixed-deposit pull request, round 1.
+    static let spentOnADeposit: Set<String> = ["TDS", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST",
+                                               "LOAN", "EMI", "OD", "OVERDRAFT", "INT", "INTT", "INTEREST"]
+    static let taxSaver: Set<String> = ["SAVER", "SAVING", "SAVINGS"]
+    static let depositInterest: Set<String> = ["INT", "INTT", "INTEREST"]
+    static let depositClosing = ["CLOS", "MATUR", "PREMAT", "PROCEEDS", "LIQUIDAT", "REDEMPTION", "REDEEM"]
+
+    /// Money in that holds the deposit words but is the interest the deposit pays, not the deposit coming back.
+    static func interestOnADeposit(_ words: Set<String>) -> Bool {
+        !words.isDisjoint(with: depositInterest) && !words.contains { w in depositClosing.contains { w.hasPrefix($0) } }
+    }
+
+    /// Money out that holds the deposit words but was spent: tax, a charge, a loan, an overdraft or interest.
+    static func spentAroundADeposit(_ words: Set<String>) -> Bool {
+        !words.isDisjoint(with: spentOnADeposit) || (words.contains("TAX") && words.isDisjoint(with: taxSaver))
+    }
 
     /// `holder`: the account holder's name. Banks print it on rows from anyone ("NEFT CR/ROHAN TESTKU/MADE UP TENANT"), so
     /// Harsh's remembered "Transfer" or "Fixed deposit", which take a row out of Spending and Income, is never taken from a
@@ -112,8 +131,13 @@ public struct Categorizer: Sendable {
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
         let words = Set(upper.split(whereSeparator: { !$0.isLetter }).map(String.init))
         for entry in Self.builtIn where entry.direction == nil || entry.direction == direction {
-            if entry.category == Self.fixedDeposit, direction == "out", !words.isDisjoint(with: Self.spentOnADeposit) { continue }
-            if entry.words.contains(where: { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) }) { return (entry.category, "rule") }
+            guard entry.words.contains(where: { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) }) else { continue }
+            if entry.category == Self.fixedDeposit {
+                if direction == "in", Self.interestOnADeposit(words) { return ("Interest", "rule") }
+                // Money spent around a deposit goes on to the other words below ("LOAN AGAINST FIXED DEPOSIT EMI" is a loan).
+                if direction == "out", Self.spentAroundADeposit(words) { continue }
+            }
+            return (entry.category, "rule")
         }
         return (direction == "in" ? "Other income" : "Other", "guess")
     }

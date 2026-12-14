@@ -77,7 +77,8 @@ final class FixedDepositTests: XCTestCase {
     /// neither her Spending nor the family's"; a sweep into a deposit stays a family transfer; the assistant's monthly
     /// totals leave FD rows out too. SBI's own words ("FUNDING OF FD", "STDR") are the ones the family's statements print
     /// (counted on the Mac, 14 December 2026); its "DEP TFR" on money in from anyone, and the letters FD inside a payment
-    /// code, are not a deposit.
+    /// code, are not a deposit. The "DEP TFR" row names no kind of income, so only "DEP" could take it out of Income
+    /// (review round 1: a row holding "RENT" was decided by "Rent received" first and could not show that).
     func testOpeningAFixedDepositCountsInNeitherMeerasSpendingNorTheFamilys() async throws {
         try await read([("2026-12-02", "FUNDING OF FD 0012", 50_000, "out"),
                         ("2026-12-03", "TO STDR/MADE UP BRANCH", 20_000, "out"),
@@ -85,12 +86,12 @@ final class FixedDepositTests: XCTestCase {
                         ("2026-12-05", "AUTO SWEEP TO FD", 5_000, "out"),
                         ("2026-12-06", "UPI/DR/MADEUPFD/MADE UP SHOP", 300, "out"),
                         ("2026-12-07", "POS MADE UP GROCERY STORE", 1_500, "out"),
-                        ("2026-12-08", "DEP TFR NEFT MADE UP TENANT RENT", 12_000, "in")])
+                        ("2026-12-08", "DEP TFR NEFT MADE UP PAYER", 12_000, "in")])
         try await shows(["FUNDING OF FD 0012": ("Fixed deposit opened", false), "TO STDR/MADE UP BRANCH": ("Fixed deposit opened", false),
                          "TRF TO FD 0013": ("Fixed deposit opened", false),
                          "AUTO SWEEP TO FD": ("Transferred money between family members", false),
                          "UPI/DR/MADEUPFD/MADE UP SHOP": ("Other", true), "POS MADE UP GROCERY STORE": ("Groceries", true),
-                         "DEP TFR NEFT MADE UP TENANT RENT": ("Rent received", true)])
+                         "DEP TFR NEFT MADE UP PAYER": ("Other income", true)])
         try await adds("out", "2026-12", to: 1_800)
         try await adds("in", "2026-12", to: 12_000)
     }
@@ -168,6 +169,52 @@ final class FixedDepositTests: XCTestCase {
                          "RD MATURITY PROCEEDS 0014": ("Other income", true)])
         try await adds("out", "2027-02", to: 150)
         try await adds("in", "2027-02", to: 12_400)
+    }
+
+    /// "A row that only mentions a deposit counts as what the money was": the interest a deposit pays stays Income under
+    /// Interest however the bank words it, a deposit closing with its interest is the deposit coming back, and a loan, an
+    /// overdraft, interest or tax charged against a deposit stays Spending. A tax-saver deposit is still a deposit. Check 3
+    /// (a deposit's interest stays income) and Harsh's "it is not a spending ... when an FD matures, it is not an income"
+    /// (14 December 2026), which names only the deposit itself moving. Review round 1.
+    func testARowThatOnlyMentionsADepositCountsAsWhatTheMoneyWas() async throws {
+        try await read([("2027-05-02", "INT PAID ON TERM DEPOSIT 0013", 100, "in"),
+                        ("2027-05-02", "BY INT ON STDR 0012", 200, "in"),
+                        ("2027-05-02", "INT. ON FIXED DEPOSIT 0013", 300, "in"),
+                        ("2027-05-02", "INTT PD ON TERM DEPOSIT", 400, "in"),
+                        ("2027-05-02", "STDR INTEREST 0013", 500, "in"),
+                        ("2027-05-03", "FD CLOSURE INT 0012", 10_000, "in"),
+                        ("2027-05-03", "TERM DEPOSIT MATURED WITH INTEREST 0013", 20_000, "in"),
+                        ("2027-05-03", "FD PREMAT INT 0014", 30_000, "in"),
+                        ("2027-05-03", "FD PROCEEDS WITH INTEREST 0015", 40_000, "in"),
+                        ("2027-05-04", "LOAN AGAINST FIXED DEPOSIT 0012", 1_000, "out"),
+                        ("2027-05-04", "TERM DEPOSIT EMI 0013", 2_000, "out"),
+                        ("2027-05-04", "LOAN AGAINST FIXED DEPOSIT EMI", 90, "out"),
+                        ("2027-05-05", "OD AGAINST FIXED DEPOSIT 0014", 3_000, "out"),
+                        ("2027-05-05", "OD AGAINST FIXED DEPOSIT INTEREST", 80, "out"),
+                        ("2027-05-05", "OVERDRAFT ON TERM DEPOSIT 0015", 4_000, "out"),
+                        ("2027-05-05", "INT DR FIXED DEPOSIT 0016", 50, "out"),
+                        ("2027-05-05", "INTT DR TERM DEPOSIT 0019", 40, "out"),
+                        ("2027-05-05", "INTEREST ON FIXED DEPOSIT LIEN 0017", 60, "out"),
+                        ("2027-05-05", "TAX ON FIXED DEPOSIT 0018", 70, "out"),
+                        ("2027-05-06", "TRF TO TAX SAVER FIXED DEPOSIT 0012", 50_000, "out"),
+                        ("2027-05-06", "TRF TO FD TAX SAVER 0013", 60_000, "out")])
+        try await shows(["INT PAID ON TERM DEPOSIT 0013": ("Interest", true), "BY INT ON STDR 0012": ("Interest", true),
+                         "INT. ON FIXED DEPOSIT 0013": ("Interest", true), "INTT PD ON TERM DEPOSIT": ("Interest", true),
+                         "STDR INTEREST 0013": ("Interest", true),
+                         "FD CLOSURE INT 0012": ("Fixed deposit matured", false),
+                         "TERM DEPOSIT MATURED WITH INTEREST 0013": ("Fixed deposit matured", false),
+                         "FD PREMAT INT 0014": ("Fixed deposit matured", false),
+                         "FD PROCEEDS WITH INTEREST 0015": ("Fixed deposit matured", false),
+                         "LOAN AGAINST FIXED DEPOSIT 0012": ("Loan payments", true), "TERM DEPOSIT EMI 0013": ("Loan payments", true),
+                         "LOAN AGAINST FIXED DEPOSIT EMI": ("Loan payments", true),
+                         "OD AGAINST FIXED DEPOSIT 0014": ("Other", true), "OD AGAINST FIXED DEPOSIT INTEREST": ("Other", true),
+                         "OVERDRAFT ON TERM DEPOSIT 0015": ("Other", true), "INT DR FIXED DEPOSIT 0016": ("Other", true),
+                         "INTT DR TERM DEPOSIT 0019": ("Other", true), "INTEREST ON FIXED DEPOSIT LIEN 0017": ("Other", true),
+                         "TAX ON FIXED DEPOSIT 0018": ("Other", true),
+                         "TRF TO TAX SAVER FIXED DEPOSIT 0012": ("Fixed deposit opened", false),
+                         "TRF TO FD TAX SAVER 0013": ("Fixed deposit opened", false)])
+        try await adds("in", "2027-05", to: 1_500)
+        try await adds("out", "2027-05", to: 10_390)
     }
 
     /// "A remembered "Fixed deposit" never comes from Meera's own name, or from words found inside another row": banks print
