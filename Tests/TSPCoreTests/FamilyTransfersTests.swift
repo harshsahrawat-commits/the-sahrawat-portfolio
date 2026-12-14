@@ -342,6 +342,47 @@ final class FamilyTransfersTests: XCTestCase {
         try await adds("out", "2026-12", mother, to: 1_000)
     }
 
+    /// "The words in their usual forms still count": "OWN ACCOUNTS", "SELF TRANSFERRED", a number stuck to a word
+    /// ("SELF TRANSFER123", "AUTOSWEEP001234"), and the shorter forms banks print ("OWN A/C", "SELFTRF") are transfers, as
+    /// they were before the words had to be whole (self-check of the pull request for issue #130).
+    func testTransferWordsInTheirUsualFormsStillCount() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "NEFT/TRANSFER BETWEEN OWN ACCOUNTS", 50_000, "out"),
+            ("2026-12-04", "IMPS/SELF TRANSFERRED", 9_000, "out"),
+            ("2026-12-05", "SELF TRANSFER123", 8_000, "out"),
+            ("2026-12-06", "AUTOSWEEP001234", 20_000, "out"),
+            ("2026-12-07", "IMPS/OWN A/C 1234", 7_000, "out"),
+            ("2026-12-08", "UPI/SELFTRF/99", 6_000, "out"),
+            ("2026-12-09", "POS MADE UP GROCERY STORE", 1_500, "out"),
+        ])
+        try await marks(["NEFT/TRANSFER BETWEEN OWN ACCOUNTS": true, "IMPS/SELF TRANSFERRED": true, "SELF TRANSFER123": true,
+                         "AUTOSWEEP001234": true, "IMPS/OWN A/C 1234": true, "UPI/SELFTRF/99": true,
+                         "POS MADE UP GROCERY STORE": false])
+        try await adds("out", "2026-12", mother, to: 1_500)
+    }
+
+    /// "A payee whose name starts with SELF or holds SWEEP stays spending": "PAID TO SELF DRIVE CARS", "PAID TO SELF
+    /// STORAGE HUB", "CLEANSWEEP SERVICES" and "CLEAN SWEEP FACILITY" are payments to businesses; "NEFT TO SELF", "TO
+    /// SELF A/C", "TO SELF" before a bank's word or a number, and a sweep beside a bank's word stay transfers (the same
+    /// mistake as issue #130, found in the self-check).
+    func testAPayeeWhoseNameStartsWithSelfOrHoldsSweepStaysSpending() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "UPI/PAID TO SELF DRIVE CARS", 3_000, "out"),
+            ("2026-12-04", "UPI/PAID TO SELF STORAGE HUB", 1_500, "out"),
+            ("2026-12-05", "UPI/CLEANSWEEP SERVICES/HOME", 2_500, "out"),
+            ("2026-12-06", "UPI/CLEAN SWEEP FACILITY", 500, "out"),
+            ("2026-12-07", "NEFT TO SELF", 10_000, "out"),
+            ("2026-12-08", "TRF TO SELF A/C 1234", 4_000, "out"),
+            ("2026-12-09", "IMPS TO SELF SBIN 4455", 3_500, "out"),
+            ("2026-12-10", "SWEEP IN FROM FD", 25_000, "in"),
+        ])
+        try await marks(["UPI/PAID TO SELF DRIVE CARS": false, "UPI/PAID TO SELF STORAGE HUB": false,
+                         "UPI/CLEANSWEEP SERVICES/HOME": false, "UPI/CLEAN SWEEP FACILITY": false,
+                         "NEFT TO SELF": true, "TRF TO SELF A/C 1234": true, "IMPS TO SELF SBIN 4455": true, "SWEEP IN FROM FD": true])
+        try await adds("out", "2026-12", mother, to: 7_500)
+        try await adds("in", "2026-12", mother, to: 0)
+    }
+
     /// "One X before an account's last four digits is not its number": "UPI/TAX1111" is not the sister's account.
     func testOneXBeforeFourDigitsIsNotAnAccountNumber() async throws {
         try await addAccounts()
