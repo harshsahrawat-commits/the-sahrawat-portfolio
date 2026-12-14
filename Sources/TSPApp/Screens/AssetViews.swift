@@ -111,10 +111,13 @@ struct TransactionList: View {
                     if t.notSure { NotSureBadge() }
                     // A family transfer's label takes two lines, so its description may too: about half as much again
                     // shows on a narrow window, though at its narrowest, with the Ask panel open, a long bank code can
-                    // still fill both lines before the name.
-                    Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // still fill both lines before the name. Harsh's note, if any, goes under it.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
+                        if let note = t.note { Text(note).font(.small).foregroundStyle(Color.muted).lineLimit(2) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
+                    if ((t.isTransfer || t.category == "Transfer") && t.category != "Fixed deposit") || t.note != nil { TransferNoteButton(transaction: t) }
                     if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = Categorizer.shown(t.category, direction: t.direction) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
                         .font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
@@ -123,6 +126,75 @@ struct TransactionList: View {
                 }
             }
         }
+    }
+}
+
+/// Harsh's own short note on money moved between family members, such as what it was for (Harsh, 13 December 2026:
+/// "I also want an option in TSP where I could write a brief or a short description about any money that is transferred
+/// among family members"). Saving it is one change in History; an empty note takes it away.
+struct TransferNoteButton: View {
+    @EnvironmentObject var app: AppState
+    let transaction: BankTransaction
+    @State private var open = false
+    @State private var text = ""
+
+    var body: some View {
+        Button {
+            text = transaction.note ?? ""
+            open = true
+        } label: {
+            Text(transaction.note == nil ? "Add note" : "Edit note").font(.tsp(11.5, 800))
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+                .foregroundStyle(Color.ink)
+        }
+        .buttonStyle(.plain)
+        .hoverable(.item)
+        .fixedSize()
+        .help("A short note on this money moved between family members")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            let long = text.trimmingCharacters(in: .whitespacesAndNewlines).count > Store.noteLimit
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Note on this family transfer").font(.bodyStrong)
+                // Wraps rather than cuts short when the too-long warning takes room (screen check of PR 153).
+                Text("What was this money for? Leave it empty to take the note away.").font(.small).foregroundStyle(Color.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                // The cursor starts in the field, so typing goes into the note, not the side menu's search (screen check).
+                FocusedField(placeholder: "For example: share of the house rent", text: $text)
+                if long { Text("Keep it to \(Store.noteLimit) letters or fewer.").font(.small).padding(8).outlined(10, fill: .coral) }
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button("Cancel") { open = false }.buttonStyle(.smallPlain)
+                    Button("Save") {
+                        let id = transaction.id, note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        open = false
+                        guard note != (transaction.note ?? "") else { return }   // nothing changed
+                        app.perform(note.isEmpty ? "Note taken away." : "Note saved.") {
+                            try await app.store.setTransferNote(id, note: note)
+                        }
+                    }
+                    .buttonStyle(.smallPrimary)
+                    .disabled(long)
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16).frame(width: 340)
+        }
+    }
+}
+
+/// A text field that takes the cursor as soon as it shows, for a small pop-up box. The cursor is set from inside the box:
+/// set from the button that opens it, it has no effect, and it is set a moment after the field shows, once the box can
+/// take it (screen check of PR 153).
+struct FocusedField: View {
+    let placeholder: String
+    @Binding var text: String
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        TSPTextField(placeholder: placeholder, text: $text)
+            .focused($typing)
+            .onAppear { DispatchQueue.main.async { typing = true } }
     }
 }
 
