@@ -305,6 +305,154 @@ final class FamilyTransfersTests: XCTestCase {
         try await adds("out", "2026-12", mother, to: 0)
     }
 
+    /// Check 5: ""UPI/RAMU SWEEPER" and "PAID TO SELF HELP GROUP" stay spending; "AUTO SWEEP" and "SELF TRANSFER" are
+    /// transfers" (issue #130), when the statement is read and after the check that follows.
+    func testTransferWordsCountOnlyAsWholeWords() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "UPI/RAMU SWEEPER/CLEANING", 2_000, "out"),
+            ("2026-12-04", "UPI/PAID TO SELF HELP GROUP", 700, "out"),
+            ("2026-12-05", "AUTO SWEEP TO FD", 50_000, "out"),
+            ("2026-12-06", "SELF TRANSFER TO OWN ACCOUNT", 9_000, "out"),
+        ])
+        try await marks(["UPI/RAMU SWEEPER/CLEANING": false, "UPI/PAID TO SELF HELP GROUP": false,
+                         "AUTO SWEEP TO FD": true, "SELF TRANSFER TO OWN ACCOUNT": true])
+        for words in ["AUTO SWEEP TO FD", "SELF TRANSFER TO OWN ACCOUNT"] {
+            let v20 = try await saved(words)?.category
+            XCTAssertEqual(v20, "Transfer", words)
+        }
+        try await adds("out", "2026-12", mother, to: 2_700)
+        XCTAssertFalse(Importer.looksLikeTransfer("UPI/RAMU SWEEPER/CLEANING"))
+        XCTAssertFalse(Importer.looksLikeTransfer("UPI/PAID TO SELF HELP GROUP"))
+        XCTAssertTrue(Importer.looksLikeTransfer("AUTO SWEEP"))
+        XCTAssertTrue(Importer.looksLikeTransfer("IMPS-SELF TRANSFER-123"))
+        XCTAssertTrue(Importer.looksLikeTransfer("TRF TO OWN A/C"))
+    }
+
+    /// "Self and sweep words run together still count": "AUTOSWEEP", "SWEEPOUT" and "IMPS/SELFTRANSFER" are transfers;
+    /// "SWEEPERS" is not.
+    func testTransferWordsRunTogetherStillCount() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "AUTOSWEEP TO TD 1234", 50_000, "out"),
+            ("2026-12-04", "SWEEPOUT TO FD", 20_000, "out"),
+            ("2026-12-05", "IMPS/SELFTRANSFER/123", 9_000, "out"),
+            ("2026-12-06", "UPI/MADE UP SWEEPERS/CLEANING", 1_000, "out"),
+        ])
+        try await marks(["AUTOSWEEP TO TD 1234": true, "SWEEPOUT TO FD": true, "IMPS/SELFTRANSFER/123": true,
+                         "UPI/MADE UP SWEEPERS/CLEANING": false])
+        try await adds("out", "2026-12", mother, to: 1_000)
+    }
+
+    /// "The words in their usual forms still count": "OWN ACCOUNTS", "SELF TRANSFERRED", a number stuck to a word
+    /// ("SELF TRANSFER123", "AUTOSWEEP001234"), and the shorter forms banks print ("OWN A/C", "SELFTRF") are transfers, as
+    /// they were before the words had to be whole (self-check of the pull request for issue #130).
+    func testTransferWordsInTheirUsualFormsStillCount() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "NEFT/TRANSFER BETWEEN OWN ACCOUNTS", 50_000, "out"),
+            ("2026-12-04", "IMPS/SELF TRANSFERRED", 9_000, "out"),
+            ("2026-12-05", "SELF TRANSFER123", 8_000, "out"),
+            ("2026-12-06", "AUTOSWEEP001234", 20_000, "out"),
+            ("2026-12-07", "IMPS/OWN A/C 1234", 7_000, "out"),
+            ("2026-12-08", "UPI/SELFTRF/99", 6_000, "out"),
+            ("2026-12-09", "POS MADE UP GROCERY STORE", 1_500, "out"),
+        ])
+        try await marks(["NEFT/TRANSFER BETWEEN OWN ACCOUNTS": true, "IMPS/SELF TRANSFERRED": true, "SELF TRANSFER123": true,
+                         "AUTOSWEEP001234": true, "IMPS/OWN A/C 1234": true, "UPI/SELFTRF/99": true,
+                         "POS MADE UP GROCERY STORE": false])
+        try await adds("out", "2026-12", mother, to: 1_500)
+    }
+
+    /// "A payee whose name starts with SELF or holds SWEEP stays spending": "PAID TO SELF DRIVE CARS", "PAID TO SELF
+    /// STORAGE HUB", "PAID TO SELF-HELP GROUP", "CLEANSWEEP SERVICES", "CLEAN SWEEP FACILITY" and "SWEEP SMART" (after a
+    /// reference number, "DR" or "TO") are payments to businesses; "NEFT TO SELF", "TO SELF A/C", "TO SELF" before a bank's
+    /// word or a number, and a sweep before a bank's word stay transfers (the same mistake as issue #130, found in the
+    /// self-check and in review round 1).
+    func testAPayeeWhoseNameStartsWithSelfOrHoldsSweepStaysSpending() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "UPI/PAID TO SELF DRIVE CARS", 3_000, "out"),
+            ("2026-12-04", "UPI/PAID TO SELF STORAGE HUB", 1_500, "out"),
+            ("2026-12-05", "UPI/CLEANSWEEP SERVICES/HOME", 2_500, "out"),
+            ("2026-12-06", "UPI/CLEAN SWEEP FACILITY", 500, "out"),
+            ("2026-12-07", "NEFT TO SELF", 10_000, "out"),
+            ("2026-12-08", "TRF TO SELF A/C 1234", 4_000, "out"),
+            ("2026-12-09", "IMPS TO SELF SBIN 4455", 3_500, "out"),
+            ("2026-12-10", "SWEEP IN FROM FD", 25_000, "in"),
+            ("2026-12-11", "TO TRANSFER-UPI/DR/412345678901/SWEEP SMART/YESB/Cleaning", 1_200, "out"),
+            ("2026-12-12", "UPI/PAID TO SWEEP SMART", 800, "out"),
+            ("2026-12-13", "UPI/PAID TO SELF-HELP GROUP", 300, "out"),
+        ])
+        try await marks(["UPI/PAID TO SELF DRIVE CARS": false, "UPI/PAID TO SELF STORAGE HUB": false,
+                         "UPI/CLEANSWEEP SERVICES/HOME": false, "UPI/CLEAN SWEEP FACILITY": false,
+                         "TO TRANSFER-UPI/DR/412345678901/SWEEP SMART/YESB/Cleaning": false, "UPI/PAID TO SWEEP SMART": false,
+                         "UPI/PAID TO SELF-HELP GROUP": false,
+                         "NEFT TO SELF": true, "TRF TO SELF A/C 1234": true, "IMPS TO SELF SBIN 4455": true, "SWEEP IN FROM FD": true])
+        try await adds("out", "2026-12", mother, to: 9_800)
+        try await adds("in", "2026-12", mother, to: 0)
+    }
+
+    /// "A move to the holder's own account counts whatever the bank prints after TO SELF": a masked number, an account or
+    /// deposit word, a bank's branch code, or nothing more in that part of the row (a UPI id or the holder's own name comes
+    /// after the "/"); and a sweep with TRANSFER after it or REVERSE before it. Each was a transfer before the words had to
+    /// be whole (review of the pull request for issue #130, round 1).
+    func testAMoveToTheHoldersOwnAccountCountsWhateverFollowsToSelf() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "IMPS TO SELF XXXXXX1234", 5_000, "out"),
+            ("2026-12-04", "NEFT TO SELF ACCT 1234", 6_000, "out"),
+            ("2026-12-05", "TRF TO SELF FD 1234", 50_000, "out"),
+            ("2026-12-06", "IMPS TO SELF ICIC0001234", 7_000, "out"),
+            ("2026-12-07", "UPI/412345678901/TO SELF/meera@okicici/ICICI", 8_000, "out"),
+            ("2026-12-08", "IMPS/TO SELF/MEERA TESTKUMAR", 9_000, "out"),
+            ("2026-12-09", "SWEEP TRANSFER TO FD 0012", 25_000, "out"),
+            ("2026-12-10", "REVERSE SWEEP", 25_000, "in"),
+            ("2026-12-11", "POS MADE UP GROCERY STORE", 1_500, "out"),
+        ])
+        try await marks(["IMPS TO SELF XXXXXX1234": true, "NEFT TO SELF ACCT 1234": true, "TRF TO SELF FD 1234": true,
+                         "IMPS TO SELF ICIC0001234": true, "UPI/412345678901/TO SELF/meera@okicici/ICICI": true,
+                         "IMPS/TO SELF/MEERA TESTKUMAR": true, "SWEEP TRANSFER TO FD 0012": true, "REVERSE SWEEP": true,
+                         "POS MADE UP GROCERY STORE": false])
+        try await adds("out", "2026-12", mother, to: 1_500)
+        try await adds("in", "2026-12", mother, to: 0)
+    }
+
+    /// "Each way of writing the words that the pull request names has a row of its own": "TO SELF" before a number or an
+    /// account word ("SAVINGS" too), a number after "SWEEP", "OWNAC", "TOSELF", "OWNACCOUNT", "SWEEPIN" and "SWEEPTRF" run
+    /// together, "A/C" with a space, a number or a mask after it, each of the marks a bank divides a row with ("/", "*",
+    /// "|", ":", a backslash), and the words joined by a dash ("TO-SELF", "SELF-TRANSFER"), which Harsh counts as the same
+    /// words (13 December 2026: "Yes that's okay"). Each row is the only one that a slip in its own rule would turn back
+    /// into spending (review rounds 1 and 2).
+    func testEachWayOfWritingTheTransferWordsHasItsOwnRow() async throws {
+        try await read(mother, ref: "000033334444", [
+            ("2026-12-03", "NEFT TO SELF 1234", 1_000, "out"),
+            ("2026-12-04", "NEFT TO SELF ACCOUNT", 2_000, "out"),
+            ("2026-12-05", "SWEEP 0012", 3_000, "out"),
+            ("2026-12-06", "IMPS/OWNAC/1", 4_000, "out"),
+            ("2026-12-07", "SWEEPIN FROM FD", 5_000, "in"),
+            ("2026-12-08", "IMPS/SELF A/C 1234", 6_000, "out"),
+            ("2026-12-09", "NEFT/TO-SELF", 7_000, "out"),
+            ("2026-12-10", "IMPS/SELF-TRANSFER/123", 8_000, "out"),
+            ("2026-12-11", "POS MADE UP GROCERY STORE", 1_500, "out"),
+            ("2026-12-12", "IMPS/SELF A/C1234", 9_000, "out"),
+            ("2026-12-13", "IMPS/OWN A/C1234", 10_000, "out"),
+            ("2026-12-14", "IMPS/SELF A/CXXXX1234", 11_000, "out"),
+            ("2026-12-15", "IMPS*TO SELF*MEERA TESTKUMAR", 12_000, "out"),
+            ("2026-12-16", "IMPS|TO SELF|MEERA TESTKUMAR", 13_000, "out"),
+            ("2026-12-17", "IMPS:TO SELF:MEERA TESTKUMAR", 14_000, "out"),
+            ("2026-12-18", "IMPS\\TO SELF\\MEERA TESTKUMAR", 15_000, "out"),
+            ("2026-12-19", "IMPS/TOSELF/1", 16_000, "out"),
+            ("2026-12-20", "IMPS/OWNACCOUNT/1", 17_000, "out"),
+            ("2026-12-21", "NEFT TO SELF SAVINGS", 18_000, "out"),
+            ("2026-12-22", "SWEEPTRF 0012", 19_000, "out"),
+        ])
+        try await marks(["NEFT TO SELF 1234": true, "NEFT TO SELF ACCOUNT": true, "SWEEP 0012": true, "IMPS/OWNAC/1": true,
+                         "SWEEPIN FROM FD": true, "IMPS/SELF A/C 1234": true, "NEFT/TO-SELF": true, "IMPS/SELF-TRANSFER/123": true,
+                         "IMPS/SELF A/C1234": true, "IMPS/OWN A/C1234": true, "IMPS/SELF A/CXXXX1234": true,
+                         "IMPS*TO SELF*MEERA TESTKUMAR": true, "IMPS|TO SELF|MEERA TESTKUMAR": true,
+                         "IMPS:TO SELF:MEERA TESTKUMAR": true, "IMPS\\TO SELF\\MEERA TESTKUMAR": true, "IMPS/TOSELF/1": true,
+                         "IMPS/OWNACCOUNT/1": true, "NEFT TO SELF SAVINGS": true, "SWEEPTRF 0012": true,
+                         "POS MADE UP GROCERY STORE": false])
+        try await adds("out", "2026-12", mother, to: 1_500)
+        try await adds("in", "2026-12", mother, to: 0)
+    }
+
     /// "One X before an account's last four digits is not its number": "UPI/TAX1111" is not the sister's account.
     func testOneXBeforeFourDigitsIsNotAnAccountNumber() async throws {
         try await addAccounts()
