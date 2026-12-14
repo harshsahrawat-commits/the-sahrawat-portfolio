@@ -130,6 +130,25 @@ public struct Categorizer: Sendable {
         upper.contains("CASHBACK") || (refundWords.contains { upper.contains($0) } && spentAroundADeposit(words))
     }
 
+    /// Money in on a deposit row whose words point two ways, so TSP asks in Needs you instead of guessing (Harsh, 14
+    /// December 2026: "We can just keep using that list so that TSP can send any other doubts or confusions it may
+    /// have."). Two kinds, from the fifth review of the fixed-deposit pull request:
+    /// - a refund word with interest, a loan or an overdraft beside the deposit's own money coming back: "FD PREMAT
+    ///   CLOSURE INT REVERSAL" may be interest given back or the deposit closing;
+    /// - a refund of tax, with SAVER, SAVING or SAVINGS anywhere in the row: "TAX REFUND ON TAX SAVER FIXED DEPOSIT" may
+    ///   be a tax refund or the deposit, and so may "TAX REFUND ON FIXED DEPOSIT CR TO SAVINGS AC", where TSP can't tell
+    ///   a savings account from a tax-saver deposit. "TAX SAVER" alone names the deposit ("REVERSAL TRF TO TAX SAVER
+    ///   FIXED DEPOSIT" is the deposit matured).
+    /// A refund of a charge (TDS, a penalty, a fee, GST) is still a refund, as Harsh chose in round 3.
+    static let chargeOnADeposit: Set<String> = ["TDS", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST"]
+    static func unclearAroundADeposit(_ words: Set<String>, _ upper: String) -> Bool {
+        guard refundWords.contains(where: { upper.contains($0) }), words.isDisjoint(with: chargeOnADeposit) else { return false }
+        let list = upper.split(whereSeparator: { !$0.isLetter }).map(String.init)
+        let aTax = list.indices.contains { i in list[i] == "TAX" && !(i + 1 < list.count && taxSaver.contains(list[i + 1])) }
+        if aTax { return !words.isDisjoint(with: taxSaver) }
+        return !words.isDisjoint(with: spentOnADeposit) && depositComingBack(words, upper)
+    }
+
     /// A row that holds the deposit words and also says money was spent: tax, a charge, a loan, an overdraft or interest.
     /// Going out, it is that spending; coming in beside a refund word, it is a refund (`refundAroundADeposit`).
     static func spentAroundADeposit(_ words: Set<String>) -> Bool {
@@ -156,10 +175,12 @@ public struct Categorizer: Sendable {
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
         let words = Set(upper.split(whereSeparator: { !$0.isLetter }).map(String.init))
         let found: ([String]) -> Bool = { list in list.contains { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) } }
-        // Money in on a deposit row: a refund of a tax or a charge is a refund, and otherwise the deposit's own money coming
-        // back is the deposit matured, before any interest words, because the whole credit is not income.
+        // Money in on a deposit row: words that point two ways ask in Needs you, a refund of something spent is a refund,
+        // and otherwise the deposit's own money coming back is the deposit matured, before any interest words, because the
+        // whole credit is not income.
         if direction == "in",
            Self.builtIn.contains(where: { entry in entry.category == Self.fixedDeposit && found(entry.words) }) || found(Self.depositInterestPhrases) {
+            if Self.unclearAroundADeposit(words, upper) { return ("Other income", "guess") }
             if Self.refundAroundADeposit(words, upper) { return ("Refunds", "rule") }
             if Self.depositComingBack(words, upper) { return (Self.fixedDeposit, "rule") }
         }

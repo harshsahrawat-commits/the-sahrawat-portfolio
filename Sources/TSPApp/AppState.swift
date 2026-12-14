@@ -91,9 +91,12 @@ final class AppState: ObservableObject {
     @Published var openMailbox: Int?
 
     enum Sheet: Identifiable {
-        case settings, history, password(Int), people, brief
+        case settings, history, password(Int), people, brief, unsorted
         var id: String {
-            switch self { case .settings: "settings"; case .history: "history"; case .password(let i): "pw\(i)"; case .people: "people"; case .brief: "brief" }
+            switch self {
+            case .settings: "settings"; case .history: "history"; case .password(let i): "pw\(i)"; case .people: "people"; case .brief: "brief"
+            case .unsorted: "unsorted"
+            }
         }
     }
 
