@@ -95,7 +95,7 @@ public struct Categorizer: Sendable {
     /// deposit ("TRF TO TAX SAVER FIXED DEPOSIT"). Coming in, a refund of a tax or a charge is a refund
     /// (`refundAroundADeposit`), and the interest a deposit pays is Interest ("INT PAID ON TERM DEPOSIT", "STDR INTEREST"),
     /// unless the deposit's own money is coming back with it (`depositComingBack`). Review of the fixed-deposit pull
-    /// request, rounds 1 to 3.
+    /// request, rounds 1 to 4.
     static let spentOnADeposit: Set<String> = ["TDS", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST",
                                                "LOAN", "EMI", "OD", "OVERDRAFT", "INT", "INTT", "INTEREST"]
     static let taxSaver: Set<String> = ["SAVER", "SAVING", "SAVINGS"]
@@ -120,16 +120,18 @@ public struct Categorizer: Sendable {
     static func interestOnADeposit(_ words: Set<String>) -> Bool { !words.isDisjoint(with: depositInterest) }
 
     /// Money in that holds the deposit words but is a refund of something the family paid: a cashback, or a refund word
-    /// beside a tax or a charge ("TDS REFUND ON FD CLOSURE", "REVERSAL OF FD PREMAT CLOSURE PENALTY"). Any other reversal
-    /// is the deposit's own money coming back ("FD BOOKING REVERSAL"), as a sweep reversal is the family's own money
-    /// (Importer). Review of the fixed-deposit pull request, round 3.
-    static let refundOfACharge: Set<String> = ["TDS", "TAX", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST"]
+    /// beside what counts as money spent on a deposit going out (`spentAroundADeposit`: a tax, a charge, a loan, an
+    /// overdraft or interest), such as "TDS REFUND ON FD CLOSURE" or "REVERSAL LOAN AGAINST FIXED DEPOSIT EMI". Any other
+    /// reversal is the deposit's own money coming back ("FD BOOKING REVERSAL", "REVERSAL TRF TO TAX SAVER FIXED
+    /// DEPOSIT"), as a sweep reversal is the family's own money (Importer). Both directions use the one rule, so a refund
+    /// is always of something that counted as spent. Review of the fixed-deposit pull request, rounds 3 and 4.
     static let refundWords = ["REFUND", "REVERSAL"]
     static func refundAroundADeposit(_ words: Set<String>, _ upper: String) -> Bool {
-        upper.contains("CASHBACK") || (refundWords.contains { upper.contains($0) } && !words.isDisjoint(with: refundOfACharge))
+        upper.contains("CASHBACK") || (refundWords.contains { upper.contains($0) } && spentAroundADeposit(words))
     }
 
-    /// Money out that holds the deposit words but was spent: tax, a charge, a loan, an overdraft or interest.
+    /// A row that holds the deposit words and also says money was spent: tax, a charge, a loan, an overdraft or interest.
+    /// Going out, it is that spending; coming in beside a refund word, it is a refund (`refundAroundADeposit`).
     static func spentAroundADeposit(_ words: Set<String>) -> Bool {
         !words.isDisjoint(with: spentOnADeposit) || (words.contains("TAX") && words.isDisjoint(with: taxSaver))
     }

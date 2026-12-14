@@ -251,7 +251,17 @@ final class FixedDepositTests: XCTestCase {
                         ("2027-05-09", "FD BOOKING REVERSAL 0032", 23_000, "in"),
                         ("2027-05-09", "REVERSAL TRF TO FD 0013", 10_000, "in"),
                         ("2027-05-09", "FD FUNDING REVERSAL 0030", 21_000, "in"),
-                        ("2027-05-09", "REFUND OF FD BOOKING 0036", 9_000, "in")])
+                        ("2027-05-09", "REFUND OF FD BOOKING 0036", 9_000, "in"),
+                        // Review round 4: the refund check uses the same words as money spent on a deposit, so a tax-saver
+                        // booking sent back is the deposit's own money, and a loan, EMI, overdraft or interest payment
+                        // given back is a refund.
+                        ("2027-05-10", "REVERSAL TRF TO TAX SAVER FIXED DEPOSIT 0012", 30_000, "in"),
+                        ("2027-05-10", "REVERSAL TRF TO TAX SAVING FIXED DEPOSIT 0014", 12_000, "in"),
+                        ("2027-05-10", "LOAN AGAINST FIXED DEPOSIT 0051 REVERSAL", 51, "in"),
+                        ("2027-05-10", "TERM DEPOSIT EMI 0052 REVERSAL", 52, "in"),
+                        ("2027-05-10", "OD AGAINST FIXED DEPOSIT 0053 REVERSAL", 53, "in"),
+                        ("2027-05-10", "OVERDRAFT ON TERM DEPOSIT 0054 REFUND", 54, "in"),
+                        ("2027-05-10", "INTEREST REVERSAL ON FIXED DEPOSIT 0056", 56, "in")])
         try await shows(["INT PAID ON TERM DEPOSIT 0013": ("Interest", true), "BY INT ON STDR 0012": ("Interest", true),
                          "INT. ON FIXED DEPOSIT 0013": ("Interest", true), "INTT PD ON TERM DEPOSIT": ("Interest", true),
                          "STDR INTEREST 0013": ("Interest", true),
@@ -312,8 +322,15 @@ final class FixedDepositTests: XCTestCase {
                          "FD BOOKING REVERSAL 0032": ("Fixed deposit matured", false),
                          "REVERSAL TRF TO FD 0013": ("Fixed deposit matured", false),
                          "FD FUNDING REVERSAL 0030": ("Fixed deposit matured", false),
-                         "REFUND OF FD BOOKING 0036": ("Fixed deposit matured", false)])
-        try await adds("in", "2027-05", to: 2_085)
+                         "REFUND OF FD BOOKING 0036": ("Fixed deposit matured", false),
+                         "REVERSAL TRF TO TAX SAVER FIXED DEPOSIT 0012": ("Fixed deposit matured", false),
+                         "REVERSAL TRF TO TAX SAVING FIXED DEPOSIT 0014": ("Fixed deposit matured", false),
+                         "LOAN AGAINST FIXED DEPOSIT 0051 REVERSAL": ("Refunds", true),
+                         "TERM DEPOSIT EMI 0052 REVERSAL": ("Refunds", true),
+                         "OD AGAINST FIXED DEPOSIT 0053 REVERSAL": ("Refunds", true),
+                         "OVERDRAFT ON TERM DEPOSIT 0054 REFUND": ("Refunds", true),
+                         "INTEREST REVERSAL ON FIXED DEPOSIT 0056": ("Refunds", true)])
+        try await adds("in", "2027-05", to: 2_351)
         try await adds("out", "2027-05", to: 10_556)
     }
 
