@@ -6,10 +6,55 @@ public enum Schema {
     public static let loggedTables = [
         "people", "accounts", "balances", "holdings", "transactions", "investment_txns", "fixed_deposits",
         "ppf_accounts", "metals", "insurance_policies", "properties", "property_owners", "property_papers",
-        "loans", "review_items", "category_rules", "watchlist",
+        "loans", "review_items", "category_rules", "watchlist", "label_rules",
     ]
 
-    public static let migrations: [String] = [migration1, migration2, migration3, migration4, migration5, migration6]
+    public static let migrations: [String] = [migration1, migration2, migration3, migration4, migration5, migration6, migration7]
+
+    /// Bank rows get a note and a label, in one upgrade.
+    ///
+    /// A note is a short description of a bank row, such as why money went to someone in the family (Harsh, 13 December
+    /// 2026: "I also want an option in TSP where I could write a brief or a short description about any money that is
+    /// transferred among family members").
+    ///
+    /// A label is Harsh's own short name for a row, given in Everyone's view, such as "Meera's salary" (Harsh, 14 December
+    /// 2026: "when we are viewing them together as a family, um, we should have the option to attach certain labels to
+    /// certain recurring money movement or even a one-time movement"). The screen keeps it to 40 letters; the database
+    /// refuses a blank one (only spaces, tabs, line breaks or no-break spaces) and keeps a loose upper bound, because it
+    /// counts code points and a Hindi word or an emoji uses several for one letter. A label rule makes later rows from the same place, in the same direction, into an account
+    /// of the same person, get the same label when a statement is read; the person keeps one person's salary label off
+    /// another person's row from the same payer. Every rule names its place, its direction and its person, so no two
+    /// rules can fit the same row. Label rules are a logged table, so adding or removing one shows in History and Undo
+    /// takes it back. Like every other record of a person, a rule holds that person in place: Undo of adding a person
+    /// waits until the person's rules are undone.
+    ///
+    /// The rows' change-log trigger already covers every column, so changes to a note or a label show in History and Undo
+    /// takes them back. Undo compares a row with the change log before it puts anything back, so the rows' changes logged
+    /// before this upgrade get both as they were then, empty: otherwise undoing a statement read before the upgrade would be
+    /// refused, and a note or label written later on one of its rows would go unnoticed. Running it again changes nothing, as
+    /// the restore tests do when they bring an older backup's version number back over a database already upgraded.
+    static let migration7 = """
+    alter table transactions add column if not exists note text;
+    alter table transactions add column if not exists label text;
+    alter table transactions drop constraint if exists transactions_label_words;
+    alter table transactions add constraint transactions_label_words check (btrim(label, E' \\t\\r\\n' || chr(160)) <> '' and char_length(label) <= 200);
+    update change_log set before = before || '{"note": null, "label": null}'::jsonb
+      where table_name = 'transactions' and before is not null and not (before ? 'note');
+    update change_log set after = after || '{"note": null, "label": null}'::jsonb
+      where table_name = 'transactions' and after is not null and not (after ? 'note');
+    create table if not exists label_rules (
+      id serial primary key,
+      pattern text not null,              -- the place, as Categorizer.merchantKey gives it
+      direction text not null,            -- in or out
+      person_id int not null references people(id) deferrable initially deferred,   -- the account's owner
+      label text not null,
+      created_at timestamptz not null default now(),
+      check (btrim(pattern, E' \\t\\r\\n' || chr(160)) <> ''),
+      check (direction in ('in', 'out')),
+      check (btrim(label, E' \\t\\r\\n' || chr(160)) <> '' and char_length(label) <= 200),
+      constraint label_rules_one_label unique (pattern, direction, person_id)
+    );
+    """
 
     /// Changes the assistant may not make on its own, such as a delete, a removal from the watchlist or an undo. Each
     /// waits here until Harsh presses Yes or No on the app's own question in the Ask tab
