@@ -137,6 +137,7 @@ struct TransferNoteButton: View {
     let transaction: BankTransaction
     @State private var open = false
     @State private var text = ""
+    @FocusState private var typing: Bool
 
     var body: some View {
         Button {
@@ -156,8 +157,11 @@ struct TransferNoteButton: View {
             let long = text.trimmingCharacters(in: .whitespacesAndNewlines).count > Store.noteLimit
             VStack(alignment: .leading, spacing: 10) {
                 Text("Note on this family transfer").font(.bodyStrong)
+                // Wraps rather than cuts short when the too-long warning takes room (screen check of PR 153).
                 Text("What was this money for? Leave it empty to take the note away.").font(.small).foregroundStyle(Color.muted)
-                TSPTextField(placeholder: "For example: share of the house rent", text: $text)
+                    .fixedSize(horizontal: false, vertical: true)
+                // The cursor starts in the field, so typing goes into the note, not the side menu's search (screen check).
+                TSPTextField(placeholder: "For example: share of the house rent", text: $text).focused($typing)
                 if long { Text("Keep it to \(Store.noteLimit) letters or fewer.").font(.small).padding(8).outlined(10, fill: .coral) }
                 HStack(spacing: 10) {
                     Spacer()
@@ -176,6 +180,7 @@ struct TransferNoteButton: View {
                 }
             }
             .padding(16).frame(width: 340)
+            .onAppear { DispatchQueue.main.async { typing = true } }
         }
     }
 }
