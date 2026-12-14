@@ -98,4 +98,21 @@ final class TransferNoteTests: XCTestCase {
         XCTAssertTrue(answer.content.contains("MEERA TESTKU"), "the row is in the answer")
         XCTAssertFalse(answer.content.contains("rent for December"), "Harsh's note is not")
     }
+
+    /// A row shown as "Transferred money between family members" takes a note even when the app didn't mark it a transfer
+    /// itself, such as one Harsh filed under Transfer by an older remembered place: the note follows what the row shows.
+    func testARowFiledAsTransferTakesANote() async throws {
+        let base = try TestDatabase()
+        defer { base.close() }
+        try await Schema.migrate(base.db)
+        let store = Store(db: base.db)
+        let me = try await store.add("people", ["name": "Rohan Testkumar", "label": "Me", "sort": 0], label: "made up")
+        let account = try await store.add("accounts", ["kind": "bank", "institution": "Made Up Bank", "person_id": .from(me)], label: "made up")
+        let row = try await store.add("transactions", ["account_id": .from(account), "date": "2026-12-05", "description": "MADE UP PLACE",
+                                                       "amount": 500, "direction": "out", "category": "Transfer", "category_by": "you",
+                                                       "is_transfer": false, "dedup_key": "f1"], label: "made up")
+        try await store.setTransferNote(row, note: "Made up: pocket money")
+        let saved = try await base.db.scalarText("select note from transactions where id = $1", [.int(row)])
+        XCTAssertEqual(saved, "Made up: pocket money")
+    }
 }
