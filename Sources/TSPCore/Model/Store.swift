@@ -183,12 +183,15 @@ public final class Store: @unchecked Sendable {
     }
 
     public enum UndoError: Error, LocalizedError {
-        case blocked(String), alreadyUndone, personHasNotes
+        case blocked(String), alreadyUndone, personHasNotes, personHasLabels, labelPersonGone, labelTakenSince
         public var errorDescription: String? {
             switch self {
             case .blocked(let label): return "Undo \"\(label)\" first. It changed the same thing later."
             case .alreadyUndone: return "This change was already undone."
             case .personHasNotes: return "The agent keeps notes about this person. Forget those notes first, then undo."
+            case .personHasLabels: return "This person has labels that repeat on later rows. Remove those labels first, then undo."
+            case .labelPersonGone: return "This label was for a person who has since been taken out. Undo taking them out first, then undo this."
+            case .labelTakenSince: return "A later label now covers the same place and person. Remove that label first, then undo."
             }
         }
     }
@@ -217,6 +220,15 @@ public final class Store: @unchecked Sendable {
             if message.hasPrefix("TSP_BLOCKED:") { throw UndoError.blocked(String(message.dropFirst("TSP_BLOCKED:".count))) }
             if message.hasPrefix("TSP_ALREADY_UNDONE") { throw UndoError.alreadyUndone }
             if error.serverInfo?[.constraintName] == "memory_notes_person_id_fkey" { throw UndoError.personHasNotes }
+            // A label rule in the way. These name no History entry, so each says plainly what to do.
+            if error.serverInfo?[.constraintName] == "label_rules_one_label" { throw UndoError.labelTakenSince }
+            if error.serverInfo?[.constraintName] == "label_rules_person_id_fkey" {
+                // Either this undo takes a person out who still has label rules, or it brings back a rule for a person
+                // who has since been taken out. The undone change tells which: did it add a person?
+                let addedPerson = try await db.scalarInt(
+                    "select count(*)::int from change_log where batch_id = $1 and table_name = 'people' and action = 'insert'", [.int(batch)]) ?? 0
+                throw addedPerson > 0 ? UndoError.personHasLabels : UndoError.labelPersonGone
+            }
             throw error
         }
     }
