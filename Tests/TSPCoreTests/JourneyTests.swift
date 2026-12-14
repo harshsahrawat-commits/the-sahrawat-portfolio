@@ -326,6 +326,17 @@ struct JourneyTests {
             #expect(try await home.row("UPI/CR/RAMU KUMAR/okaxis")?.isTransfer == false)
             #expect(try await home.flow("in", "2026-12", home.harsh) == 10_000, "the friend's money is Harsh's income")
 
+            // The bank's words don't say what the friend's money was, so Needs you asks, and it counts under Other income
+            // until Harsh picks (Harsh, 14 December 2026: "We can just keep using that list so that TSP can send any other
+            // doubts or confusions it may have."). The money from Mom never asks: it is the family's own.
+            #expect(try await home.cards(.unsorted).map(\.title) == ["What was this bank row?"])
+            #expect(try await home.engine.unsortedRows().map(\.description) == ["UPI/CR/RAMU KUMAR/okaxis"])
+            let friend = try #require(try await home.row("UPI/CR/RAMU KUMAR/okaxis"))
+            #expect(friend.category == "Other income")
+            _ = try await home.engine.setCategory(transaction: friend, category: "Gifts and family", rememberSimilar: true)
+            #expect(try await home.cards(.unsorted).isEmpty, "nothing left to ask")
+            #expect(try await home.row("UPI/CR/RAMU KUMAR/okaxis")?.category == "Gifts and family")
+
             // Everyone's Spending and Income count the money from outside the family once; the move between them, never.
             #expect(try await home.flow("out", "2026-12", nil) == 1_500)
             #expect(try await home.flow("in", "2026-12", nil) == 35_000)
