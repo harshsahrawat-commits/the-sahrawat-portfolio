@@ -9,6 +9,26 @@ public struct Categorizer: Sendable {
     public static let incomeCategories = ["Pension", "Salary", "Rent received", "Family business", "Interest", "Dividends",
                                           "Refunds", "Investments sold", "Gifts and family", "Other income"]
 
+    /// Money moved into or out of one of the family's own fixed deposits: neither spending nor income, so it counts on
+    /// neither page, and it shows as "Fixed deposit opened" or "Fixed deposit matured" (Harsh, 14 December 2026, on
+    /// issue #143: "Can't we just label a transaction like this as an FD, just to be transparent about it? Because it is
+    /// not a spending, first of all. And when an FD matures, it is not an income. Opening an FD is a kind of an
+    /// investment.").
+    public static let fixedDeposit = "Fixed deposit"
+
+    /// The family's own money moving: a family transfer or a fixed deposit. These rows carry the transfer mark, which
+    /// keeps them out of every spending and income sum.
+    public static func ownMoneyMoving(_ category: String?) -> Bool {
+        category == "Transfer" || category == fixedDeposit
+    }
+
+    /// A category as the app shows it: a family transfer in Harsh's words, a fixed deposit by which way the money went
+    /// ("Fixed deposit" when that isn't known, as for a change to several rows), any other as it is.
+    public static func shown(_ category: String?, direction: String? = nil) -> String? {
+        guard category == fixedDeposit, let direction else { return FamilyTransfers.shown(category) }
+        return direction == "in" ? "Fixed deposit matured" : "Fixed deposit opened"
+    }
+
     public let rules: [CategoryRule]
 
     public init(rules: [CategoryRule]) { self.rules = rules }
@@ -17,7 +37,14 @@ public struct Categorizer: Sendable {
         (["PENSION", "PCDA", "SPARSH", "DPDC"], "Pension", "in"),
         (["SALARY", "SAL CR", "PAYROLL"], "Salary", "in"),
         (["RENT RECEIVED", "=RENT"], "Rent received", "in"),
-        (["INT.PD", "INT PD", "INTEREST CREDIT", "INT CREDIT", "SB INT", "INTEREST PAID", "CREDIT INTEREST"], "Interest", "in"),
+        (["INT.PD", "INT PD", "INTEREST CREDIT", "INT CREDIT", "SB INT", "INTEREST PAID", "CREDIT INTEREST", "FD INT", "INT ON FD",
+          "INT ON FIXED", "INTEREST ON FIXED", "DEPOSIT INT"], "Interest", "in"),
+        // After interest, so the interest a deposit pays stays income; before the rest, so a deposit's closing isn't
+        // taken for an investment sold or a refund. Never "DEP" or a bare "FD": SBI prints "DEP TFR" on money in from
+        // anyone, and payment codes hold the letters FD (the family's statements, counted on the Mac, 14 December 2026).
+        (["FUNDING OF FD", "FD FUNDING", "TRF TO FD", "TRANSFER TO FD", "FD BOOKING", "FIXED DEPOSIT", "TERM DEPOSIT", "=STDR",
+          "FD CLOSURE", "FD CLOSED", "FD PREMAT", "FD MATUR", "FD LIQUIDATION", "FD REDEMPTION", "FD PROCEEDS", "TRF FROM FD",
+          "TRANSFER FROM FD", "MATURITY PROCEEDS"], fixedDeposit, nil),
         (["DIVIDEND", "DIV ", "ACH CR"], "Dividends", "in"),
         (["REFUND", "REVERSAL", "CASHBACK"], "Refunds", "in"),
         (["REDEMPTION", "REDEEM"], "Investments sold", "in"),
@@ -34,7 +61,7 @@ public struct Categorizer: Sendable {
         (["HOSPITAL", "PHARMACY", "APOLLO", "MEDPLUS", "1MG", "PHARMEASY", "NETMEDS", "CLINIC", "DIAGNOSTIC", "PRACTO", "MEDICAL"], "Health", "out"),
         (["SCHOOL", "COLLEGE", "UNIVERSITY", "TUITION", "COURSERA", "UDEMY", "BYJU", "FEES"], "Education", "out"),
         (["LIC ", "LICI", "INSURANCE", "PREMIUM", "STAR HEALTH", "HDFC LIFE", "ICICI PRU", "MAX LIFE", "BAJAJ ALLIANZ", "NIVA BUPA", "ACKO", "POLICYBAZAAR"], "Insurance", "out"),
-        (["MUTUAL FUND", "SIP", "FIXED DEPOSIT", "TRF TO FD", "=PPF", "RD INSTAL", "ZERODHA", "GROWW", "KOTAK SEC", "CAMS", "KFIN", "BSE STAR", "NSE CLEARING", "ICCL", "INDIAN CLEARING", "ONE CENTURION", "CASHFREE*ONE"], "Investments", "out"),
+        (["MUTUAL FUND", "SIP", "=PPF", "RD INSTAL", "ZERODHA", "GROWW", "KOTAK SEC", "CAMS", "KFIN", "BSE STAR", "NSE CLEARING", "ICCL", "INDIAN CLEARING", "ONE CENTURION", "CASHFREE*ONE"], "Investments", "out"),
         (["EMI", "LOAN", "ECS LOAN", "NACH"], "Loan payments", "out"),
         (["ATM", "CASH WDL", "CASH WITHDRAWAL", "ATW", "NWD"], "Cash", "out"),
         (["CHARGES", "CHRG", "FEE", "GST", "SMS ALERT", "AMC CHARGES", "PENALTY", "MIN BAL"], "Fees and charges", "out"),

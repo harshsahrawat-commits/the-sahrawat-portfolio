@@ -1,0 +1,187 @@
+import XCTest
+@testable import TSPCore
+
+/// Money moved into or out of the family's own fixed deposit is neither spending nor income: it shows as "Fixed deposit
+/// opened" or "Fixed deposit matured" and counts on neither page (Harsh, 14 December 2026, on issue #143: "Can't we just
+/// label a transaction like this as an FD, just to be transparent about it? Because it is not a spending, first of all.
+/// And when an FD matures, it is not an income."). The checks are the ones sent for Harsh with the plan; made-up people,
+/// banks, numbers and amounts only.
+final class FixedDepositTests: XCTestCase {
+    var root: URL!
+    var engine: Engine!
+    var store: Store { engine.store }
+    var mother = 0
+
+    override func setUp() async throws {
+        root = URL(fileURLWithPath: "/tmp/tspd-\(UUID().uuidString.prefix(6))", isDirectory: true)
+        engine = Engine(paths: AppPaths(root: root), secrets: MemorySecretStore(), model: FakeModel([:]))
+        try await engine.start()
+    }
+
+    override func tearDown() async throws {
+        await engine.stop()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Reads one made-up statement of Meera's account the way a read file is saved, then the transfer check that follows.
+    /// Meera is added on the first read, so the family-file check starts from an empty folder.
+    func read(_ rows: [(date: String, words: String, amount: Double, direction: String)]) async throws {
+        if mother == 0 { mother = try await store.add("people", ["name": "Meera Testkumar", "label": "Mother", "sort": 1], label: "made up") }
+        let statement: JSONValue = [
+            "doc_type": "bank_statement", "institution": "Made Up Bank", "statement_date": .string(rows.last?.date ?? "2026-12-31"),
+            "accounts": [["ref": "000033334444", "kind": "bank", "institution": "Made Up Bank", "currency": "INR"]],
+            "transactions": .array(rows.map { r -> JSONValue in
+                ["account_ref": "000033334444", "date": .string(r.date), "description": .string(r.words), "amount": .number(r.amount),
+                 "direction": .string(r.direction)]
+            }),
+        ]
+        let people = try await store.people()
+        let rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
+        let person = mother
+        _ = try await engine.db.batch("Read a made-up statement", source: "upload") { tx in
+            try await Importer(tx: tx, people: people, categorizer: Categorizer(rules: rules), documentId: nil,
+                               documentPerson: person, source: "upload").apply(statement)
+        }
+        try await engine.markTransfers()
+    }
+
+    func saved(_ words: String) async throws -> BankTransaction? {
+        try await store.transactions(person: nil).first { $0.description == words }
+    }
+
+    /// Checks each row's category as the app shows it, and whether it counts on the Spending or Income page.
+    func shows(_ want: KeyValuePairs<String, (shown: String, counts: Bool)>, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for (words, w) in want {
+            let row = try await saved(words)
+            XCTAssertEqual(Categorizer.shown(row?.category, direction: row?.direction), w.shown, words, file: file, line: line)
+            XCTAssertEqual(row?.isTransfer, !w.counts, words, file: file, line: line)
+        }
+    }
+
+    /// What the Spending (out) or Income (in) page adds up for one month, for Meera and for everyone, and the month's total
+    /// the assistant's spending_by_category gives.
+    func adds(_ direction: String, _ month: String, to want: Double, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for person in [mother, nil] {
+            let got = try await store.categoryTotals(direction: direction, month: month, person: person).map(\.total).reduce(0, +)
+            XCTAssertEqual(got, want, "page, \(person == nil ? "everyone" : "Meera")", file: file, line: line)
+        }
+        let tool = try await ToolRunner(tools: ReadTools.all).run("spending_by_category", input: ["month": .string(month), "direction": .string(direction)],
+                                                                  context: AgentContext(engine: engine))
+        guard case .object(let o) = try JSONDecoder().decode(JSONValue.self, from: Data(tool.content.utf8)), case .number(let total)? = o["month_total"] else {
+            return XCTFail("no month_total: \(tool.content)", file: file, line: line)
+        }
+        XCTAssertEqual(total, want, "the assistant", file: file, line: line)
+    }
+
+    /// Checks 1, 4 and 9: "Meera opens an FD from her savings account: the row shows "Fixed deposit opened" and counts in
+    /// neither her Spending nor the family's"; a sweep into a deposit stays a family transfer; the assistant's monthly
+    /// totals leave FD rows out too. SBI's own words ("FUNDING OF FD", "STDR") are the ones the family's statements print
+    /// (counted on the Mac, 14 December 2026); its "DEP TFR" on money in from anyone, and the letters FD inside a payment
+    /// code, are not a deposit.
+    func testOpeningAFixedDepositCountsInNeitherMeerasSpendingNorTheFamilys() async throws {
+        try await read([("2026-12-02", "FUNDING OF FD 0012", 50_000, "out"),
+                        ("2026-12-03", "TO STDR/MADE UP BRANCH", 20_000, "out"),
+                        ("2026-12-04", "TRF TO FD 0013", 10_000, "out"),
+                        ("2026-12-05", "AUTO SWEEP TO FD", 5_000, "out"),
+                        ("2026-12-06", "UPI/DR/MADEUPFD/MADE UP SHOP", 300, "out"),
+                        ("2026-12-07", "POS MADE UP GROCERY STORE", 1_500, "out"),
+                        ("2026-12-08", "DEP TFR NEFT MADE UP TENANT RENT", 12_000, "in")])
+        try await shows(["FUNDING OF FD 0012": ("Fixed deposit opened", false), "TO STDR/MADE UP BRANCH": ("Fixed deposit opened", false),
+                         "TRF TO FD 0013": ("Fixed deposit opened", false),
+                         "AUTO SWEEP TO FD": ("Transferred money between family members", false),
+                         "UPI/DR/MADEUPFD/MADE UP SHOP": ("Other", true), "POS MADE UP GROCERY STORE": ("Groceries", true),
+                         "DEP TFR NEFT MADE UP TENANT RENT": ("Rent received", true)])
+        try await adds("out", "2026-12", to: 1_800)
+        try await adds("in", "2026-12", to: 12_000)
+    }
+
+    /// Checks 2 and 3: "The FD matures and the money comes back: the row shows "Fixed deposit matured" and isn't income. One
+    /// closed early shows the same. The bank's own interest row on that FD stays income, under Interest."
+    func testAMaturedFixedDepositIsNotIncomeButItsInterestIs() async throws {
+        try await read([("2027-01-02", "FD CLOSURE PROCEEDS 0012", 52_000, "in"),
+                        ("2027-01-03", "FD PREMAT CLOSURE 0013", 9_900, "in"),
+                        ("2027-01-04", "BY TRANSFER STDR MATURITY PROCEEDS", 20_500, "in"),
+                        ("2027-01-05", "INT ON FD 0012", 1_000, "in"),
+                        ("2027-01-05", "INT PD ON FD 0013", 600, "in"),
+                        ("2027-01-06", "INTEREST ON FIXED DEPOSIT 0013", 400, "in"),
+                        ("2027-01-07", "NEFT CR/MADE UP SCHOOL/SALARY", 40_000, "in")])
+        try await shows(["FD CLOSURE PROCEEDS 0012": ("Fixed deposit matured", false), "FD PREMAT CLOSURE 0013": ("Fixed deposit matured", false),
+                         "BY TRANSFER STDR MATURITY PROCEEDS": ("Fixed deposit matured", false),
+                         "INT ON FD 0012": ("Interest", true), "INT PD ON FD 0013": ("Interest", true),
+                         "INTEREST ON FIXED DEPOSIT 0013": ("Interest", true),
+                         "NEFT CR/MADE UP SCHOOL/SALARY": ("Salary", true)])
+        try await adds("in", "2027-01", to: 42_000)
+    }
+
+    /// Check 5: "Mutual fund buys, share buys and recurring-deposit instalments stay "Investments" on Spending" (Harsh
+    /// named fixed deposits only).
+    func testFundsSharesAndRecurringDepositsStayInvestments() async throws {
+        try await read([("2026-12-10", "SIP MADE UP MUTUAL FUND", 5_000, "out"), ("2026-12-11", "ZERODHA BROKING", 7_000, "out"),
+                        ("2026-12-12", "RD INSTAL 0014", 2_000, "out")])
+        try await shows(["SIP MADE UP MUTUAL FUND": ("Investments", true), "ZERODHA BROKING": ("Investments", true),
+                         "RD INSTAL 0014": ("Investments", true)])
+        try await adds("out", "2026-12", to: 14_000)
+    }
+
+    /// Checks 6 and 7: "Harsh can pick "Fixed deposit" for any bank row in its category menu. The row leaves Spending or
+    /// Income, History shows the step, and Undo or another category brings it back. Once he files one such row and asks
+    /// TSP to remember it, the next row from the same place follows."
+    func testHarshFilesAFixedDepositHimselfAndUndoBringsItBack() async throws {
+        try await read([("2026-12-15", "NEFT/MADE UP FINANCE CO DEPOSIT", 30_000, "out")])
+        try await shows(["NEFT/MADE UP FINANCE CO DEPOSIT": ("Other", true)])
+        let deposit = try await saved("NEFT/MADE UP FINANCE CO DEPOSIT")
+        _ = try await engine.setCategory(transaction: try XCTUnwrap(deposit), category: Categorizer.fixedDeposit, rememberSimilar: true)
+        try await shows(["NEFT/MADE UP FINANCE CO DEPOSIT": ("Fixed deposit opened", false)])
+        try await adds("out", "2026-12", to: 0)
+        let batches = try await store.batches()
+        let filed = try XCTUnwrap(batches.first)
+        XCTAssertEqual(filed.label, "Category: Fixed deposit opened")
+
+        _ = try await store.undo(batch: filed.id)
+        try await shows(["NEFT/MADE UP FINANCE CO DEPOSIT": ("Other", true)])
+        try await adds("out", "2026-12", to: 30_000)
+
+        let again = try await saved("NEFT/MADE UP FINANCE CO DEPOSIT")
+        _ = try await engine.setCategory(transaction: try XCTUnwrap(again), category: Categorizer.fixedDeposit, rememberSimilar: true)
+        try await read([("2027-01-15", "NEFT/MADE UP FINANCE CO DEPOSIT", 30_000, "out")])
+        let next = try await store.transactions(person: nil).first { $0.date == "2027-01-15" }
+        XCTAssertEqual(next?.category, Categorizer.fixedDeposit)
+        XCTAssertEqual(next?.categoryBy, "you", "it follows Harsh's own choice")
+        XCTAssertEqual(next?.isTransfer, true)
+        try await adds("out", "2027-01", to: 0)
+
+        _ = try await engine.setCategory(transaction: try XCTUnwrap(next), category: "Investments", rememberSimilar: false)
+        try await adds("out", "2027-01", to: 30_000)
+    }
+
+    /// Check 8, on a made-up family file: a row the file leaves to the app ("FUNDING OF FD") opens a deposit and counts on
+    /// neither page, as in a read statement, and her net worth doesn't change: filing the row moves it between pages only.
+    /// The Mac check runs the same on the family's own file.
+    func testTheFamilyFileFilesADepositOpeningOnNeitherPage() async throws {
+        let file = URL(fileURLWithPath: "/tmp/tspd-\(UUID().uuidString.prefix(6))-family.json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(#"""
+        {"format": "tsp-family-file-1",
+         "people": [{"ref": "mother", "name": "Usha Example", "label": "Mother"}],
+         "accounts": [{"ref": "savings", "person": "mother", "kind": "bank", "institution": "Made-up Bank",
+           "balances": [{"as_of": "2026-11-30", "amount": 60000}], "transactions": [
+           {"date": "2026-11-05", "description": "FUNDING OF FD 0015", "amount": 40000, "direction": "out"},
+           {"date": "2026-11-06", "description": "MADE-UP SHOP", "amount": 99, "direction": "out", "category": "Home", "category_by": "you"}]}]}
+        """#.utf8).write(to: file)
+        _ = try await FamilyFile.load(file, into: engine)
+        try await shows(["FUNDING OF FD 0015": ("Fixed deposit opened", false), "MADE-UP SHOP": ("Home", true)])
+        let spent = try await store.categoryTotals(direction: "out", month: "2026-11", person: nil).map(\.total).reduce(0, +)
+        XCTAssertEqual(spent, 99)
+
+        let people = try await store.people()
+        let usha = try XCTUnwrap(people.first { $0.name == "Usha Example" }).id
+        let worth = try await Portfolio.snapshot(store: store, prices: engine.prices, person: usha).net
+        XCTAssertEqual(worth, 60_000)
+        let opening = try await saved("FUNDING OF FD 0015")
+        _ = try await engine.setCategory(transaction: try XCTUnwrap(opening), category: "Other", rememberSimilar: false)
+        let refiled = try await store.categoryTotals(direction: "out", month: "2026-11", person: nil).map(\.total).reduce(0, +)
+        XCTAssertEqual(refiled, 40_099, "filed as Other, the same row counts as spending")
+        let after = try await Portfolio.snapshot(store: store, prices: engine.prices, person: usha).net
+        XCTAssertEqual(after, worth, "net worth is the same either way")
+    }
+}
