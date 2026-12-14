@@ -452,6 +452,41 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(["SMT MEERA TESTKUMAR", "MEERA TEST KUMAR"].map { FamilyTransfers.holderOnly($0, ["MEERA", "TESTKUMAR"]) }, [true, true])
     }
 
+    /// Round 4 of the review of pull request 142: each account in one statement takes its own saved owner as the holder.
+    /// A statement that lists Rohan's account first and Meera's second still reads Meera's rows with her name, so a payer's
+    /// row in her account keeps counting as her income although "MEERA TESTKU" is remembered as a transfer (check 23).
+    func testOneStatementWithTwoPeoplesAccountsGivesEachItsOwnOwner() async throws {
+        try await addAccounts()
+        let key = Categorizer.merchantKey("NEFT CR/MEERA TESTKU/MADE UP TENANT")
+        XCTAssertEqual(key, "MEERA TESTKU")
+        try await store.add("category_rules", ["pattern": .string(key), "category": "Transfer", "direction": "in", "from_you": true],
+                            label: "made up")
+        let statement: JSONValue = [
+            "doc_type": "bank_statement", "institution": "Made Up Bank", "statement_date": "2027-02-28",
+            "accounts": [["ref": "000011112222", "kind": "bank", "institution": "Made Up Bank", "currency": "INR"],
+                         ["ref": "000033334444", "kind": "bank", "institution": "Made Up Bank", "currency": "INR"]],
+            "transactions": [
+                ["account_ref": "000011112222", "date": "2027-02-01", "description": "NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR",
+                 "amount": 80_000, "direction": "in"],
+                ["account_ref": "000033334444", "date": "2027-02-04", "description": "NEFT CR/MEERA TESTKU/MADE UP TENANT",
+                 "amount": 20_000, "direction": "in"],
+            ],
+        ]
+        let people = try await store.people()
+        let rules = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
+        let person = me
+        _ = try await engine.db.batch("Read a made-up statement", source: "upload") { tx in
+            try await Importer(tx: tx, people: people, categorizer: Categorizer(rules: rules), documentId: nil,
+                               documentPerson: person, source: "upload").apply(statement)
+        }
+        try await engine.markTransfers()
+        try await marks(["NEFT CR/MADE UP EMPLOYER LTD/ROHAN TESTKUMAR": false, "NEFT CR/MEERA TESTKU/MADE UP TENANT": false])
+        let rent = try await saved("NEFT CR/MEERA TESTKU/MADE UP TENANT")
+        XCTAssertEqual(rent?.accountId, hers, "the row is in Meera's account, the second in the statement")
+        try await adds("in", "2027-02", mother, to: 20_000, "the tenant's rent stays Meera's income")
+        try await adds("in", "2027-02", me, to: 80_000)
+    }
+
     /// "A category Harsh chose beats the transfer words": a sweep he filed as "Investments" stays his investment next
     /// month too.
     func testHarshsOwnCategoryBeatsTransferWords() async throws {
