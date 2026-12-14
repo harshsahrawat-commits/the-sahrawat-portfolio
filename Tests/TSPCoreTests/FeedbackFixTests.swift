@@ -23,7 +23,9 @@ final class FeedbackFixTests: XCTestCase {
         XCTAssertEqual(c.categorize(description: "CRED CLUB CREDIT CARD BILL HDFC", direction: "out").category, "Card bills")
         XCTAssertEqual(c.categorize(description: "AIRTEL POSTPAID BILL BBPS", direction: "out").category, "Phone and internet")
         XCTAssertEqual(c.categorize(description: "TO TRANSFER-UHBVN ELECTRICITY BILL BBPS", direction: "out").category, "Bills")
-        XCTAssertEqual(c.categorize(description: "TRF TO FIXED DEPOSIT XXXXXXXX4521", direction: "out").category, "Investments")
+        // Was "Investments" until Harsh's answer on issue #143 (14 December 2026, "2. A"): opening a fixed deposit is
+        // neither spending nor income.
+        XCTAssertEqual(c.categorize(description: "TRF TO FIXED DEPOSIT XXXXXXXX4521", direction: "out").category, "Fixed deposit")
     }
 
     /// Insurers' premium notices are money mail even when the sender sent only one email.

@@ -519,7 +519,7 @@ public enum SaveTools {
 
     // MARK: Spend categories
 
-    static let categories = Set(Categorizer.spendingCategories + Categorizer.incomeCategories + ["Transfer"])
+    static let categories = Set(Categorizer.spendingCategories + Categorizer.incomeCategories + ["Transfer", Categorizer.fixedDeposit])
 
     static let setCategory = AgentTool(
         name: "set_category",
@@ -549,7 +549,7 @@ public enum SaveTools {
         """)
         if let missing = unique.first(where: { id in !rows.contains { $0.id == id } }) { throw ToolError.badInput("There is no transaction with id \(missing).") }
         for t in rows {
-            let fits = category == "Transfer" || category == "Gifts and family"
+            let fits = Categorizer.ownMoneyMoving(category) || category == "Gifts and family"
                 || (t.direction == "in" ? Categorizer.incomeCategories : Categorizer.spendingCategories).contains(category)
             guard fits else { throw ToolError.badInput("\(category) is for money \(t.direction == "in" ? "out" : "in"); transaction \(t.id) is money \(t.direction).") }
         }
@@ -566,7 +566,7 @@ public enum SaveTools {
             // Held, with the count the question names kept by the app, so Yes changes no more than that.
             let earlier = ctx.tally.webNewsCameIn ? " Words from the web are in this chat, so the assistant asks first."
                 : done > 0 ? " The assistant has already changed \(done) record\(done == 1 ? "" : "s") for this question." : ""
-            let question = "Set \(counted) transaction\(counted == 1 ? "" : "s") to \(FamilyTransfers.shown(category) ?? category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?\(earlier)"
+            let question = "Set \(counted) transaction\(counted == 1 ? "" : "s") to \(Categorizer.shown(category) ?? category)\(remember ? ", the ones asked for and the similar ones from the same places, and remember it" : "")?\(earlier)"
             if let ask = try await ChangeTools.hold("set_category", input, ctx, question: question, detail: ["counted": .number(Double(counted))]) {
                 return ask
             }
@@ -574,7 +574,7 @@ public enum SaveTools {
             allowed = input.raw["counted"]?.double.flatMap { $0 >= 0 && $0 <= 1_000_000 ? Int($0) : nil } ?? manyAtOnce
         }
         var changed = 0
-        let made = try await ChangeTools.change(ctx, "Category: \(FamilyTransfers.shown(category) ?? category)", reason: why, table: "transactions", records: 0) { tx in
+        let made = try await ChangeTools.change(ctx, "Category: \(Categorizer.shown(category) ?? category)", reason: why, table: "transactions", records: 0) { tx in
             // Counted again inside the change: more matching transactions may have come in since Harsh was asked.
             let now = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: tx)
             guard now.count <= allowed else {

@@ -149,6 +149,23 @@ struct JourneyTests {
             #expect(try await home.deposits(home.mom) == 450_000)
             #expect(try await home.netWorth(nil) == 450_000)
             #expect(try await home.cards(.matured).isEmpty)
+
+            // Her November savings statement shows the first deposit's money coming back, the third one's interest, a
+            // new deposit opened and her groceries. The money coming back and the new deposit show as the deposit moving
+            // and count on neither Spending nor Income; the interest stays her income (Harsh, 14 December 2026: "it is not
+            // a spending ... when an FD matures, it is not an income", issue #143).
+            try await home.read("mom-sbi-deposit-moves.pdf", Papers.depositMoves.printed, answer: Papers.momsBankAnswer(Papers.depositMoves))
+            let back = try #require(try await home.row("FD CLOSURE PROCEEDS TD-0101"))
+            #expect(Categorizer.shown(back.category, direction: back.direction) == "Fixed deposit matured")
+            #expect(back.isTransfer)
+            let opened = try #require(try await home.row("TRF TO FD TD-0104"))
+            #expect(Categorizer.shown(opened.category, direction: opened.direction) == "Fixed deposit opened")
+            #expect(opened.isTransfer)
+            let interest = try #require(try await home.row("INT PD ON FD TD-0103"))
+            #expect(interest.category == "Interest")
+            #expect(!interest.isTransfer)
+            #expect(try await home.flow("out", "2026-11", home.mom) == 1_500, "her spending is the groceries alone")
+            #expect(try await home.flow("in", "2026-11", home.mom) == 5_400, "her income is the interest alone")
         }
     }
 
@@ -506,6 +523,19 @@ enum Papers {
                          ["02/12/2026 PENSION CREDIT 25,000.00 Cr 88,000.00",
                           "05/12/2026 NEFT TO HARSH TESTKUMAR 10,000.00 Dr 78,000.00",
                           "11/12/2026 POS GROCERY STORE 1,500.00 Dr 76,500.00"], "76,500.00"))
+
+    /// Mom's November: the first deposit paid out, the third one's interest, a new deposit and groceries.
+    static let depositMoves = Statement(
+        start: "2026-11-01", end: "2026-11-30", opening: 10_000, closing: 113_900,
+        rows: [Row(date: "2026-11-16", text: "FD CLOSURE PROCEEDS TD-0101", amount: 200_000, direction: "in", after: 210_000),
+               Row(date: "2026-11-17", text: "INT PD ON FD TD-0103", amount: 5_400, direction: "in", after: 215_400),
+               Row(date: "2026-11-20", text: "TRF TO FD TD-0104", amount: 100_000, direction: "out", after: 115_400),
+               Row(date: "2026-11-25", text: "POS GROCERY STORE", amount: 1_500, direction: "out", after: 113_900)],
+        printed: lines("01/11/2026 to 30/11/2026", "10,000.00",
+                         ["16/11/2026 FD CLOSURE PROCEEDS TD-0101 2,00,000.00 Cr 2,10,000.00",
+                          "17/11/2026 INT PD ON FD TD-0103 5,400.00 Cr 2,15,400.00",
+                          "20/11/2026 TRF TO FD TD-0104 1,00,000.00 Dr 1,15,400.00",
+                          "25/11/2026 POS GROCERY STORE 1,500.00 Dr 1,13,900.00"], "1,13,900.00"))
 
     static let harshsAccount = "000011112222"   // on scripts/made-up-values.txt
 
