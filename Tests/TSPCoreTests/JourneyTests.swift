@@ -351,6 +351,16 @@ struct JourneyTests {
             #expect(try await home.row("NEFT CR/MEERA TESTKU/SBIN/family")?.note == "Made up: share of the house rent")
             #expect(try await home.flow("in", "2026-12", home.harsh) == 10_000)
             #expect(try await home.netWorth(nil) == 116_500)
+
+            // In Everyone's view he labels Mom's pension with her first name. The label shows on the row and gets its own
+            // line under Pension on the Income page, and the pension still counts once.
+            let pension = try #require(try await home.row("PENSION CREDIT"))
+            try await home.engine.setLabel(transaction: pension, label: "Meera's pension", repeatFor: "PENSION CREDIT")
+            #expect(try await home.row("PENSION CREDIT")?.label == "Meera's pension")
+            #expect(try await home.engine.store.labelTotals(direction: "in", month: "2026-12", person: nil)
+                    == [Store.LabelTotal(category: "Pension", label: "Meera's pension", total: 25_000, count: 1)])
+            #expect(try await home.flow("in", "2026-12", nil) == 35_000)
+            #expect(try await home.netWorth(nil) == 116_500)
         }
     }
 }
