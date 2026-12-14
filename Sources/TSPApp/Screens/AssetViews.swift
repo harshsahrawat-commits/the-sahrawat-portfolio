@@ -118,7 +118,7 @@ struct TransactionList: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
                     if ((t.isTransfer || t.category == "Transfer") && t.category != "Fixed deposit") || t.note != nil { TransferNoteButton(transaction: t) }
-                    if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = FamilyTransfers.shown(t.category) { Chip(text: c, size: 11) }
+                    if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = Categorizer.shown(t.category, direction: t.direction) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
                         .font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -191,10 +191,10 @@ struct CategoryMenu: View {
     let transaction: BankTransaction
 
     var body: some View {
-        let options = (transaction.direction == "in" ? Categorizer.incomeCategories : Categorizer.spendingCategories) + ["Transfer"]
+        let options = (transaction.direction == "in" ? Categorizer.incomeCategories : Categorizer.spendingCategories) + ["Transfer", Categorizer.fixedDeposit]
         Menu {
             ForEach(options, id: \.self) { c in
-                Button(FamilyTransfers.shown(c) ?? c) {
+                Button(Categorizer.shown(c, direction: transaction.direction) ?? c) {
                     app.perform("Saved. Similar ones changed too.") {
                         _ = try await app.engine.setCategory(transaction: transaction, category: c, rememberSimilar: true)
                     }
@@ -208,7 +208,7 @@ struct CategoryMenu: View {
                     Text(FamilyTransfers.label).font(.tsp(11.5, 800)).lineLimit(2).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true).frame(width: 164)
                 } else {
-                    Text(transaction.category ?? "Other").font(.tsp(11.5, 800))
+                    Text(Categorizer.shown(transaction.category, direction: transaction.direction) ?? "Other").font(.tsp(11.5, 800))
                 }
                 if transaction.categoryBy == "guess" { Text("?").font(.tsp(11.5, 800)) }
             }

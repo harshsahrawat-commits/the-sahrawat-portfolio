@@ -191,7 +191,8 @@ public enum FamilyFile {
                             : category == "Transfer" || Importer.looksLikeTransfer(description)
                         if transfer && category != "Transfer" { v["category_by"] = .string("rule") }
                         v["category"] = .string(transfer ? "Transfer" : category ?? "Other")
-                        v["is_transfer"] = .bool(transfer)
+                        // A fixed deposit opened or matured carries the mark too, under its own category (issue #143).
+                        v["is_transfer"] = .bool(transfer || category == Categorizer.fixedDeposit)
                         // The same key a read statement gives its rows, so reading that statement in a check finds them saved.
                         let tail = v["balance_after"]?.double.map { "b" + Importer.r2($0) } ?? v["ref"]?.string.map { "r" + Importer.norm($0) }
                             ?? "d" + Importer.norm(description).prefix(40)

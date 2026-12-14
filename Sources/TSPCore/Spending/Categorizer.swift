@@ -9,6 +9,26 @@ public struct Categorizer: Sendable {
     public static let incomeCategories = ["Pension", "Salary", "Rent received", "Family business", "Interest", "Dividends",
                                           "Refunds", "Investments sold", "Gifts and family", "Other income"]
 
+    /// Money moved into or out of one of the family's own fixed deposits: neither spending nor income, so it counts on
+    /// neither page, and it shows as "Fixed deposit opened" or "Fixed deposit matured" (Harsh, 14 December 2026, on
+    /// issue #143: "Can't we just label a transaction like this as an FD, just to be transparent about it? Because it is
+    /// not a spending, first of all. And when an FD matures, it is not an income. Opening an FD is a kind of an
+    /// investment.").
+    public static let fixedDeposit = "Fixed deposit"
+
+    /// The family's own money moving: a family transfer or a fixed deposit. These rows carry the transfer mark, which
+    /// keeps them out of every spending and income sum.
+    public static func ownMoneyMoving(_ category: String?) -> Bool {
+        category == "Transfer" || category == fixedDeposit
+    }
+
+    /// A category as the app shows it: a family transfer in Harsh's words, a fixed deposit by which way the money went
+    /// ("Fixed deposit" when that isn't known, as for a change to several rows), any other as it is.
+    public static func shown(_ category: String?, direction: String? = nil) -> String? {
+        guard category == fixedDeposit, let direction else { return FamilyTransfers.shown(category) }
+        return direction == "in" ? "Fixed deposit matured" : "Fixed deposit opened"
+    }
+
     public let rules: [CategoryRule]
 
     public init(rules: [CategoryRule]) { self.rules = rules }
@@ -17,7 +37,15 @@ public struct Categorizer: Sendable {
         (["PENSION", "PCDA", "SPARSH", "DPDC"], "Pension", "in"),
         (["SALARY", "SAL CR", "PAYROLL"], "Salary", "in"),
         (["RENT RECEIVED", "=RENT"], "Rent received", "in"),
-        (["INT.PD", "INT PD", "INTEREST CREDIT", "INT CREDIT", "SB INT", "INTEREST PAID", "CREDIT INTEREST"], "Interest", "in"),
+        (["INT.PD", "INT PD", "INTEREST CREDIT", "INT CREDIT", "SB INT", "INTEREST PAID", "CREDIT INTEREST", "FD INT", "INT ON FD",
+          "INTEREST ON FD", "INT ON FIXED", "INTEREST ON FIXED", "INT ON TERM", "INTEREST ON TERM", "DEPOSIT INT"], "Interest", "in"),
+        // After interest, so the interest a deposit pays stays income; before the rest, so a deposit's closing isn't
+        // taken for an investment sold or a refund. Never "DEP" or a bare "FD": SBI prints "DEP TFR" on money in from
+        // anyone, and payment codes hold the letters FD (the family's statements, counted on the Mac, 14 December 2026).
+        // Nor "MATURITY" alone: an insurance policy's or a recurring deposit's maturity is income.
+        (["FUNDING OF FD", "FD FUNDING", "TRF TO FD", "TRANSFER TO FD", "FD BOOKING", "FIXED DEPOSIT", "TERM DEPOSIT", "=STDR",
+          "FD CLOSURE", "FD CLOSED", "FD PREMAT", "FD MATUR", "FD LIQUIDATION", "FD REDEMPTION", "FD PROCEEDS", "TRF FROM FD",
+          "TRANSFER FROM FD"], fixedDeposit, nil),
         (["DIVIDEND", "DIV ", "ACH CR"], "Dividends", "in"),
         (["REFUND", "REVERSAL", "CASHBACK"], "Refunds", "in"),
         (["REDEMPTION", "REDEEM"], "Investments sold", "in"),
@@ -34,7 +62,7 @@ public struct Categorizer: Sendable {
         (["HOSPITAL", "PHARMACY", "APOLLO", "MEDPLUS", "1MG", "PHARMEASY", "NETMEDS", "CLINIC", "DIAGNOSTIC", "PRACTO", "MEDICAL"], "Health", "out"),
         (["SCHOOL", "COLLEGE", "UNIVERSITY", "TUITION", "COURSERA", "UDEMY", "BYJU", "FEES"], "Education", "out"),
         (["LIC ", "LICI", "INSURANCE", "PREMIUM", "STAR HEALTH", "HDFC LIFE", "ICICI PRU", "MAX LIFE", "BAJAJ ALLIANZ", "NIVA BUPA", "ACKO", "POLICYBAZAAR"], "Insurance", "out"),
-        (["MUTUAL FUND", "SIP", "FIXED DEPOSIT", "TRF TO FD", "=PPF", "RD INSTAL", "ZERODHA", "GROWW", "KOTAK SEC", "CAMS", "KFIN", "BSE STAR", "NSE CLEARING", "ICCL", "INDIAN CLEARING", "ONE CENTURION", "CASHFREE*ONE"], "Investments", "out"),
+        (["MUTUAL FUND", "SIP", "=PPF", "RD INSTAL", "ZERODHA", "GROWW", "KOTAK SEC", "CAMS", "KFIN", "BSE STAR", "NSE CLEARING", "ICCL", "INDIAN CLEARING", "ONE CENTURION", "CASHFREE*ONE"], "Investments", "out"),
         (["EMI", "LOAN", "ECS LOAN", "NACH"], "Loan payments", "out"),
         (["ATM", "CASH WDL", "CASH WITHDRAWAL", "ATW", "NWD"], "Cash", "out"),
         (["CHARGES", "CHRG", "FEE", "GST", "SMS ALERT", "AMC CHARGES", "PENALTY", "MIN BAL"], "Fees and charges", "out"),
@@ -60,25 +88,89 @@ public struct Categorizer: Sendable {
         return parts.first ?? ""
     }
 
+    /// A row that only mentions a deposit is not the deposit moving: the words that say what the money was win over the
+    /// deposit words. Going out, tax, a charge or a penalty on a deposit, a loan or an overdraft against one, or interest
+    /// on one is money spent ("TDS ON FIXED DEPOSIT INTEREST", "FD PREMAT CLOSURE PENALTY", "LOAN AGAINST FIXED DEPOSIT
+    /// EMI"); "TAX" counts only when "SAVER", "SAVING" or "SAVINGS" isn't beside it, because a tax-saver deposit is a
+    /// deposit ("TRF TO TAX SAVER FIXED DEPOSIT"). Coming in, a refund of a tax or a charge is a refund
+    /// (`refundAroundADeposit`), and the interest a deposit pays is Interest ("INT PAID ON TERM DEPOSIT", "STDR INTEREST"),
+    /// unless the deposit's own money is coming back with it (`depositComingBack`). Review of the fixed-deposit pull
+    /// request, rounds 1 to 4.
+    static let spentOnADeposit: Set<String> = ["TDS", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST",
+                                               "LOAN", "EMI", "OD", "OVERDRAFT", "INT", "INTT", "INTEREST"]
+    static let taxSaver: Set<String> = ["SAVER", "SAVING", "SAVINGS"]
+    static let depositInterest: Set<String> = ["INT", "INTT", "INTEREST"]
+    /// The deposit's own money coming back: a word that starts with one of `depositClosing`, the word PRIN or PRINCIPAL, or
+    /// one of the deposit list's own phrases for money coming back. Such a credit is the deposit matured even when its
+    /// interest comes with it ("FD CLOSURE PROCEEDS INCL INTEREST", "TRF FROM FD 0012 PRIN+INT").
+    static let depositClosing = ["CLOS", "MATUR", "PREMAT", "PROCEEDS", "LIQUIDAT", "REDEMPTION", "REDEEM"]
+    static let depositPrincipal: Set<String> = ["PRIN", "PRINCIPAL"]
+    static let depositReturning = ["TRF FROM FD", "TRANSFER FROM FD"]
+    /// The interest words that name a deposit only by the letters FD. They file a credit as Interest before the deposit
+    /// words are looked at, so a credit that holds one of them and also says the deposit's money is coming back is
+    /// checked first ("FD INT AND PRIN 0012" is the deposit matured).
+    static let depositInterestPhrases = ["FD INT", "INT ON FD", "INTEREST ON FD"]
+
+    static func depositComingBack(_ words: Set<String>, _ upper: String) -> Bool {
+        words.contains { w in depositClosing.contains { w.hasPrefix($0) } } || !words.isDisjoint(with: depositPrincipal)
+            || depositReturning.contains { upper.contains($0) }
+    }
+
+    /// Money in that holds the deposit words but is the interest the deposit pays.
+    static func interestOnADeposit(_ words: Set<String>) -> Bool { !words.isDisjoint(with: depositInterest) }
+
+    /// Money in that holds the deposit words but is a refund of something the family paid: a cashback, or a refund word
+    /// beside what counts as money spent on a deposit going out (`spentAroundADeposit`: a tax, a charge, a loan, an
+    /// overdraft or interest), such as "TDS REFUND ON FD CLOSURE" or "REVERSAL LOAN AGAINST FIXED DEPOSIT EMI". Any other
+    /// reversal is the deposit's own money coming back ("FD BOOKING REVERSAL", "REVERSAL TRF TO TAX SAVER FIXED
+    /// DEPOSIT"), as a sweep reversal is the family's own money (Importer). Both directions use the one rule, so a refund
+    /// is always of something that counted as spent. Review of the fixed-deposit pull request, rounds 3 and 4.
+    static let refundWords = ["REFUND", "REVERSAL"]
+    static func refundAroundADeposit(_ words: Set<String>, _ upper: String) -> Bool {
+        upper.contains("CASHBACK") || (refundWords.contains { upper.contains($0) } && spentAroundADeposit(words))
+    }
+
+    /// A row that holds the deposit words and also says money was spent: tax, a charge, a loan, an overdraft or interest.
+    /// Going out, it is that spending; coming in beside a refund word, it is a refund (`refundAroundADeposit`).
+    static func spentAroundADeposit(_ words: Set<String>) -> Bool {
+        !words.isDisjoint(with: spentOnADeposit) || (words.contains("TAX") && words.isDisjoint(with: taxSaver))
+    }
+
     /// `holder`: the account holder's name. Banks print it on rows from anyone ("NEFT CR/ROHAN TESTKU/MADE UP TENANT"), so
-    /// Harsh's remembered "Transfer" is never taken from a key made only of it (review of pull request 142).
+    /// Harsh's remembered "Transfer" or "Fixed deposit", which take a row out of Spending and Income, is never taken from a
+    /// key made only of it (review of pull request 142; the self-check of the fixed-deposit pull request).
     public func categorize(description: String, direction: String, holder: [String] = []) -> (category: String, by: String) {
         let key = Self.merchantKey(description)
         let upper = description.uppercased()
         if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }),
-           rule.category != "Transfer" || !FamilyTransfers.holderOnly(key, holder) {
+           !Self.ownMoneyMoving(rule.category) || !FamilyTransfers.holderOnly(key, holder) {
             return (rule.category, "you")
         }
-        // A remembered "Transfer" counts only for rows from the same place, above. Found inside other words, a first name
-        // Harsh filed as family money ("MEERA") would take "MEERAJ TRADERS" out of income too (review of pull request 142).
-        for rule in rules where rule.category != "Transfer" && rule.pattern.count >= 4 && upper.contains(rule.pattern)
+        // A remembered "Transfer" or "Fixed deposit" counts only for rows from the same place, above. Found inside other
+        // words, a first name Harsh filed as family money ("MEERA") would take "MEERAJ TRADERS" out of income too (review of
+        // pull request 142).
+        for rule in rules where !Self.ownMoneyMoving(rule.category) && rule.pattern.count >= 4 && upper.contains(rule.pattern)
             && (rule.direction == nil || rule.direction == direction) {
             return (rule.category, "you")
         }
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
         let words = Set(upper.split(whereSeparator: { !$0.isLetter }).map(String.init))
+        let found: ([String]) -> Bool = { list in list.contains { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) } }
+        // Money in on a deposit row: a refund of a tax or a charge is a refund, and otherwise the deposit's own money coming
+        // back is the deposit matured, before any interest words, because the whole credit is not income.
+        if direction == "in",
+           Self.builtIn.contains(where: { entry in entry.category == Self.fixedDeposit && found(entry.words) }) || found(Self.depositInterestPhrases) {
+            if Self.refundAroundADeposit(words, upper) { return ("Refunds", "rule") }
+            if Self.depositComingBack(words, upper) { return (Self.fixedDeposit, "rule") }
+        }
         for entry in Self.builtIn where entry.direction == nil || entry.direction == direction {
-            if entry.words.contains(where: { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) }) { return (entry.category, "rule") }
+            guard found(entry.words) else { continue }
+            if entry.category == Self.fixedDeposit {
+                if direction == "in", Self.interestOnADeposit(words) { return ("Interest", "rule") }
+                // Money spent around a deposit goes on to the other words below ("LOAN AGAINST FIXED DEPOSIT EMI" is a loan).
+                if direction == "out", Self.spentAroundADeposit(words) { continue }
+            }
+            return (entry.category, "rule")
         }
         return (direction == "in" ? "Other income" : "Other", "guess")
     }

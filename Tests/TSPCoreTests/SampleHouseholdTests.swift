@@ -61,7 +61,12 @@ final class SampleHouseholdTests: XCTestCase {
         // Money moved between the family is a transfer, not income or spending.
         let transfers = try await engine.db.scalarInt("select count(*) from transactions where is_transfer") ?? 0
         let household = book.kotakLedger.rows.filter { $0.txn.description.contains("LATA SAMPLE") }.count
-        XCTAssertEqual(transfers, household * 2 + 2, "household money from Kabir and the Diwali gift to Riya")
+        // A fixed deposit opened from a statement carries the mark too: it is neither spending nor income (Harsh, 14
+        // December 2026, issue #143). The sample's one ("TRF TO FIXED DEPOSIT") falls inside the statement only after the
+        // 3rd of the month.
+        let deposits = (book.kotakLedger.rows + book.sbiLedger.rows + book.hdfcLedger.rows)
+            .filter { $0.txn.description.hasPrefix("TRF TO FIXED DEPOSIT") }.count
+        XCTAssertEqual(transfers, household * 2 + 2 + deposits, "household money from Kabir, the Diwali gift to Riya and the fixed deposit opened")
 
         // Spending is sorted into categories.
         struct Cat: Decodable { let category: String; let total: Double }
