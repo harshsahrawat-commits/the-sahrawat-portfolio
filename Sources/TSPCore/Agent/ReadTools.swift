@@ -116,7 +116,7 @@ public enum ReadTools {
 
     static let findTransactions = AgentTool(
         name: "find_transactions",
-        description: "Spends and money coming in from bank statements, by date range, person, direction, category or words in the description. The totals are worked out by the app over every match and leave out the family's own money moving: transfers between the family's own accounts, and fixed deposits opened or matured (category "Fixed deposit"), which are marked transfer too.",
+        description: "Spends and money coming in from bank statements, by date range, person, direction, category or words in the description. The totals are worked out by the app over every match and leave out the family's own money moving: transfers between the family's own accounts, and fixed deposits opened or matured (category \"Fixed deposit\"), which are marked transfer too.",
         inputSchema: ToolSchema.object([
             "person": ToolSchema.person,
             "from": ToolSchema.text("First date, like 2026-10-01."),
