@@ -376,7 +376,7 @@ public final class Engine: @unchecked Sendable {
     public func unsortedRows(limit: Int = 500) async throws -> [BankTransaction] {
         try await db.rows(BankTransaction.self, """
         select t.id, t.account_id, t.date, t.description, t.amount, t.direction, t.balance_after, t.ref, t.category,
-               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id
+               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id, t.note
         from transactions t join accounts a on a.id = t.account_id
         where t.category_by = 'guess' and not t.is_transfer
         order by t.date desc, t.id desc
