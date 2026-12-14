@@ -109,9 +109,13 @@ struct TransactionList: View {
                 ListRow {
                     Text(Dates.short(t.date)).font(.tsp(12.5, 700)).frame(width: 70, alignment: .leading)
                     if t.notSure { NotSureBadge() }
-                    Text(t.description).font(.tsp(13, 600)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    // A family transfer's label takes two lines, so its description may too: about half as much again
+                    // shows on a narrow window, though at its narrowest, with the Ask panel open, a long bank code can
+                    // still fill both lines before the name.
+                    Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
-                    if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = t.category { Chip(text: c, size: 11) }
+                    if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = FamilyTransfers.shown(t.category) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
                         .font(.tsp(14, 800)).frame(width: 130, alignment: .trailing)
                         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -131,7 +135,7 @@ struct CategoryMenu: View {
         let options = (transaction.direction == "in" ? Categorizer.incomeCategories : Categorizer.spendingCategories) + ["Transfer"]
         Menu {
             ForEach(options, id: \.self) { c in
-                Button(c) {
+                Button(FamilyTransfers.shown(c) ?? c) {
                     app.perform("Saved. Similar ones changed too.") {
                         _ = try await app.engine.setCategory(transaction: transaction, category: c, rememberSimilar: true)
                     }
@@ -139,7 +143,14 @@ struct CategoryMenu: View {
             }
         } label: {
             HStack(spacing: 4) {
-                Text(transaction.category ?? "Other").font(.tsp(11.5, 800))
+                if transaction.category == "Transfer" {
+                    // Harsh's label is long: it wraps onto two lines in a set width, so a narrow row keeps room for who
+                    // the money went to.
+                    Text(FamilyTransfers.label).font(.tsp(11.5, 800)).lineLimit(2).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true).frame(width: 164)
+                } else {
+                    Text(transaction.category ?? "Other").font(.tsp(11.5, 800))
+                }
                 if transaction.categoryBy == "guess" { Text("?").font(.tsp(11.5, 800)) }
             }
             .padding(.horizontal, 8).padding(.vertical, 2)

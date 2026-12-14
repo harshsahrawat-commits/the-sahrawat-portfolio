@@ -236,7 +236,7 @@ public final class Engine: @unchecked Sendable {
 
     /// Changes a transaction's category and remembers it for similar ones.
     public func setCategory(transaction t: BankTransaction, category: String, rememberSimilar: Bool) async throws -> Int {
-        let (count, _) = try await db.batch("Category: \(category)", source: "manual") { tx in
+        let (count, _) = try await db.batch("Category: \(FamilyTransfers.shown(category) ?? category)", source: "manual") { tx in
             try await Self.applyCategory([t], category: category, rememberSimilar: rememberSimilar, in: tx)
         }
         return count
@@ -288,54 +288,43 @@ public final class Engine: @unchecked Sendable {
         return targets.count
     }
 
-    /// Money moved between two family accounts is a transfer, not income or spending. A pair counts only when
-    /// the amounts match, the dates are within two days, and one side names the other: "self", the other
-    /// account's last four digits, or the other account owner's name. Ambiguous pairs are left alone.
-    /// The change is one undoable step in History.
+    /// Money moved between the family's own accounts is "Transferred money between family members" (FamilyTransfers),
+    /// not income or spending. Each row is judged by its own words: it names someone in the family or another family
+    /// account, says the money went to the holder's own account, or is a family card's payment received. A row is never paired with another by amount and date
+    /// (Harsh, 13 December 2026), so a row from someone outside the family keeps counting whatever else moved that day. A
+    /// category Harsh chose decides alone, and a row filed as "Transfer", by him for rows from that place, gets the
+    /// transfer mark too (issue #124). The change is one undoable step in History.
     public func markTransfers() async throws {
         struct Row: Decodable {
-            let id: Int; let accountId: Int; let date: String; let description: String; let amount: Double
-            let direction: String; let personId: Int?; let number: String?
+            let id: Int; let accountId: Int; let description: String; let direction: String; let category: String?; let categoryBy: String?
         }
         let rows = try await db.rows(Row.self, """
-        select t.id, t.account_id, t.date::text as date, t.description, t.amount::float8 as amount, t.direction, a.person_id, a.number
-        from transactions t join accounts a on a.id = t.account_id
-        where not t.is_transfer and coalesce(t.category_by, '') <> 'you'
+        select t.id, t.account_id, t.description, t.direction, t.category, t.category_by from transactions t
+        where not t.is_transfer and (t.category = 'Transfer' or coalesce(t.category_by, '') <> 'you')
         """)
-        let people = try await store.people()
-
-        func names(_ personId: Int?) -> [[String]] {
-            guard let p = people.first(where: { $0.id == personId }) else { return [] }
-            return [p.name.uppercased().split(whereSeparator: { !$0.isLetter }).map(String.init).filter { $0.count >= 3 }]
-        }
-        func mentions(_ t: Row, _ other: Row) -> Bool {
-            let d = t.description.uppercased()
-            if d.contains("SELF") || d.contains("OWN ACCOUNT") || d.contains("OWN A/C") { return true }
-            let last4 = String((other.number ?? "").filter(\.isNumber).suffix(4))
-            if last4.count == 4 && d.contains(last4) { return true }
-            let words = Set(d.split(whereSeparator: { !$0.isLetter }).map(String.init))
-            return names(other.personId).contains { parts in
-                guard let first = parts.first, words.contains(first) else { return false }
-                return parts.count == 1 || parts.dropFirst().contains(where: words.contains)
+        guard !rows.isEmpty else { return }
+        let family = try await FamilyTransfers.Family.load(db)
+        let rules = try await db.rows(CategoryRule.self, "select * from category_rules")
+        let categorizer = Categorizer(rules: rules)
+        let marked = rows.filter { t in
+            guard t.category == "Transfer" else {
+                return FamilyTransfers.isFamilyTransfer(t.description, accountId: t.accountId, direction: t.direction, category: t.category,
+                                                        family: family)
             }
+            // Filed as "Transfer" by Harsh's remembered choice: only a row from the same place as the one he filed, as
+            // the categorizer decides now. A row an older version filed because his remembered words turned up inside its
+            // own keeps counting, as it did then (review of pull request 142).
+            guard t.categoryBy == "you" else { return true }
+            let now = categorizer.categorize(description: t.description, direction: t.direction, holder: family.holder(of: t.accountId))
+            return now.category == "Transfer" && now.by == "you"
         }
-        func partners(_ t: Row) -> [Row] {
-            rows.filter { o in
-                o.id != t.id && o.accountId != t.accountId && o.direction != t.direction && abs(o.amount - t.amount) < 0.005 &&
-                abs(Dates.daysBetween(t.date, o.date) ?? 99) <= 2 && (mentions(t, o) || mentions(o, t))
-            }
-        }
-        var ids: Set<Int> = []
-        for t in rows where t.direction == "out" {
-            let ps = partners(t)
-            guard ps.count == 1, let o = ps.first, partners(o).map(\.id) == [t.id] else { continue }
-            ids.insert(t.id)
-            ids.insert(o.id)
-        }
-        guard !ids.isEmpty else { return }
-        _ = try await db.batch("Marked transfers between family accounts", source: "manual") { tx in
-            for id in ids {
-                try await tx.update("transactions", id: id, ["is_transfer": true, "category": "Transfer", "category_by": "rule"])
+        guard !marked.isEmpty else { return }
+        _ = try await db.batch("Marked transfers between family members", source: "manual") { tx in
+            for t in marked {
+                // A row already filed as "Transfer" keeps who filed it; only the mark is added.
+                let values: [String: JSONValue] = t.category == "Transfer" ? ["is_transfer": true]
+                    : ["is_transfer": true, "category": "Transfer", "category_by": "rule"]
+                try await tx.update("transactions", id: t.id, values)
             }
         }
     }
