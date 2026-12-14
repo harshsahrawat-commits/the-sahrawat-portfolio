@@ -38,13 +38,14 @@ public struct Categorizer: Sendable {
         (["SALARY", "SAL CR", "PAYROLL"], "Salary", "in"),
         (["RENT RECEIVED", "=RENT"], "Rent received", "in"),
         (["INT.PD", "INT PD", "INTEREST CREDIT", "INT CREDIT", "SB INT", "INTEREST PAID", "CREDIT INTEREST", "FD INT", "INT ON FD",
-          "INT ON FIXED", "INTEREST ON FIXED", "DEPOSIT INT"], "Interest", "in"),
+          "INTEREST ON FD", "INT ON FIXED", "INTEREST ON FIXED", "INT ON TERM", "INTEREST ON TERM", "DEPOSIT INT"], "Interest", "in"),
         // After interest, so the interest a deposit pays stays income; before the rest, so a deposit's closing isn't
         // taken for an investment sold or a refund. Never "DEP" or a bare "FD": SBI prints "DEP TFR" on money in from
         // anyone, and payment codes hold the letters FD (the family's statements, counted on the Mac, 14 December 2026).
+        // Nor "MATURITY" alone: an insurance policy's or a recurring deposit's maturity is income.
         (["FUNDING OF FD", "FD FUNDING", "TRF TO FD", "TRANSFER TO FD", "FD BOOKING", "FIXED DEPOSIT", "TERM DEPOSIT", "=STDR",
           "FD CLOSURE", "FD CLOSED", "FD PREMAT", "FD MATUR", "FD LIQUIDATION", "FD REDEMPTION", "FD PROCEEDS", "TRF FROM FD",
-          "TRANSFER FROM FD", "MATURITY PROCEEDS"], fixedDeposit, nil),
+          "TRANSFER FROM FD"], fixedDeposit, nil),
         (["DIVIDEND", "DIV ", "ACH CR"], "Dividends", "in"),
         (["REFUND", "REVERSAL", "CASHBACK"], "Refunds", "in"),
         (["REDEMPTION", "REDEEM"], "Investments sold", "in"),
@@ -87,24 +88,31 @@ public struct Categorizer: Sendable {
         return parts.first ?? ""
     }
 
+    /// Tax, a charge or a penalty on a deposit is money spent, not the deposit moving, so the deposit words never take a
+    /// row going out that holds one of these ("TDS ON FIXED DEPOSIT INTEREST", "FD PREMAT CLOSURE PENALTY").
+    static let spentOnADeposit: Set<String> = ["TDS", "TAX", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST"]
+
     /// `holder`: the account holder's name. Banks print it on rows from anyone ("NEFT CR/ROHAN TESTKU/MADE UP TENANT"), so
-    /// Harsh's remembered "Transfer" is never taken from a key made only of it (review of pull request 142).
+    /// Harsh's remembered "Transfer" or "Fixed deposit", which take a row out of Spending and Income, is never taken from a
+    /// key made only of it (review of pull request 142; the self-check of the fixed-deposit pull request).
     public func categorize(description: String, direction: String, holder: [String] = []) -> (category: String, by: String) {
         let key = Self.merchantKey(description)
         let upper = description.uppercased()
         if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }),
-           rule.category != "Transfer" || !FamilyTransfers.holderOnly(key, holder) {
+           !Self.ownMoneyMoving(rule.category) || !FamilyTransfers.holderOnly(key, holder) {
             return (rule.category, "you")
         }
-        // A remembered "Transfer" counts only for rows from the same place, above. Found inside other words, a first name
-        // Harsh filed as family money ("MEERA") would take "MEERAJ TRADERS" out of income too (review of pull request 142).
-        for rule in rules where rule.category != "Transfer" && rule.pattern.count >= 4 && upper.contains(rule.pattern)
+        // A remembered "Transfer" or "Fixed deposit" counts only for rows from the same place, above. Found inside other
+        // words, a first name Harsh filed as family money ("MEERA") would take "MEERAJ TRADERS" out of income too (review of
+        // pull request 142).
+        for rule in rules where !Self.ownMoneyMoving(rule.category) && rule.pattern.count >= 4 && upper.contains(rule.pattern)
             && (rule.direction == nil || rule.direction == direction) {
             return (rule.category, "you")
         }
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
         let words = Set(upper.split(whereSeparator: { !$0.isLetter }).map(String.init))
         for entry in Self.builtIn where entry.direction == nil || entry.direction == direction {
+            if entry.category == Self.fixedDeposit, direction == "out", !words.isDisjoint(with: Self.spentOnADeposit) { continue }
             if entry.words.contains(where: { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) }) { return (entry.category, "rule") }
         }
         return (direction == "in" ? "Other income" : "Other", "guess")

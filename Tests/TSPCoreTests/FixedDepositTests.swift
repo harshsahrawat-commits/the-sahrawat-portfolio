@@ -154,6 +154,40 @@ final class FixedDepositTests: XCTestCase {
         try await adds("out", "2027-01", to: 30_000)
     }
 
+    /// "Tax, a charge or interest on a deposit, and a policy's or a recurring deposit's maturity, still count": only the
+    /// deposit itself moving is neither spending nor income (Harsh named fixed deposits only; check 3 keeps a deposit's
+    /// interest as income). Found in the builder's self-check.
+    func testTaxAChargeOrInterestOnADepositAndOtherMaturitiesStillCount() async throws {
+        try await read([("2027-02-02", "TDS ON FIXED DEPOSIT INTEREST", 50, "out"),
+                        ("2027-02-03", "FD PREMAT CLOSURE PENALTY", 100, "out"),
+                        ("2027-02-04", "INTEREST ON TERM DEPOSIT 0013", 300, "in"),
+                        ("2027-02-05", "LIC MATURITY PROCEEDS 0016", 10_000, "in"),
+                        ("2027-02-06", "RD MATURITY PROCEEDS 0014", 2_100, "in")])
+        try await shows(["TDS ON FIXED DEPOSIT INTEREST": ("Taxes", true), "FD PREMAT CLOSURE PENALTY": ("Fees and charges", true),
+                         "INTEREST ON TERM DEPOSIT 0013": ("Interest", true), "LIC MATURITY PROCEEDS 0016": ("Other income", true),
+                         "RD MATURITY PROCEEDS 0014": ("Other income", true)])
+        try await adds("out", "2027-02", to: 150)
+        try await adds("in", "2027-02", to: 12_400)
+    }
+
+    /// "A remembered "Fixed deposit" never comes from Meera's own name, or from words found inside another row": banks print
+    /// the holder's name on rows from anyone, so filing one deposit row that shows only her name must not take her tenant's
+    /// rent out of Income (the same rule as a remembered "Transfer", review of pull request 142). Found in the builder's
+    /// self-check.
+    func testARememberedFixedDepositNeverComesFromMeerasOwnNameOrFromInsideOtherWords() async throws {
+        try await read([("2027-03-02", "NEFT CR/MEERA TESTKU/MADE UP FINANCE CO", 30_000, "in")])
+        XCTAssertEqual(Categorizer.merchantKey("NEFT CR/MEERA TESTKU/MADE UP FINANCE CO"), "MEERA TESTKU")
+        let back = try await saved("NEFT CR/MEERA TESTKU/MADE UP FINANCE CO")
+        _ = try await engine.setCategory(transaction: try XCTUnwrap(back), category: Categorizer.fixedDeposit, rememberSimilar: true)
+        try await shows(["NEFT CR/MEERA TESTKU/MADE UP FINANCE CO": ("Fixed deposit matured", false)])
+
+        try await read([("2027-04-02", "NEFT CR/MEERA TESTKU/MADE UP TENANT", 20_000, "in"),
+                        ("2027-04-03", "NEFT CR/MEERA TESTKUNJ TRADERS", 5_000, "in")])
+        try await shows(["NEFT CR/MEERA TESTKU/MADE UP TENANT": ("Other income", true),
+                         "NEFT CR/MEERA TESTKUNJ TRADERS": ("Other income", true)])
+        try await adds("in", "2027-04", to: 25_000)
+    }
+
     /// Check 8, on a made-up family file: a row the file leaves to the app ("FUNDING OF FD") opens a deposit and counts on
     /// neither page, as in a read statement, and her net worth doesn't change: filing the row moves it between pages only.
     /// The Mac check runs the same on the family's own file.

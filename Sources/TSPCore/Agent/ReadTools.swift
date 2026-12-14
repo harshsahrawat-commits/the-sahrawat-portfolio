@@ -116,7 +116,7 @@ public enum ReadTools {
 
     static let findTransactions = AgentTool(
         name: "find_transactions",
-        description: "Spends and money coming in from bank statements, by date range, person, direction, category or words in the description. The totals are worked out by the app over every match and leave out transfers between the family's own accounts.",
+        description: "Spends and money coming in from bank statements, by date range, person, direction, category or words in the description. The totals are worked out by the app over every match and leave out the family's own money moving: transfers between the family's own accounts, and fixed deposits opened or matured (category "Fixed deposit"), which are marked transfer too.",
         inputSchema: ToolSchema.object([
             "person": ToolSchema.person,
             "from": ToolSchema.text("First date, like 2026-10-01."),
@@ -180,7 +180,7 @@ public enum ReadTools {
 
     static let spendingByCategory = AgentTool(
         name: "spending_by_category",
-        description: "Monthly totals by category from bank statements (the Spending and Income pages' own sums, transfers between the family's own accounts left out), plus the total for each of the last few months.",
+        description: "Monthly totals by category from bank statements (the Spending and Income pages' own sums, transfers between the family's own accounts and fixed deposits opened or matured left out), plus the total for each of the last few months.",
         inputSchema: ToolSchema.object([
             "person": ToolSchema.person,
             "month": ToolSchema.text("The month to split by category, like 2026-10. Default: this month."),
