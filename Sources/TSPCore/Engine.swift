@@ -242,6 +242,12 @@ public final class Engine: @unchecked Sendable {
         return count
     }
 
+    /// What the category menu says once a pick is saved: how many rows it changed, since rows from the same place change
+    /// with it only when there are any (a home-services company's six rows, or a stall's one).
+    public static func categorySaved(changed: Int) -> String {
+        changed <= 1 ? "Saved." : "Saved. \(changed - 1) more \(changed == 2 ? "row" : "rows") from the same place changed too."
+    }
+
     /// The transactions a category change touches: these, and with `rememberSimilar` the others from the same places
     /// going the same way that Harsh hasn't set himself. The candidates are read once for each direction, so a change to
     /// many transactions doesn't read them all again for each one. The assistant counts these before changing many.

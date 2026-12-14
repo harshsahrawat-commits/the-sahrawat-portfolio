@@ -63,11 +63,13 @@ final class UnsortedRowsTests: XCTestCase {
         try await engine.unsortedRows().map(\.description)
     }
 
-    /// Picks a category for one row from its own menu, as the app does: rows from the same place follow.
-    func pick(_ words: String, _ category: String) async throws {
+    /// Picks a category for one row from its own menu, as the app does: rows from the same place follow. Returns how
+    /// many rows changed.
+    @discardableResult
+    func pick(_ words: String, _ category: String) async throws -> Int {
         let found = try await saved(words)
         let row = try XCTUnwrap(found, words)
-        _ = try await engine.setCategory(transaction: row, category: category, rememberSimilar: true)
+        return try await engine.setCategory(transaction: row, category: category, rememberSimilar: true)
     }
 
     /// Check 1: "Meera's statement has a payment to a made-up stall that no word rule knows: Needs you asks 'What was this
@@ -159,6 +161,27 @@ final class UnsortedRowsTests: XCTestCase {
         XCTAssertEqual(left, ["UPI/DR/MADE UP GROCER/okaxis"])
         let other = try await saved("UPI/DR/MADE UP STALL/ybl")
         XCTAssertEqual(other?.category, "Groceries")
+    }
+
+    /// Check 8 (the screen check on the family file, 14 December 2026, found the menu saying "Similar ones changed too."
+    /// when only the picked row had changed): "After a pick, TSP says how many rows changed: 'Saved.' for a row alone,
+    /// and 'Saved. 2 more rows from the same place changed too.' when two more payments to that stall follow it."
+    func testThePickSaysHowManyRowsItChanged() async throws {
+        try await read([("2027-03-05", "UPI/DR/MADE UP STALL/okaxis", 400, "out"),
+                        ("2027-03-12", "UPI/DR/MADE UP STALL/ybl", 450, "out"),
+                        ("2027-03-13", "UPI/DR/MADE UP STALL/paytm", 300, "out"),
+                        ("2027-03-14", "UPI/DR/MADE UP GROCER/okaxis", 600, "out"),
+                        ("2027-03-15", "UPI/DR/MADE UP TAILOR/okaxis", 900, "out"),
+                        ("2027-03-16", "UPI/DR/MADE UP TAILOR/ybl", 700, "out")])
+        let alone = try await pick("UPI/DR/MADE UP GROCER/okaxis", "Groceries")
+        XCTAssertEqual(alone, 1)
+        XCTAssertEqual(Engine.categorySaved(changed: alone), "Saved.")
+        let three = try await pick("UPI/DR/MADE UP STALL/okaxis", "Groceries")
+        XCTAssertEqual(three, 3)
+        XCTAssertEqual(Engine.categorySaved(changed: three), "Saved. 2 more rows from the same place changed too.")
+        let two = try await pick("UPI/DR/MADE UP TAILOR/ybl", "Shopping")
+        XCTAssertEqual(two, 2)
+        XCTAssertEqual(Engine.categorySaved(changed: two), "Saved. 1 more row from the same place changed too.")
     }
 
     /// Check 5: "Harsh undoes the pick in History: the rows from that place ask again, counted under Other as before."

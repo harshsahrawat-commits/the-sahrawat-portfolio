@@ -33,7 +33,7 @@ struct UnsortedRowsSheet: View {
                 Text("All done. Every bank row has a category.").font(.body)
                 Spacer(minLength: 0)
             } else {
-                ScrollView { TransactionList(transactions: rows).padding(.trailing, 4) }
+                ScrollView { TransactionList(transactions: rows, wholeDescription: true).padding(.trailing, 4) }
                 if total > rows.count {
                     Text("Showing the newest \(rows.count) of \(total).").font(.small).foregroundStyle(Color.muted)
                 }
