@@ -80,7 +80,51 @@ public struct Categorizer: Sendable {
     /// is from the tenant), and a payment gateway's name printed before the shop's ("UPI/DR/RAZORPAY/MADE UP CAFE" is from
     /// the cafe). Empty when the row names no place of its own: a pick on it then changes that row alone.
     public static func merchantKey(_ description: String, holder: [String] = []) -> String {
-        keyParts(description).first { !FamilyTransfers.holderOnly($0, holder) && !gateway($0) } ?? ""
+        keyParts(description).first { !holdersOwn($0, holder) && !gateway($0) } ?? ""
+    }
+
+    /// The holder's own name: whole or cut short, as `FamilyTransfers.holderOnly` reads it, or run together into one word
+    /// as a UPI handle prints it ("meeratestkumar@okaxis" gives "MEERATESTKUMAR", "meera.t@oksbi" gives "MEERAT"). Banks
+    /// print it on rows from anyone, so it never names the place (review of pull request 158, finding 2).
+    static func holdersOwn(_ part: String, _ holder: [String]) -> Bool {
+        FamilyTransfers.holderOnly(part, holder) || holdersHandle(part, holder)
+    }
+
+    /// One word made only of the holder's name parts run together, two or more of them, the first name whole among them
+    /// and the last part perhaps cut short, to one letter even ("MEERAT"). An initial with the surname ("MTESTKUMAR") may
+    /// be anyone in the family, as "M TESTKUMAR" may, so it is not the holder's.
+    static func holdersHandle(_ part: String, _ holder: [String]) -> Bool {
+        guard !part.contains(" "), let first = holder.first, holder.count >= 2, part.contains(first) else { return false }
+        func covered(_ rest: Substring, by left: [String], pieces: Int) -> Bool {
+            if rest.isEmpty { return pieces >= 2 }
+            for (i, name) in left.enumerated() {
+                var others = left
+                others.remove(at: i)
+                if rest.hasPrefix(name), covered(rest.dropFirst(name.count), by: others, pieces: pieces + 1) { return true }
+                if pieces >= 1, name.hasPrefix(rest) { return true }
+            }
+            return false
+        }
+        return covered(Substring(part), by: holder, pieces: 0)
+    }
+
+    /// Whether the row's place comes only after the holder's own name, as many banks print money coming in ("NEFT
+    /// CR/MEERA TESTKU/RENT" in Meera's account). The part after the name may be the payer, or only a note the payer
+    /// typed: "RENT" there may be any tenant's rent, or Meera's own money moved from another account. So a pick of family
+    /// money or a deposit on such a row changes that row alone: it is never remembered, and it never reaches, or is taken
+    /// by, another row (review of pull request 158, finding 1, keeping the guard of pull request 142).
+    public static func foundPastTheHolder(_ description: String, holder: [String]) -> Bool {
+        for part in keyParts(description) {
+            if holdersOwn(part, holder) { return true }
+            if !gateway(part) { return false }
+        }
+        return false
+    }
+
+    /// The place a pick of this category remembers for a row, and spreads by: none for family money or a deposit on a
+    /// row whose place comes only after the holder's own name (`foundPastTheHolder`).
+    public static func pickKey(_ description: String, holder: [String], category: String) -> String {
+        ownMoneyMoving(category) && foundPastTheHolder(description, holder: holder) ? "" : merchantKey(description, holder: holder)
     }
 
     /// The row's parts that can name a place, in the order printed (issue #147):
@@ -110,7 +154,7 @@ public struct Categorizer: Sendable {
 
     /// Whether a remembered place is one by the rules above, for a row of this holder's.
     static func stillAPlace(_ pattern: String, holder: [String]) -> Bool {
-        keyParts(pattern) == [pattern] && !FamilyTransfers.holderOnly(pattern, holder) && !gateway(pattern)
+        keyParts(pattern) == [pattern] && !holdersOwn(pattern, holder) && !gateway(pattern)
     }
 
     /// Payment gateways and apps that collect for many shops, schools and companies, and print their own name before the
@@ -195,12 +239,13 @@ public struct Categorizer: Sendable {
 
     /// `holder`: the account holder's name. Banks print it on rows from anyone ("NEFT CR/ROHAN TESTKU/MADE UP TENANT"), so
     /// Harsh's remembered "Transfer" or "Fixed deposit", which take a row out of Spending and Income, is never taken from a
-    /// key made only of it (review of pull request 142; the self-check of the fixed-deposit pull request).
+    /// key made only of it (review of pull request 142; the self-check of the fixed-deposit pull request), nor from a key
+    /// found only after it (`foundPastTheHolder`, review of pull request 158).
     public func categorize(description: String, direction: String, holder: [String] = []) -> (category: String, by: String) {
         let key = Self.merchantKey(description, holder: holder)
         let upper = description.uppercased()
         if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }),
-           !Self.ownMoneyMoving(rule.category) || !FamilyTransfers.holderOnly(key, holder) {
+           !Self.ownMoneyMoving(rule.category) || !Self.foundPastTheHolder(description, holder: holder) {
             return (rule.category, "you")
         }
         // A remembered "Transfer" or "Fixed deposit" counts only for rows from the same place, above. Found inside other

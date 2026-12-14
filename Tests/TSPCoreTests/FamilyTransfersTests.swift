@@ -592,8 +592,10 @@ final class FamilyTransfersTests: XCTestCase {
         XCTAssertEqual(marked, ["2026-12-02", "2026-12-03", "2026-12-04", "2027-01-02"])
         XCTAssertEqual(["TO TRANSFER-UPI/DR/4123/TARA/SBIN", "NEFT/STATE BANK OF INDIA/MADE UP TRADERS", "DIRECT DR/MADE UP FINANCE/EMI",
                         "CAS PRES CHQ/MADE UP TRADERS"].map { Categorizer.merchantKey($0) }, ["TARA", "MADE UP TRADERS", "MADE UP FINANCE", "MADE UP TRADERS"])
-        // Issue #147: the pick on "NEFT CR/ROHAN TESTKU/MEERA" in Rohan's own account remembers Meera, who paid him, never
-        // his own name, which the bank prints on rows from anyone there. (Before the fix it remembered "ROHAN TESTKU".)
+        // Issue #147: Rohan's own name, which the bank prints on rows from anyone in his account, is never remembered.
+        // (Before the fix the pick on "NEFT CR/ROHAN TESTKU/MEERA" remembered "ROHAN TESTKU".) Meera is remembered from
+        // the rows that print her first; that pick, family money on a row that prints Rohan's name first, remembers
+        // nothing (review of pull request 158, finding 1).
         let filed = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
         XCTAssertEqual(filed.map(\.pattern).sorted(), ["MEERA", "NEFT CR"])
         // The holder's own name, not the family's surname: "M TESTKUMAR" may be anyone in the family (check 6).

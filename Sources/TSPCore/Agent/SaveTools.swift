@@ -555,9 +555,9 @@ public enum SaveTools {
         }
         // Count every transaction the change would touch, similar ones included, before changing anything. Changes made
         // earlier in the same question count too, so a big change split into small steps is still asked about.
-        let counted = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: ctx.store.db).count
+        let counted = try await Engine.categoryTargets(rows, category: category, rememberSimilar: remember, in: ctx.store.db).count
         // A remembered place is a record too: one category rule each.
-        let rules = try await remember ? Engine.rememberedPlaces(rows, in: ctx.store.db).count : 0
+        let rules = try await remember ? Engine.rememberedPlaces(rows, category: category, in: ctx.store.db).count : 0
         let done = ctx.tally.records
         var allowed = manyAtOnce - done
         // Carrying out a Yes always goes by the count its question named: the question may have been asked because of
@@ -576,7 +576,7 @@ public enum SaveTools {
         var changed = 0
         let made = try await ChangeTools.change(ctx, "Category: \(Categorizer.shown(category) ?? category)", reason: why, table: "transactions", records: 0) { tx in
             // Counted again inside the change: more matching transactions may have come in since Harsh was asked.
-            let now = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: tx)
+            let now = try await Engine.categoryTargets(rows, category: category, rememberSimilar: remember, in: tx)
             guard now.count <= allowed else {
                 throw ToolError.badInput("\(now.count) transactions match now, more than Harsh was asked about. Ask him again.")
             }

@@ -253,9 +253,10 @@ public final class Engine: @unchecked Sendable {
     /// accounts, or as a fixed deposit, follows only a pick on a row from the same place marked the same way: a pick on
     /// an ordinary row never puts family money or a deposit back on the Spending or Income page (issue #147), while
     /// correcting one wrongly marked row corrects the others marked with it. The candidates are read once for each
-    /// direction, so a change to many transactions doesn't read them all again for each one. The assistant counts these
-    /// before changing many.
-    static func categoryTargets(_ rows: [BankTransaction], rememberSimilar: Bool, in db: SQLRunner) async throws -> Set<Int> {
+    /// direction, so a change to many transactions doesn't read them all again for each one. A pick of family money or a
+    /// deposit never spreads from or to a row whose place comes only after the holder's own name
+    /// (`Categorizer.foundPastTheHolder`). The assistant counts these before changing many.
+    static func categoryTargets(_ rows: [BankTransaction], category: String, rememberSimilar: Bool, in db: SQLRunner) async throws -> Set<Int> {
         var targets = Set(rows.map(\.id))
         guard rememberSimilar else { return targets }
         let holders = try await Self.holders(in: db)
@@ -263,7 +264,7 @@ public final class Engine: @unchecked Sendable {
             // Each place picked, with the marks its picked rows carry ("" for none).
             var marks: [String: Set<String>] = [:]
             for t in rows where t.direction == direction {
-                let key = Self.placeKey(t, holders)
+                let key = Self.pickKey(t, holders, category)
                 if !key.isEmpty { marks[key, default: []].insert(Self.mark(t) ?? "") }
             }
             guard !marks.isEmpty else { continue }
@@ -272,7 +273,7 @@ public final class Engine: @unchecked Sendable {
             where t.direction = $1 and coalesce(t.category_by, '') <> 'you'
             """, [.text(direction)])
             targets.formUnion(others.filter { o in
-                guard let picked = marks[Self.placeKey(o, holders)] else { return false }
+                guard let picked = marks[Self.pickKey(o, holders, category)] else { return false }
                 return Self.mark(o).map { picked.contains($0) } ?? true
             }.map(\.id))
         }
@@ -298,10 +299,15 @@ public final class Engine: @unchecked Sendable {
         Categorizer.merchantKey(t.description, holder: holders[t.accountId] ?? [])
     }
 
-    /// The places a pick on these rows remembers, one category rule each.
-    static func rememberedPlaces(_ rows: [BankTransaction], in db: SQLRunner) async throws -> Set<String> {
+    /// The place a pick of this category remembers for a row and spreads by (`Categorizer.pickKey`).
+    static func pickKey(_ t: BankTransaction, _ holders: [Int: [String]], _ category: String) -> String {
+        Categorizer.pickKey(t.description, holder: holders[t.accountId] ?? [], category: category)
+    }
+
+    /// The places a pick of this category on these rows remembers, one category rule each.
+    static func rememberedPlaces(_ rows: [BankTransaction], category: String, in db: SQLRunner) async throws -> Set<String> {
         let holders = try await Self.holders(in: db)
-        return Set(rows.map { Self.placeKey($0, holders) }.filter { !$0.isEmpty })
+        return Set(rows.map { Self.pickKey($0, holders, category) }.filter { !$0.isEmpty })
     }
 
     /// Sets the category inside the caller's batch: on the transactions, and with `rememberSimilar` as a rule for each
@@ -311,12 +317,12 @@ public final class Engine: @unchecked Sendable {
     static func applyCategory(_ rows: [BankTransaction], category: String, rememberSimilar: Bool, targets known: Set<Int>? = nil,
                               in tx: Tx) async throws -> Int {
         var targets = known ?? []
-        if known == nil { targets = try await categoryTargets(rows, rememberSimilar: rememberSimilar, in: tx) }
+        if known == nil { targets = try await categoryTargets(rows, category: category, rememberSimilar: rememberSimilar, in: tx) }
         if rememberSimilar {
             let holders = try await Self.holders(in: tx)
             var directions: [String: Set<String>] = [:]
             for t in rows {
-                let key = Self.placeKey(t, holders)
+                let key = Self.pickKey(t, holders, category)
                 if !key.isEmpty { directions[key, default: []].insert(t.direction) }
             }
             for (key, ways) in directions.sorted(by: { $0.key < $1.key }) {
