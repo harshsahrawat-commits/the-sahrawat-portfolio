@@ -92,9 +92,10 @@ public struct Categorizer: Sendable {
     /// deposit words. Going out, tax, a charge or a penalty on a deposit, a loan or an overdraft against one, or interest
     /// on one is money spent ("TDS ON FIXED DEPOSIT INTEREST", "FD PREMAT CLOSURE PENALTY", "LOAN AGAINST FIXED DEPOSIT
     /// EMI"); "TAX" counts only when "SAVER", "SAVING" or "SAVINGS" isn't beside it, because a tax-saver deposit is a
-    /// deposit ("TRF TO TAX SAVER FIXED DEPOSIT"). Coming in, a refund is a refund ("TDS REFUND ON FIXED DEPOSIT"), and the
-    /// interest a deposit pays is Interest ("INT PAID ON TERM DEPOSIT", "STDR INTEREST"), unless the deposit's own money is
-    /// coming back with it (`depositComingBack`). Review of the fixed-deposit pull request, rounds 1 and 2.
+    /// deposit ("TRF TO TAX SAVER FIXED DEPOSIT"). Coming in, a refund of a tax or a charge is a refund
+    /// (`refundAroundADeposit`), and the interest a deposit pays is Interest ("INT PAID ON TERM DEPOSIT", "STDR INTEREST"),
+    /// unless the deposit's own money is coming back with it (`depositComingBack`). Review of the fixed-deposit pull
+    /// request, rounds 1 to 3.
     static let spentOnADeposit: Set<String> = ["TDS", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST",
                                                "LOAN", "EMI", "OD", "OVERDRAFT", "INT", "INTT", "INTEREST"]
     static let taxSaver: Set<String> = ["SAVER", "SAVING", "SAVINGS"]
@@ -118,9 +119,14 @@ public struct Categorizer: Sendable {
     /// Money in that holds the deposit words but is the interest the deposit pays.
     static func interestOnADeposit(_ words: Set<String>) -> Bool { !words.isDisjoint(with: depositInterest) }
 
-    /// Money in that holds the deposit words but is a refund, by the Refunds words below.
-    static func refundAroundADeposit(_ upper: String) -> Bool {
-        builtIn.contains { entry in entry.category == "Refunds" && entry.words.contains { upper.contains($0) } }
+    /// Money in that holds the deposit words but is a refund of something the family paid: a cashback, or a refund word
+    /// beside a tax or a charge ("TDS REFUND ON FD CLOSURE", "REVERSAL OF FD PREMAT CLOSURE PENALTY"). Any other reversal
+    /// is the deposit's own money coming back ("FD BOOKING REVERSAL"), as a sweep reversal is the family's own money
+    /// (Importer). Review of the fixed-deposit pull request, round 3.
+    static let refundOfACharge: Set<String> = ["TDS", "TAX", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST"]
+    static let refundWords = ["REFUND", "REVERSAL"]
+    static func refundAroundADeposit(_ words: Set<String>, _ upper: String) -> Bool {
+        upper.contains("CASHBACK") || (refundWords.contains { upper.contains($0) } && !words.isDisjoint(with: refundOfACharge))
     }
 
     /// Money out that holds the deposit words but was spent: tax, a charge, a loan, an overdraft or interest.
@@ -148,16 +154,16 @@ public struct Categorizer: Sendable {
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
         let words = Set(upper.split(whereSeparator: { !$0.isLetter }).map(String.init))
         let found: ([String]) -> Bool = { list in list.contains { $0.hasPrefix("=") ? words.contains(String($0.dropFirst())) : upper.contains($0) } }
-        // A deposit's own money coming back is the deposit matured, before any interest words: the whole credit is not income.
-        if direction == "in", Self.depositComingBack(words, upper),
+        // Money in on a deposit row: a refund of a tax or a charge is a refund, and otherwise the deposit's own money coming
+        // back is the deposit matured, before any interest words, because the whole credit is not income.
+        if direction == "in",
            Self.builtIn.contains(where: { entry in entry.category == Self.fixedDeposit && found(entry.words) }) || found(Self.depositInterestPhrases) {
-            return (Self.fixedDeposit, "rule")
+            if Self.refundAroundADeposit(words, upper) { return ("Refunds", "rule") }
+            if Self.depositComingBack(words, upper) { return (Self.fixedDeposit, "rule") }
         }
         for entry in Self.builtIn where entry.direction == nil || entry.direction == direction {
             guard found(entry.words) else { continue }
             if entry.category == Self.fixedDeposit {
-                // A refund coming in goes on to the Refunds words below.
-                if direction == "in", Self.refundAroundADeposit(upper) { continue }
                 if direction == "in", Self.interestOnADeposit(words) { return ("Interest", "rule") }
                 // Money spent around a deposit goes on to the other words below ("LOAN AGAINST FIXED DEPOSIT EMI" is a loan).
                 if direction == "out", Self.spentAroundADeposit(words) { continue }

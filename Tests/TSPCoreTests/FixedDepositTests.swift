@@ -177,7 +177,9 @@ final class FixedDepositTests: XCTestCase {
     /// (a deposit's interest stays income) and Harsh's "it is not a spending ... when an FD matures, it is not an income"
     /// (14 December 2026), which names only the deposit itself moving. Review round 1. Round 2: the deposit's own money
     /// coming back with its interest ("TRF FROM FD 0012 PRIN+INT") is the deposit matured, not Interest (check 2); a tax
-    /// refund on a deposit stays Refunds; "FEES" alone is the app's school-fees word, so that row is Education.
+    /// refund on a deposit stays Refunds; "FEES" alone is the app's school-fees word, so that row is Education. Round 3: a
+    /// refund counts as Refunds only beside a tax or a charge, or as a cashback, and before the closing words, so "TDS
+    /// REFUND ON FD CLOSURE" is a refund while "FD BOOKING REVERSAL" is the deposit's own money coming back.
     func testARowThatOnlyMentionsADepositCountsAsWhatTheMoneyWas() async throws {
         try await read([("2027-05-02", "INT PAID ON TERM DEPOSIT 0013", 100, "in"),
                         ("2027-05-02", "BY INT ON STDR 0012", 200, "in"),
@@ -233,7 +235,23 @@ final class FixedDepositTests: XCTestCase {
                         ("2027-05-08", "FD BOOKING 0032", 23_000, "out"),
                         ("2027-05-07", "FD CLOSED 0033", 24_000, "in"),
                         ("2027-05-07", "FD MATURED 0034", 26_000, "in"),
-                        ("2027-05-08", "UPI/DR/FD/MADE UP SHOP", 30, "out")])
+                        ("2027-05-08", "UPI/DR/FD/MADE UP SHOP", 30, "out"),
+                        // Review round 3: a refund of a tax or a charge on a deposit is a refund, even on a deposit that
+                        // is closing; any other reversal is the deposit's own money coming back.
+                        ("2027-05-09", "TDS REFUND ON FD CLOSURE 0012", 55, "in"),
+                        ("2027-05-09", "REVERSAL OF FD PREMAT CLOSURE PENALTY", 65, "in"),
+                        ("2027-05-09", "TAX REFUND ON TERM DEPOSIT 0041", 41, "in"),
+                        ("2027-05-09", "CHARGE REVERSAL FIXED DEPOSIT 0042", 42, "in"),
+                        ("2027-05-09", "CHARGES REFUND TERM DEPOSIT 0043", 43, "in"),
+                        ("2027-05-09", "CHRG REVERSAL FIXED DEPOSIT 0044", 44, "in"),
+                        ("2027-05-09", "PENAL REFUND TERM DEPOSIT 0045", 46, "in"),
+                        ("2027-05-09", "FEE REFUND FIXED DEPOSIT 0047", 47, "in"),
+                        ("2027-05-09", "FEES REVERSAL TERM DEPOSIT 0048", 48, "in"),
+                        ("2027-05-09", "GST REVERSAL FIXED DEPOSIT 0049", 49, "in"),
+                        ("2027-05-09", "FD BOOKING REVERSAL 0032", 23_000, "in"),
+                        ("2027-05-09", "REVERSAL TRF TO FD 0013", 10_000, "in"),
+                        ("2027-05-09", "FD FUNDING REVERSAL 0030", 21_000, "in"),
+                        ("2027-05-09", "REFUND OF FD BOOKING 0036", 9_000, "in")])
         try await shows(["INT PAID ON TERM DEPOSIT 0013": ("Interest", true), "BY INT ON STDR 0012": ("Interest", true),
                          "INT. ON FIXED DEPOSIT 0013": ("Interest", true), "INTT PD ON TERM DEPOSIT": ("Interest", true),
                          "STDR INTEREST 0013": ("Interest", true),
@@ -281,7 +299,21 @@ final class FixedDepositTests: XCTestCase {
                          "FD CLOSED 0033": ("Fixed deposit matured", false),
                          "FD MATURED 0034": ("Fixed deposit matured", false),
                          "UPI/DR/FD/MADE UP SHOP": ("Other", true)])
-        try await adds("in", "2027-05", to: 1_605)
+        try await shows(["TDS REFUND ON FD CLOSURE 0012": ("Refunds", true),
+                         "REVERSAL OF FD PREMAT CLOSURE PENALTY": ("Refunds", true),
+                         "TAX REFUND ON TERM DEPOSIT 0041": ("Refunds", true),
+                         "CHARGE REVERSAL FIXED DEPOSIT 0042": ("Refunds", true),
+                         "CHARGES REFUND TERM DEPOSIT 0043": ("Refunds", true),
+                         "CHRG REVERSAL FIXED DEPOSIT 0044": ("Refunds", true),
+                         "PENAL REFUND TERM DEPOSIT 0045": ("Refunds", true),
+                         "FEE REFUND FIXED DEPOSIT 0047": ("Refunds", true),
+                         "FEES REVERSAL TERM DEPOSIT 0048": ("Refunds", true),
+                         "GST REVERSAL FIXED DEPOSIT 0049": ("Refunds", true),
+                         "FD BOOKING REVERSAL 0032": ("Fixed deposit matured", false),
+                         "REVERSAL TRF TO FD 0013": ("Fixed deposit matured", false),
+                         "FD FUNDING REVERSAL 0030": ("Fixed deposit matured", false),
+                         "REFUND OF FD BOOKING 0036": ("Fixed deposit matured", false)])
+        try await adds("in", "2027-05", to: 2_085)
         try await adds("out", "2027-05", to: 10_556)
     }
 
