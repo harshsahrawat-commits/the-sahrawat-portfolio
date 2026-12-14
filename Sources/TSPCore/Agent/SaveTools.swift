@@ -557,7 +557,7 @@ public enum SaveTools {
         // earlier in the same question count too, so a big change split into small steps is still asked about.
         let counted = try await Engine.categoryTargets(rows, rememberSimilar: remember, in: ctx.store.db).count
         // A remembered place is a record too: one category rule each.
-        let rules = remember ? Set(rows.map { Categorizer.merchantKey($0.description) }.filter { !$0.isEmpty }).count : 0
+        let rules = try await remember ? Engine.rememberedPlaces(rows, in: ctx.store.db).count : 0
         let done = ctx.tally.records
         var allowed = manyAtOnce - done
         // Carrying out a Yes always goes by the count its question named: the question may have been asked because of

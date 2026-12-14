@@ -249,21 +249,45 @@ public final class Engine: @unchecked Sendable {
     }
 
     /// The transactions a category change touches: these, and with `rememberSimilar` the others from the same places
-    /// going the same way that Harsh hasn't set himself. The candidates are read once for each direction, so a change to
-    /// many transactions doesn't read them all again for each one. The assistant counts these before changing many.
+    /// going the same way that Harsh hasn't set himself. A row already marked as money moved between the family's own
+    /// accounts, or as a fixed deposit, is never one of the others: it keeps its own label, so a pick never puts family
+    /// money or a deposit back on the Spending or Income page (issue #147). The candidates are read once for each
+    /// direction, so a change to many transactions doesn't read them all again for each one. The assistant counts these
+    /// before changing many.
     static func categoryTargets(_ rows: [BankTransaction], rememberSimilar: Bool, in db: SQLRunner) async throws -> Set<Int> {
         var targets = Set(rows.map(\.id))
         guard rememberSimilar else { return targets }
+        let holders = try await Self.holders(in: db)
         for direction in Set(rows.map(\.direction)) {
-            let keys = Set(rows.filter { $0.direction == direction }.map { Categorizer.merchantKey($0.description) }.filter { !$0.isEmpty })
+            let keys = Set(rows.filter { $0.direction == direction }.map { Self.placeKey($0, holders) }.filter { !$0.isEmpty })
             guard !keys.isEmpty else { continue }
             let others = try await db.rows(BankTransaction.self, """
             select t.*, null as institution, null as person_id from transactions t
-            where t.direction = $1 and coalesce(t.category_by, '') <> 'you'
-            """, [.text(direction)])
-            targets.formUnion(others.filter { keys.contains(Categorizer.merchantKey($0.description)) }.map(\.id))
+            where t.direction = $1 and coalesce(t.category_by, '') <> 'you' and not t.is_transfer
+              and coalesce(t.category, '') not in ('Transfer', $2)
+            """, [.text(direction), .text(Categorizer.fixedDeposit)])
+            targets.formUnion(others.filter { keys.contains(Self.placeKey($0, holders)) }.map(\.id))
         }
         return targets
+    }
+
+    /// The words of each account holder's name, by account: the account's saved owner whatever its kind, as the Importer
+    /// takes it, and none while an account has no owner yet.
+    static func holders(in db: SQLRunner) async throws -> [Int: [String]] {
+        struct Owner: Decodable { let id: Int; let personId: Int; let name: String }
+        let owners = try await db.rows(Owner.self, "select a.id, a.person_id, p.name from accounts a join people p on p.id = a.person_id")
+        return Dictionary(owners.map { ($0.id, FamilyTransfers.Member(personId: $0.personId, name: $0.name).parts) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The place a row comes from, as a pick remembers it: never the holder's own name (issue #147).
+    static func placeKey(_ t: BankTransaction, _ holders: [Int: [String]]) -> String {
+        Categorizer.merchantKey(t.description, holder: holders[t.accountId] ?? [])
+    }
+
+    /// The places a pick on these rows remembers, one category rule each.
+    static func rememberedPlaces(_ rows: [BankTransaction], in db: SQLRunner) async throws -> Set<String> {
+        let holders = try await Self.holders(in: db)
+        return Set(rows.map { Self.placeKey($0, holders) }.filter { !$0.isEmpty })
     }
 
     /// Sets the category inside the caller's batch: on the transactions, and with `rememberSimilar` as a rule for each
@@ -275,9 +299,10 @@ public final class Engine: @unchecked Sendable {
         var targets = known ?? []
         if known == nil { targets = try await categoryTargets(rows, rememberSimilar: rememberSimilar, in: tx) }
         if rememberSimilar {
+            let holders = try await Self.holders(in: tx)
             var directions: [String: Set<String>] = [:]
             for t in rows {
-                let key = Categorizer.merchantKey(t.description)
+                let key = Self.placeKey(t, holders)
                 if !key.isEmpty { directions[key, default: []].insert(t.direction) }
             }
             for (key, ways) in directions.sorted(by: { $0.key < $1.key }) {
