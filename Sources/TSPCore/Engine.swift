@@ -391,12 +391,11 @@ public final class Engine: @unchecked Sendable {
     static func unsortedCard(out: Int, in incoming: Int) -> NeedsYou? {
         let n = out + incoming
         guard n > 0 else { return nil }
-        let place = incoming == 0 ? (n == 1 ? "it counts under Other" : "they count under Other")
-            : out == 0 ? (n == 1 ? "it counts under Other income" : "they count under Other income")
-            : "money out counts under Other and money in under Other income"
+        // The card shows two short lines, so its words say only where the rows count meanwhile; the list it opens says why.
+        let place = incoming == 0 ? "Other" : out == 0 ? "Other income" : "Other and Other income"
         return .init(id: "unsorted", kind: .unsorted,
                      title: n == 1 ? "What was this bank row?" : "What were these \(n) bank rows?",
-                     detail: "TSP couldn't tell from the bank's words. Until you pick, \(place).", refId: nil)
+                     detail: "Until you pick, \(n == 1 ? "it counts" : "they count") under \(place).", refId: nil)
     }
 
     public func needsYou() async -> [NeedsYou] {

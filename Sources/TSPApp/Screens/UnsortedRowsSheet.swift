@@ -11,6 +11,7 @@ struct UnsortedRowsSheet: View {
     @State private var rows: [BankTransaction] = []
     @State private var total = 0
     @State private var loaded = false
+    @State private var failed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -23,7 +24,12 @@ struct UnsortedRowsSheet: View {
                 Spacer()
                 Button { dismiss() } label: { Icon(name: "close", size: 16) }.buttonStyle(.smallPlain).accessibilityLabel("Close")
             }
-            if loaded && rows.isEmpty {
+            if failed {
+                Text("TSP couldn't open these rows. Close this and try again.").font(.body)
+                Spacer(minLength: 0)
+            } else if !loaded {
+                Spacer(minLength: 0)
+            } else if rows.isEmpty {
                 Text("All done. Every bank row has a category.").font(.body)
                 Spacer(minLength: 0)
             } else {
@@ -35,8 +41,16 @@ struct UnsortedRowsSheet: View {
         }
         .padding(24).frame(width: 760, height: 560).background(Color.paper)
         .task(id: app.refresh) {
-            rows = (try? await app.engine.unsortedRows()) ?? []
-            total = (try? await app.engine.unsortedCount()).map { $0.out + $0.incoming } ?? rows.count
+            // "All done" only after the rows were read: a failed read says so instead.
+            do {
+                let found = try await app.engine.unsortedRows()
+                let counts = try await app.engine.unsortedCount()
+                rows = found
+                total = counts.out + counts.incoming
+                failed = false
+            } catch {
+                failed = true
+            }
             loaded = true
         }
     }

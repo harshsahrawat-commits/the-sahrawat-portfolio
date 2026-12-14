@@ -78,7 +78,7 @@ final class UnsortedRowsTests: XCTestCase {
         let first = await card()
         let shown = try XCTUnwrap(first)
         XCTAssertEqual(shown.title, "What was this bank row?")
-        XCTAssertEqual(shown.detail, "TSP couldn't tell from the bank's words. Until you pick, it counts under Other.")
+        XCTAssertEqual(shown.detail, "Until you pick, it counts under Other.")
         let asked = try await asking()
         XCTAssertEqual(asked, ["UPI/DR/MADE UP STALL/okaxis"])
         let row = try await saved("UPI/DR/MADE UP STALL/okaxis")
@@ -127,12 +127,12 @@ final class UnsortedRowsTests: XCTestCase {
                         ("2027-03-07", "UPI/CR/MADE UP TUTOR/okaxis", 3_000, "in")])
         var shown = await card()
         XCTAssertEqual(shown?.title, "What were these 2 bank rows?")
-        XCTAssertEqual(shown?.detail, "TSP couldn't tell from the bank's words. Until you pick, money out counts under Other and money in under Other income.")
+        XCTAssertEqual(shown?.detail, "Until you pick, they count under Other and Other income.")
 
         try await pick("UPI/DR/MADE UP STALL/okaxis", "Groceries")
         shown = await card()
         XCTAssertEqual(shown?.title, "What was this bank row?")
-        XCTAssertEqual(shown?.detail, "TSP couldn't tell from the bank's words. Until you pick, it counts under Other income.")
+        XCTAssertEqual(shown?.detail, "Until you pick, it counts under Other income.")
         var left = try await asking()
         XCTAssertEqual(left, ["UPI/CR/MADE UP TUTOR/okaxis"])
 
@@ -153,7 +153,7 @@ final class UnsortedRowsTests: XCTestCase {
                         ("2027-03-13", "UPI/DR/MADE UP GROCER/okaxis", 600, "out")])
         let before = await card()
         XCTAssertEqual(before?.title, "What were these 3 bank rows?")
-        XCTAssertEqual(before?.detail, "TSP couldn't tell from the bank's words. Until you pick, they count under Other.")
+        XCTAssertEqual(before?.detail, "Until you pick, they count under Other.")
         try await pick("UPI/DR/MADE UP STALL/okaxis", "Groceries")
         let left = try await asking()
         XCTAssertEqual(left, ["UPI/DR/MADE UP GROCER/okaxis"])
@@ -205,7 +205,7 @@ final class UnsortedRowsTests: XCTestCase {
         }
         let shown = await card()
         XCTAssertEqual(shown?.title, "What were these 5 bank rows?")
-        XCTAssertEqual(shown?.detail, "TSP couldn't tell from the bank's words. Until you pick, they count under Other income.")
+        XCTAssertEqual(shown?.detail, "Until you pick, they count under Other income.")
     }
 
     /// Check 6: "Rows from Meera's account and Rohan's ask on the same card, for the whole family, and the list says whose

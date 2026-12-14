@@ -135,8 +135,10 @@ public struct Categorizer: Sendable {
     /// have."). Two kinds, from the fifth review of the fixed-deposit pull request:
     /// - a refund word with interest, a loan or an overdraft beside the deposit's own money coming back: "FD PREMAT
     ///   CLOSURE INT REVERSAL" may be interest given back or the deposit closing;
-    /// - a refund of tax beside a tax-saver word: "TAX REFUND ON TAX SAVER FIXED DEPOSIT" may be a tax refund or the
-    ///   deposit. "TAX SAVER" alone names the deposit ("REVERSAL TRF TO TAX SAVER FIXED DEPOSIT" is the deposit matured).
+    /// - a refund of tax, with SAVER, SAVING or SAVINGS anywhere in the row: "TAX REFUND ON TAX SAVER FIXED DEPOSIT" may
+    ///   be a tax refund or the deposit, and so may "TAX REFUND ON FIXED DEPOSIT CR TO SAVINGS AC", where TSP can't tell
+    ///   a savings account from a tax-saver deposit. "TAX SAVER" alone names the deposit ("REVERSAL TRF TO TAX SAVER
+    ///   FIXED DEPOSIT" is the deposit matured).
     /// A refund of a charge (TDS, a penalty, a fee, GST) is still a refund, as Harsh chose in round 3.
     static let chargeOnADeposit: Set<String> = ["TDS", "CHARGE", "CHARGES", "CHRG", "PENALTY", "PENAL", "FEE", "FEES", "GST"]
     static func unclearAroundADeposit(_ words: Set<String>, _ upper: String) -> Bool {
