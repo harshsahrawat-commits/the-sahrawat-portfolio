@@ -8,6 +8,7 @@ struct FlowView: View {
     @State private var months: [Store.MonthTotal] = []
     @State private var selected: Int = 11
     @State private var categories: [Store.CategoryTotal] = []
+    @State private var labels: [Store.LabelTotal] = []
     @State private var category: String?
     @State private var txns: [BankTransaction] = []
 
@@ -45,6 +46,17 @@ struct FlowView: View {
                                     Text(Money.full(c.total)).font(.tsp(13.5, 800))
                                 }
                                 ShareBar(fraction: total > 0 ? c.total / total : 0, fill: category == c.category ? .lime : .navy)
+                                // Harsh's labels in Everyone's view, each with its total under its category (Harsh, 14
+                                // December 2026, "A"). Part of the category's total above, not added to it.
+                                ForEach(labels.filter { $0.category == c.category }, id: \.label) { l in
+                                    HStack(spacing: 6) {
+                                        Icon(name: "tag", size: 12, weight: 2.4)
+                                        Text(l.label).font(.tsp(12.5, 650)).lineLimit(1)
+                                        Spacer()
+                                        Text(Money.full(l.total)).font(.tsp(12.5, 750))
+                                    }
+                                    .padding(.leading, 14)
+                                }
                             }
                             .contentShape(Rectangle())
                             .hoverable()
@@ -66,6 +78,7 @@ struct FlowView: View {
             months = (try? await app.store.monthlyTotals(direction: direction, months: 12, person: app.person)) ?? []
             let m = months.indices.contains(selected) ? months[selected].month : Dates.monthKey(Date())
             categories = (try? await app.store.categoryTotals(direction: direction, month: m, person: app.person)) ?? []
+            labels = app.person == nil ? ((try? await app.store.labelTotals(direction: direction, month: m, person: nil)) ?? []) : []
             txns = ((try? await app.store.transactions(direction: direction, month: m, person: app.person)) ?? []).filter { !$0.isTransfer }
         }
     }

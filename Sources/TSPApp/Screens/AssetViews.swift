@@ -111,12 +111,16 @@ struct TransactionList: View {
                     if t.notSure { NotSureBadge() }
                     // A family transfer's label takes two lines, so its description may too: about half as much again
                     // shows on a narrow window, though at its narrowest, with the Ask panel open, a long bank code can
-                    // still fill both lines before the name. Harsh's note, if any, goes under it.
+                    // still fill both lines before the name. Harsh's label and note, if any, go under it.
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.description).font(.tsp(13, 600)).lineLimit(showCategoryMenu && t.category == "Transfer" ? 2 : 1)
+                        if let label = t.label { Chip(text: label, fill: .lime, icon: "tag", size: 11).help("Your label") }
                         if let note = t.note { Text(note).font(.small).foregroundStyle(Color.muted).lineLimit(2) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
+                    // Labels are given and changed only in Everyone's view (Harsh, 14 December 2026: "when we are
+                    // viewing them together as a family"); one person's view shows them and can't change them.
+                    if app.person == nil && showCategoryMenu { LabelButton(transaction: t) }
                     if ((t.isTransfer || t.category == "Transfer") && t.category != "Fixed deposit") || t.note != nil { TransferNoteButton(transaction: t) }
                     if showCategoryMenu { CategoryMenu(transaction: t) } else if let c = Categorizer.shown(t.category, direction: t.direction) { Chip(text: c, size: 11) }
                     Text((t.direction == "in" ? "+" : "−") + Money.full(t.amount, paise: true))
@@ -179,6 +183,83 @@ struct TransferNoteButton: View {
                 }
             }
             .padding(16).frame(width: 340)
+        }
+    }
+}
+
+/// Harsh's own label for a row, such as "Meera's salary" (Harsh, 14 December 2026). With "Every one like this" it is kept
+/// for rows from the same place in the same person's accounts, now and when later statements are read. Saving is one
+/// change in History; an empty label takes it off this row and stops the repeat.
+struct LabelButton: View {
+    @EnvironmentObject var app: AppState
+    let transaction: BankTransaction
+    @State private var open = false
+    @State private var text = ""
+    @State private var everyOne = true
+    @State private var place: String?
+    @State private var looked = false
+
+    /// The account holder's first name, as the app shows people (Harsh, 14 December 2026: first names, not "Mom").
+    var whose: String {
+        let name = app.people.first { $0.id == transaction.personId }?.name.split(separator: " ").first.map(String.init)
+        return name.map { "\($0)'s" } ?? "this person's"
+    }
+
+    var body: some View {
+        Button {
+            text = transaction.label ?? ""
+            everyOne = true
+            place = nil
+            looked = false
+            open = true
+        } label: {
+            Text(transaction.label == nil ? "Add label" : "Edit label").font(.tsp(11.5, 800))
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+                .foregroundStyle(Color.ink)
+        }
+        .buttonStyle(.plain)
+        .hoverable(.item)
+        .fixedSize()
+        .help("Give this money a short name of your own, such as whose salary it is")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let long = !Engine.labelFits(label)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your label for this money").font(.bodyStrong)
+                Text("A short name you choose, such as whose salary it is. The money still counts once, in the same kind as before. Leave it empty to take the label off.")
+                    .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                FocusedField(placeholder: "For example: whose salary this is", text: $text)
+                Text("\(label.count) of \(Engine.labelLimit) letters").font(.small).foregroundStyle(Color.muted)
+                if long { Text("Keep it to \(Engine.labelLimit) letters or fewer.").font(.small).padding(8).outlined(10, fill: .coral) }
+                // The box names the place the label would repeat for. A row that names no place of its own (only the
+                // account holder's name) keeps the label on this row alone, and says so.
+                if !label.isEmpty {
+                    if let place {
+                        Toggle("Also label every \(transaction.direction == "in" ? "payment from" : "payment to") “\(place)” in \(whose) accounts, now and in later statements", isOn: $everyOne)
+                            .toggleStyle(.checkbox).font(.small).fixedSize(horizontal: false, vertical: true)
+                    } else if looked {
+                        Text("The bank's words on this payment name no one else, so the label goes on this payment only.")
+                            .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button("Cancel") { open = false }.buttonStyle(.smallPlain)
+                    Button("Save") {
+                        let t = transaction, repeatIt = everyOne && place != nil
+                        open = false
+                        app.perform(label.isEmpty ? "Label taken off." : "Label saved.") {
+                            _ = try await app.engine.setLabel(transaction: t, label: label, everyOneLikeThis: repeatIt)
+                        }
+                    }
+                    .buttonStyle(.smallPrimary)
+                    .disabled(long || (label.isEmpty && transaction.label == nil))
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16).frame(width: 360)
+            .task { place = await app.engine.labelPlace(of: transaction); looked = true }
         }
     }
 }

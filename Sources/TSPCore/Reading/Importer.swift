@@ -211,15 +211,20 @@ public struct Importer {
             // carries the mark under its own category (issue #143).
             let transfer = cat.by == "you" ? cat.category == "Transfer" : Self.looksLikeTransfer(description)
             let category = transfer ? "Transfer" : cat.category
+            // A label Harsh keeps for rows like this ("every one like this") lands on the new row: the same place, going
+            // the same way, in the same person's accounts (Engine.setLabel).
+            let labelKey = Categorizer.labelKey(description, holder: holders[accountId] ?? [])
             let text = try await tx.jsonText("""
             with ins as (
-              insert into transactions(account_id, date, description, amount, direction, balance_after, ref, category, category_by, is_transfer, dedup_key, source_doc_id)
-              values ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+              insert into transactions(account_id, date, description, amount, direction, balance_after, ref, category, category_by, is_transfer, dedup_key, source_doc_id, label)
+              values ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                      (select r.label from label_rules r join accounts a on a.person_id = r.person_id
+                       where a.id = $1 and r.pattern = $13 and r.direction = $5))
               on conflict (dedup_key) do nothing returning id)
             select to_json((select id from ins))::text
             """, [.int(accountId), .text(date), .text(description), .double(amount), .text(direction), .opt(balance), .opt(ref),
                   .text(category), .text(transfer && cat.by != "you" ? "rule" : cat.by), .bool(Categorizer.ownMoneyMoving(category)), .text(key),
-                  .opt(documentId)])
+                  .opt(documentId), .text(labelKey)])
             let newId = Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
             if newId == nil { summary.duplicates += 1 } else { summary.transactions += 1 }
             byAccount[accountId, default: []].append((newId, amount, direction, balance))

@@ -242,6 +242,101 @@ public final class Engine: @unchecked Sendable {
         return count
     }
 
+    // MARK: - Labels
+
+    /// The longest label, counted in letters as they show (Harsh's approved check 7, 14 December 2026). The database
+    /// only refuses a blank label or one past 200, so this limit is the app's.
+    public static let labelLimit = 40
+
+    public enum LabelError: LocalizedError, Equatable {
+        case tooLong, gone
+        public var errorDescription: String? {
+            switch self {
+            case .tooLong: return "A label is at most \(Engine.labelLimit) letters."
+            case .gone: return "This transaction is no longer there."
+            }
+        }
+    }
+
+    /// Puts Harsh's own label on a bank row, given in Everyone's view (Harsh, 14 December 2026: "we should have the option
+    /// to attach certain labels to certain recurring money movement or even a one-time movement"). With
+    /// `everyOneLikeThis` it is kept for rows from the same place, going the same way, in the same person's accounts: the
+    /// rows already read that have no label, or the label kept for that place until now, get it at once, and later ones
+    /// when their statement is read. An empty label takes it off this row and, when it is the one kept for the place,
+    /// stops the repeat; other rows keep theirs. One step in History, which Undo takes back whole. Returns how many rows
+    /// changed.
+    @discardableResult
+    public func setLabel(transaction t: BankTransaction, label: String, everyOneLikeThis: Bool) async throws -> Int {
+        let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.labelFits(text) else { throw LabelError.tooLong }
+        let (count, _) = try await db.batch(text.isEmpty ? "Label removed" : "Label: \(text)", source: "manual") { tx in
+            try await Self.applyLabel(t.id, label: text, everyOneLikeThis: everyOneLikeThis, in: tx)
+        }
+        return count
+    }
+
+    /// At most 40 letters as they show, and within the database's own bound of 200 characters, which a few letters made
+    /// of many joined characters (a family emoji is seven) can pass before 40.
+    public static func labelFits(_ text: String) -> Bool {
+        text.count <= labelLimit && text.unicodeScalars.count <= 200
+    }
+
+    /// The place a label on this row would repeat for, such as "MADE UP EMPLOYER SALARY", or nil when it can't repeat:
+    /// the row names only the holder's own name, or its account has no owner yet. The label box says which.
+    public func labelPlace(of t: BankTransaction) async -> String? {
+        guard t.personId != nil, let family = try? await FamilyTransfers.Family.load(db) else { return nil }
+        let key = Categorizer.labelKey(t.description, holder: family.holder(of: t.accountId))
+        return key.isEmpty ? nil : key
+    }
+
+    static func applyLabel(_ id: Int, label text: String, everyOneLikeThis: Bool, in tx: Tx) async throws -> Int {
+        struct Row: Decodable {
+            let id: Int; let accountId: Int; let description: String; let direction: String; let personId: Int?; let label: String?
+        }
+        guard let row = try await tx.row(Row.self, """
+        select t.id, t.account_id, t.description, t.direction, a.person_id, t.label
+        from transactions t join accounts a on a.id = t.account_id where t.id = $1 for update of t
+        """, [.int(id)]) else { throw LabelError.gone }
+        let holder = try await FamilyTransfers.Family.load(tx).holder(of: row.accountId)
+        let key = Categorizer.labelKey(row.description, holder: holder)
+        var changed = 0
+        if row.label != (text.isEmpty ? nil : text) {
+            try await tx.update("transactions", id: row.id, ["label": text.isEmpty ? .null : .string(text)])
+            changed += 1
+        }
+        guard !key.isEmpty, let person = row.personId else { return changed }
+        let place: [SQLValue] = [.text(key), .text(row.direction), .int(person)]
+        if text.isEmpty {
+            // Only the label kept for the place stops repeating: clearing a one-off label on a row leaves another label
+            // that repeats for the same place alone.
+            if let old = row.label {
+                try await tx.execute("delete from label_rules where pattern = $1 and direction = $2 and person_id = $3 and label = $4",
+                                     place + [.text(old)])
+            }
+            return changed
+        }
+        guard everyOneLikeThis else { return changed }
+        let kept = try await tx.scalarText("select label from label_rules where pattern = $1 and direction = $2 and person_id = $3", place)
+        try await tx.execute("""
+        insert into label_rules(pattern, direction, person_id, label) values ($1, $2, $3, $4)
+        on conflict on constraint label_rules_one_label do update set label = excluded.label
+        where label_rules.label is distinct from excluded.label
+        """, place + [.text(text)])
+        // The rows already read: those with no label, and those with the label kept for this place until now, so a label
+        // changed with the box ticked (a spelling fixed) changes on every row it repeated on.
+        struct Other: Decodable { let id: Int; let description: String; let label: String? }
+        let others = try await tx.rows(Other.self, """
+        select t.id, t.description, t.label from transactions t join accounts a on a.id = t.account_id
+        where t.direction = $1 and a.person_id = $2 and t.id <> $3 and (t.label is null or t.label = $4)
+        order by t.id for update of t
+        """, [.text(row.direction), .int(person), .int(row.id), .opt(kept)])
+        for o in others where o.label != text && Categorizer.labelKey(o.description, holder: holder) == key {
+            try await tx.update("transactions", id: o.id, ["label": .string(text)])
+            changed += 1
+        }
+        return changed
+    }
+
     /// The transactions a category change touches: these, and with `rememberSimilar` the others from the same places
     /// going the same way that Harsh hasn't set himself. The candidates are read once for each direction, so a change to
     /// many transactions doesn't read them all again for each one. The assistant counts these before changing many.

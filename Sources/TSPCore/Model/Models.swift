@@ -102,6 +102,9 @@ public struct BankTransaction: Codable, Identifiable, Hashable, Sendable {
     /// Harsh's own short note, written on a family transfer (Harsh, 13 December 2026). Stays on the Mac: the assistant's
     /// answers about transactions leave it out.
     public var note: String?
+    /// Harsh's own label for the row, such as "Meera's salary", given in Everyone's view (Harsh, 14 December 2026). It
+    /// names what the money was and changes no total: the row still counts once, under its category.
+    public var label: String?
 }
 
 public struct FixedDeposit: Codable, Identifiable, Hashable, Sendable {
