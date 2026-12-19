@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-13 at aaa3406
+verified: 2026-12-19 at 0871bd3
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -19,10 +19,11 @@ These are the owner's rules for how Claude works, in every repository and every 
 
 The owner is a product manager, an electrical engineer fluent with AI, not a coder.
 
-- **Explain as to a product manager.** Start with the everyday picture and what it means for the people who use the product, then the choice to make. Name each technical term and explain it in a few words beside it. Use plain sentences, no arrow chains.
+- **Explain as to a product manager.** Start with what it means for the people who use the product, in plain words, then the choice to make. Name each technical term and explain it in a few words beside it. Use plain sentences, no arrow chains.
+- **Explain with the owner's own things, never an outside example.** Use the owner's real projects, files and screens, and the people who use that product. Never bring in a picture or a scene from another field (a bakery, a restaurant chain) or from another of the owner's products, unless the owner asks for one. The reason: twice such a picture confused the owner where the plain facts would not have (the owner, 18 and 19 December 2026).
 - **Say back what you understood, first.** Whenever the owner shares something (an idea, a link, a document, an answer or a new rule), open the reply with two or three plain sentences on what you understood it to say and what you will do with it, then act. The reason: the owner is still learning to put ideas into words, and a misreading caught in two lines costs less than work built on it (the owner, 7 December 2026).
 - **One point at a time.** In chat, send one question or one sub-point, then wait for the answer before the next. A big review (an audit, dozens of picks) comes as one page the owner answers at their own pace instead.
-- **Every option is a scene.** Describe each option as what a person would experience, with a concrete example and names, and recommend one.
+- **Every option is a scene.** Describe each option as what a person would experience in that same product or project, with a concrete example and names, and recommend one.
 - **Name one next step.** Asked what comes next, give one step and its reason, not a roadmap.
 - **Build everything the idea needs.** When the owner shares a feature, work out every missing piece (screens, tables, server code, wiring) and list them in the plan with a build order. Only product choices go back to the owner.
 - **Name things in the owner's words.** Threads, sessions, features, screens, pages and test titles are named so the owner understands them from the name alone. Keep a name the owner gave exactly ("class attendance page" never becomes "register"). If that name already belongs to something else, say so and agree a new one. Names already in the code stay until a change renames them.
