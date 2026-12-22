@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-13 at aaa3406
+verified: 2026-12-22 at 97291af
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -19,10 +19,11 @@ These are the owner's rules for how Claude works, in every repository and every 
 
 The owner is a product manager, an electrical engineer fluent with AI, not a coder.
 
-- **Explain as to a product manager.** Start with the everyday picture and what it means for the people who use the product, then the choice to make. Name each technical term and explain it in a few words beside it. Use plain sentences, no arrow chains.
+- **Explain as to a product manager.** Start with what it means for the people who use the product, in plain words, then the choice to make. Name each technical term and explain it in a few words beside it. Use plain sentences, no arrow chains.
+- **Explain with the owner's own things, never an outside example.** Use the owner's real projects, files and screens, and the people who use that product. Never bring in a picture or a scene from another field (a bakery, a restaurant chain) or from another of the owner's products, unless the owner asks for one. The reason: twice such a picture confused the owner where the plain facts would not have (the owner, 18 and 19 December 2026).
 - **Say back what you understood, first.** Whenever the owner shares something (an idea, a link, a document, an answer or a new rule), open the reply with two or three plain sentences on what you understood it to say and what you will do with it, then act. The reason: the owner is still learning to put ideas into words, and a misreading caught in two lines costs less than work built on it (the owner, 7 December 2026).
 - **One point at a time.** In chat, send one question or one sub-point, then wait for the answer before the next. A big review (an audit, dozens of picks) comes as one page the owner answers at their own pace instead.
-- **Every option is a scene.** Describe each option as what a person would experience, with a concrete example and names, and recommend one.
+- **Every option is a scene.** Describe each option as what a person would experience in that same product or project, with a concrete example and names, and recommend one.
 - **Name one next step.** Asked what comes next, give one step and its reason, not a roadmap.
 - **Build everything the idea needs.** When the owner shares a feature, work out every missing piece (screens, tables, server code, wiring) and list them in the plan with a build order. Only product choices go back to the owner.
 - **Name things in the owner's words.** Threads, sessions, features, screens, pages and test titles are named so the owner understands them from the name alone. Keep a name the owner gave exactly ("class attendance page" never becomes "register"). If that name already belongs to something else, say so and agree a new one. Names already in the code stay until a change renames them.
@@ -50,7 +51,7 @@ The owner is a product manager, an electrical engineer fluent with AI, not a cod
 
 ## Models and sessions
 
-- **Choose the model for the job, latest generation only (Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2)**, following Anthropic's guide "Which Claude model should you build with?" (claude.dev, 9 November 2026). Everyday building on Opus 5.5 at medium, high for hard work. A well-scoped fix or a change built to a clear spec on Sonnet 5.5 at medium. Routine review on Sonnet 5.5 at medium; a sensitive change reviewed on Opus 5.5 at high. Subagents that search, read logs or summarise on Haiku 5.5 or Sonnet 5.5. Name the model each time a helper starts; an unnamed one runs on the main model. A Haiku 5.5 helper's job stays small enough that its prompt never passes 100,000 tokens, where every token starts costing five times as much; a bigger job is split or goes to Sonnet 5.5. Fable 5.2 for a major migration, a large refactor or architecture planning. Code edits and judgment calls stay on the main model. Check the guide and the model ids against Anthropic's current docs before changing this rule.
+- **Choose the model for the job, latest generation only (Opus 5.6, Sonnet 5.6, Haiku 5.5, Fable 5.2)**, following Anthropic's page "Choosing a model" (platform docs, 21 December 2026). Everyday building on Opus 5.6 at medium, high for hard work. A well-scoped fix or a change built to a clear spec on Sonnet 5.6 at medium. Routine review on Sonnet 5.6 at medium; a sensitive change reviewed on Opus 5.6 at high. Subagents that search, read logs or summarise on Haiku 5.5 or Sonnet 5.6. Name the model each time a helper starts; an unnamed one runs on the main model. A Haiku 5.5 helper's job stays small enough that its prompt never passes 100,000 tokens, where every token starts costing five times as much; a bigger job is split or goes to Sonnet 5.6. Fable 5.2 for a major migration, a large refactor or architecture planning. Code edits and judgment calls stay on the main model. Check the page and the model ids against Anthropic's current docs before changing this rule. The owner moved every job from the 5.5 models to Opus 5.6 and Sonnet 5.6 on 22 December 2026.
 - **Effort never goes above high.** If high is not enough, try the next model up at a lower effort.
 - **Never switch model or effort inside a running session.** A different model or effort means a fresh session with a short written hand-over. The reason: a switch midway can throw away the cached context and raise the cost of every later turn.
 - **Brief precisely and keep context lean.** Every turn re-reads the whole context. Keep only the plugins a project uses switched on: every enabled plugin's skill names and descriptions are loaded on every turn, used or not.
@@ -104,6 +105,7 @@ The owner is a product manager, an electrical engineer fluent with AI, not a cod
 ## Artifacts and pages
 
 - **Everything Claude designs to be looked at uses the owner's cyanotype look**: artifacts, pages, slides, charts, diagrams and documents. Two exceptions: the owner names another style, or the work is a product's own screens, which follow that product's design system.
+- **Pages and artifacts carry as little text as possible and show the rest as visuals.** Use tables, charts, diagrams, images and analysis visuals, big numbers, and put any explanation behind a "?" or a hover, so the owner, who reads every page himself, is never faced with long text. Keep the whole point, only the writing is cut (the owner, 21 December 2026).
 - **Fonts:** Newsreader (500 to 600) for headings, Lexend (400 to 600) for everything else, both from Google Fonts.
 - **Colours, and no others:** Exposure `#143C7D` page background; Deep wash `#0D2A5C` sunken surfaces (code, inputs, table heads); Overexposed `#2558A8` hover, selection, raised or active surfaces; Chalk `#EAF0F8` main text and lines; Faded print `#93AEDA` secondary text and metadata; Light leak `#9EE6FF` the one accent (primary buttons, links, highlights, live status).
 - **See-through versions, not new colours:** thin lines Chalk at 14% opacity; strong lines Chalk at 30%; a background grid Light leak at 7%; panels behind floating controls Deep wash at 86%.
@@ -136,4 +138,4 @@ These hold when Claude runs as a project: a coordinator in the project chat and 
 - **Before telling the owner a step needs their computer, check the repository's visibility** (`gh api repos/<owner>/<repo> --jq .visibility`, from a session that has the repository). A public repository's checks run on GitHub's machines, so the Mac is needed only for what only it can do (production dry runs and migration pushes, browser walk-throughs, local data loads). A check queued while the repository was private is restarted by updating the branch with `main`, not by a re-run. The reason: twice, on 8 and 11 December 2026, Claude said a check needed the Mac while the repository was public (the owner, 11 December 2026).
 - **Remote Control has the owner's standing go-ahead.** Open a session when Mac work needs one; never ask whether the owner is at the Mac.
 - **The first line handed to a Mac session names the project and the thread,** for example "Rahat, project Main 2, thread: Plan and build the home pages", so its captured history links to the thread.
-- **Before each Mac step, say what it is and roughly how long it takes;** check free memory first; close the session after the step. If nothing comes back within ten minutes, check again, send once more, and report. Relay every permission prompt.
+- **Before each Mac step, say what it is and roughly how long it takes;** run one Mac job at a time, and close the session after the step. A light job just runs; only a heavy one (the full checks or a full build beside Docker, a large data load) looks at free memory first and waits while macOS reports memory pressure (the owner, 22 December 2026, because nearly everything now runs in the cloud). If nothing comes back within ten minutes, check again, send once more, and report. Relay every permission prompt.

@@ -2,7 +2,7 @@
 purpose: How every change is reviewed before it merges, the owner's standard for every repository, copied from the master
 read_when: Before opening, reviewing, answering or merging a pull request; CLAUDE.md imports it
 kind: living
-verified: 2026-12-13 at aaa3406
+verified: 2026-12-22 at 97291af
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -39,11 +39,11 @@ which compares every added and removed line, Markdown bullets included (a patter
     ```
     git fetch origin main
     git worktree add --detach ../review-<short sha> origin/main
-    (cd ../review-<short sha> && claude -p "You are the second reviewer of pull request <number> at commit <full sha>. Follow docs/code-review.md, The reviewer's steps, as a second session. You wrote none of this change." --permission-mode auto --permission-prompts none --model claude-opus-5-5 --effort high)
+    (cd ../review-<short sha> && claude -p "You are the second reviewer of pull request <number> at commit <full sha>. Follow docs/code-review.md, The reviewer's steps, as a second session. You wrote none of this change." --permission-mode auto --permission-prompts none --model claude-opus-5-6 --effort high)
     git worktree remove --force ../review-<short sha>
     ```
 
-    The command names the reviewer's model and effort, and both stay in it. A session started from a shell otherwise takes whichever model that machine's settings name, or the default model when no setting reaches it, so an unnamed reviewer can run on a weaker model than the owner chose. The owner asks for a second reviewer on Opus 5.5 at high effort (27 November 2026, in place of Fable 5.2 at high of 20 November 2026): no session runs above high effort, and a model weaker than Opus 5.5 never takes its place in the command.
+    The command names the reviewer's model and effort, and both stay in it. A session started from a shell otherwise takes whichever model that machine's settings name, or the default model when no setting reaches it, so an unnamed reviewer can run on a weaker model than the owner chose. The owner asks for a second reviewer on Opus 5.6 at high effort (22 December 2026, in place of Opus 5.5 at high of 27 November 2026): no session runs above high effort, and a model weaker than Opus 5.6 never takes its place in the command. The id needs Claude Code 2.1.354 or later (`claude --version`).
 
     The builder posts that report word for word as the summary comment, answers each finding, and starts a second reviewer again on the new head until the report says "No findings." If the `claude` command is missing or the run is refused, the builder says so to the owner in one line and uses a fresh subagent as the second reader instead, given the same model and effort; it never asks the owner to open a session.
 
