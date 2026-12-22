@@ -77,6 +77,13 @@ final class NewsFeedsTests: XCTestCase {
         let items = JSONValue.parse(tool.content)?["items"]?.array ?? []
         XCTAssertEqual(items.count, 1, tool.content)
         XCTAssertEqual(items.first?["source"]?.string, "BSE")
+
+        // The days count back from the assistant's day: the same news is still there 30 days later, and gone the day after.
+        for (today, expected) in [("2026-12-16", 1), ("2026-12-17", 0)] {
+            let later = await ToolRunner(tools: [ReadTools.news]).run("news", input: ["holding": "Example Motors", "days": 30],
+                                                                      context: AgentContext(engine: engine, today: today))
+            XCTAssertEqual(JSONValue.parse(later.content)?["items"]?.array?.count, expected, "on \(today): \(later.content)")
+        }
         await engine.stop()
     }
 
