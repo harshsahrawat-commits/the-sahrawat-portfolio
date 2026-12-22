@@ -425,7 +425,8 @@ public enum ReadTools {
         let name = try input.string("holding")
         let days = try input.int("days", default: 7, range: 1...90)
         struct Row: Decodable { let source: String; let title: String; let day: String?; let text: String?; let about: String?; let url: String }
-        // The days count back from the assistant's day, as the briefs below do, not from the database's clock.
+        // The days count back from the assistant's day, like the briefs below, not from the database's clock. The first day
+        // counts whole (one day more than the briefs), so nothing the last `days` times 24 hours held is left out.
         // News about a holding or item that is gone (deleted, maybe back later with Undo) is left out.
         let rows = try await ctx.store.db.rows(Row.self, """
         select n.source, n.title, coalesce(n.published_at, n.fetched_at)::date::text as day, n.text, n.url, coalesce(h.name, w.name) as about
