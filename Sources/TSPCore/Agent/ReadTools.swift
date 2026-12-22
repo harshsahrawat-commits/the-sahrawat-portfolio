@@ -425,15 +425,16 @@ public enum ReadTools {
         let name = try input.string("holding")
         let days = try input.int("days", default: 7, range: 1...90)
         struct Row: Decodable { let source: String; let title: String; let day: String?; let text: String?; let about: String?; let url: String }
+        // The days count back from the assistant's day, as the briefs below do, not from the database's clock.
         // News about a holding or item that is gone (deleted, maybe back later with Undo) is left out.
         let rows = try await ctx.store.db.rows(Row.self, """
         select n.source, n.title, coalesce(n.published_at, n.fetched_at)::date::text as day, n.text, n.url, coalesce(h.name, w.name) as about
         from news_items n left join holdings h on h.id = n.holding_id left join watchlist w on w.id = n.watchlist_id
-        where coalesce(n.published_at, n.fetched_at) > now() - make_interval(days => $1::int)
+        where coalesce(n.published_at, n.fetched_at)::date >= $3::date - $1::int
           and (n.holding_id is null or h.id is not null) and (n.watchlist_id is null or w.id is not null)
           and ($2::text is null or coalesce(h.name, w.name) ilike '%' || $2 || '%')
         order by coalesce(n.published_at, n.fetched_at) desc, n.id desc limit 30
-        """, [.int(days), .opt(name)])
+        """, [.int(days), .opt(name), .text(ctx.today)])
         let sources = ["bse": "BSE", "nse": "NSE", "sebi": "SEBI", "rbi": "RBI", "mint": "Mint", "et": "Economic Times", "google_news": "Google News", "web": "the web"]
         // The daily briefs in the same days, so a question about last week can be answered from them too.
         struct Saved: Decodable { let day: String; let text: String }
