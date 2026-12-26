@@ -29,7 +29,6 @@ name. GitHub's machines cannot stand in for it.
    and a photograph folder of its own, because every run uses the same file names:
 
    ```bash
-   swift build
    FAMILY="$HOME/Desktop/Financial Management/Finance_docs/family-for-app-checks.json"
    shots() {  # name, then any extra settings
      local out; out="$(mktemp -d "/tmp/tsp-shots-$1-XXXX")"; shift
@@ -37,16 +36,17 @@ name. GitHub's machines cannot stand in for it.
        TSP_SNAPSHOT_DIR="$out" "$@" "$(swift build --show-bin-path)/TSPApp"
      echo "$out: $(ls "$out" | wc -l) photographs"
    }
-   shots full
-   shots narrow TSP_SNAPSHOT_WIDTH=1100
-   shots person2 TSP_SNAPSHOT_PERSON=2
-   shots person2-narrow TSP_SNAPSHOT_PERSON=2 TSP_SNAPSHOT_WIDTH=1100
+   swift build && shots full && shots narrow TSP_SNAPSHOT_WIDTH=1100 &&
+     shots person2 TSP_SNAPSHOT_PERSON=2 && shots person2-narrow TSP_SNAPSHOT_PERSON=2 TSP_SNAPSHOT_WIDTH=1100
    ```
 
-   Zero photographs means that run failed, never that it passed. `TSP_DEMO=1` skips Touch ID in the throwaway folder.
+   If the build fails nothing is photographed: `shots` alone would open the app from the last good build. Zero
+   photographs means that run failed, never that it passed. `TSP_DEMO=1` skips Touch ID in the throwaway folder.
    The assistant, its note check and the news are stand-ins there and no file is read, so a check never calls Claude or
    spends anything.
 2. Look at every changed screen in all four sets: full and narrow width, for Everyone and for one person.
+   The sets hold the menu pages, Settings, History, one property, the waiting list and the lock screen. Open any other
+   changed screen, window or box (Your Chats, for example) by hand in step 3, and look at it the same four ways.
 3. Start the app once more without `TSP_SNAPSHOT_DIR`, so it stays open. Press the buttons and fill in the forms the
    change touches, then check what was saved. Never leave out `TSP_DATA_DIR`: without it the app opens the real data.
    A debug run can click and type inside the app's own window, which needs no screen-recording or accessibility
@@ -64,7 +64,8 @@ and funds, some balances) is made up in it and says so. When a check needs more,
 ### When to use the made-up sample family instead
 
 ```bash
-TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"
+swift build &&
+  TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"
 ```
 
 `TSP_DATA_DIR` is needed here too: without it `TSP_DEMO` is ignored and the app opens the real data. Use it only for:
@@ -77,5 +78,6 @@ TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 "$(swift build --show
 ## What passing looks like
 
 - Light: the guard says "No personal files or personal numbers found.", and the tests that were run pass.
-- Full: every changed screen reads right in all four sets, and what was saved is what was typed.
+- Full: every changed screen reads right full and narrow, for Everyone and for one person, photographed or by hand,
+  and what was saved is what was typed.
 - A check that could not run (no Mac, for example) is reported as not run, never as passed.
