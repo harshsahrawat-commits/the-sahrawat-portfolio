@@ -56,7 +56,9 @@ name. GitHub's machines cannot stand in for it.
    click and type inside the app's own window, which needs no screen-recording or accessibility permission.
 4. In the pull request, say in words what you did and saw: no amounts, no account numbers, no screenshots. The
    family's figures and the photographs stay on the Mac.
-5. Quit the app and remove what the check made, because it shows the family's figures without the app's lock:
+5. Quit the app. If it had to be killed, its database is still running: stop it with
+   `kill -INT "$(head -1 "<its data folder>/db/postmaster.pid")"`, never one outside `/tmp/tsp-check-*`. Then
+   remove what the check made, because it shows the family's figures without the app's lock:
    `find /tmp/ -maxdepth 1 \( -name 'tsp-shots-*' -o -name 'tsp-check-*' \) -exec rm -rf {} +`. It clears every earlier
    check's folders too, so run it only when no other check is running.
 
@@ -83,6 +85,8 @@ swift build && data="$(mktemp -d /tmp/tsp-check-XXXX)" &&
 - the photograph scenes written for it: `TSP_SNAPSHOT_MEMORY`, `TSP_SNAPSHOT_WHY`, `TSP_SNAPSHOT_ASK` and
   `TSP_SNAPSHOT_SWITCH`, one at a time, set to 1 together with a `TSP_SNAPSHOT_DIR`. `TSP_SNAPSHOT_SWITCH` runs with
   `TSP_DEMO=0`: it turns the sample family on and off, and with `TSP_DEMO=1` the family is on from the start.
+  It passes when `switch-1-sample.png` shows the sample family and `switch-2-real.png` an empty app. The app then stays
+  open (issue #172): quit that one process, and stop its database, as step 5 above says.
 
 ## What passing looks like
 
