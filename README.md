@@ -116,7 +116,8 @@ data folder is never opened, the assistant, its note check and the news are stan
 nothing reaches Claude. Reading files and mail is checked on the sample family, whose made-up papers it knows.
 
 ```bash
-TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 TSP_FAMILY_FILE=/path/to/family-for-app-checks.json "$(swift build --show-bin-path)/TSPApp"
+data="$(mktemp -d /tmp/tsp-check-XXXX)" &&
+  TSP_DATA_DIR="$data" TSP_DEMO=1 TSP_FAMILY_FILE=/path/to/family-for-app-checks.json "$(swift build --show-bin-path)/TSPApp"
 ```
 
 ## Layout

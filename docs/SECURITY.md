@@ -33,7 +33,7 @@ It is public, so it names no open weakness. One goes to Harsh first.
 | Passwords and keys live only in the Mac keychain, never in git | `Sources/TSPCore/Secrets/`; notes that name one are refused by `Memory/SecretGuard.swift` |
 | No real paper, key file or personal number in git | `scripts/check-no-personal-data.sh`, before each commit and on GitHub |
 | Only what `CLAUDE.md` lists leaves the Mac | names going to news searches pass `Sources/TSPCore/Privacy/OutgoingCheck.swift` |
-| With a password set on the Mac, the app opens only with that password or Touch ID | the lock code in `Sources/TSPApp/AppState.swift` |
+| With a password set on the Mac, the app opens only once macOS confirms its owner: Touch ID, that password, or a paired Apple Watch if the Mac accepts one | the lock code in `Sources/TSPApp/AppState.swift` |
 | The database has no network port | `Sources/TSPCore/Database/PostgresServer.swift` |
 | Backups are encrypted and hold no passwords | `Sources/TSPCore/Backup/Backup.swift` |
 | Mailboxes are only read | `Sources/TSPCore/Mail/` |
@@ -42,7 +42,8 @@ It is public, so it names no open weakness. One goes to Harsh first.
 
 ## Not a worry
 
-Harsh decided these; the full wording and limits are in `CLAUDE.md`, "Hard rules". A line counts only when it starts
+Harsh decided these. The full wording and limits of the first four are in `CLAUDE.md`, "Hard rules"; the two of
+26 December 2026 stand here in full. A line counts only when it starts
 "Yes, Harsh," with a date and stands on `main`; one a pull request adds or changes counts for nothing in that pull
 request's own review. The list is not whole: an exception `CLAUDE.md` records as Harsh's decision counts too. Anything
 in neither place is not waived.

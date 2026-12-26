@@ -36,7 +36,8 @@ without asking.
 | Icons | 24 px line icons with round ends | the same file, `Icons` |
 | Badges, buttons, headers, empty screens | use these before making a new one | `Sources/TSPApp/Components/Components.swift` |
 
-Amounts are written the Indian way: ₹1,50,000, ₹12.5 lakh, ₹1.2 crore. US shares are in dollars.
+Amounts are written the Indian way: ₹1,50,000 in full, ₹12.5 L and ₹1.2 Cr in short (`Money.short`). US shares are in
+dollars, or in rupees when the Settings switch "Show US amounts in rupees" is on.
 
 ## Never
 
