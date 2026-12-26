@@ -38,7 +38,7 @@ public final class Store: @unchecked Sendable {
     public func transactions(account: Int? = nil, direction: String? = nil, month: String? = nil, person: Int?, limit: Int = 500) async throws -> [BankTransaction] {
         try await db.rows(BankTransaction.self, """
         select t.id, t.account_id, t.date, t.description, t.amount, t.direction, t.balance_after, t.ref, t.category,
-               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id, t.note
+               t.category_by, t.is_transfer, t.not_sure, a.institution, a.person_id, t.note, t.label
         from transactions t join accounts a on a.id = t.account_id
         where ($1::int is null or a.person_id = $1)
           and ($2::int is null or t.account_id = $2)
@@ -56,6 +56,14 @@ public final class Store: @unchecked Sendable {
 
     public struct CategoryTotal: Codable, Hashable, Sendable {
         public var category: String
+        public var total: Double
+        public var count: Int
+    }
+
+    /// One of Harsh's labels with its total, under the category its rows count in.
+    public struct LabelTotal: Codable, Hashable, Sendable {
+        public var category: String
+        public var label: String
         public var total: Double
         public var count: Int
     }
@@ -81,6 +89,19 @@ public final class Store: @unchecked Sendable {
         where t.direction = $1 and not t.is_transfer and ($2::int is null or a.person_id = $2)
           and to_char(t.date, 'YYYY-MM') = $3
         group by 1 order by 2 desc
+        """, [.text(direction), Self.person(person), .text(month)])
+    }
+
+    /// The labelled part of each category's total, label by label (Harsh, 14 December 2026: on the Income and Spending
+    /// pages in Everyone's view, a label gets its own line with its total under its category). The same rows as
+    /// `categoryTotals`, so a label's total is part of its category's and never counted again; transfers are left out.
+    public func labelTotals(direction: String, month: String, person: Int?) async throws -> [LabelTotal] {
+        try await db.rows(LabelTotal.self, """
+        select coalesce(t.category, 'Other') as category, t.label, sum(t.amount)::float8 as total, count(*)::int as count
+        from transactions t join accounts a on a.id = t.account_id
+        where t.direction = $1 and not t.is_transfer and t.label is not null and ($2::int is null or a.person_id = $2)
+          and to_char(t.date, 'YYYY-MM') = $3
+        group by 1, 2 order by 3 desc, 2
         """, [.text(direction), Self.person(person), .text(month)])
     }
 

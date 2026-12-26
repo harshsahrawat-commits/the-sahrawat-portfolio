@@ -10,17 +10,20 @@ struct Chip: View {
     var border: Color = .ink
     var icon: String? = nil
     var size: CGFloat = 13
+    /// Shortens with "…" when the row is narrow, instead of pushing the page wider (Harsh's own labels, up to 40
+    /// letters: screen check of pull request 156).
+    var shortens = false
 
     var body: some View {
         HStack(spacing: 4) {
             if let icon { Icon(name: icon, size: size + 1, weight: 2.6) }
-            Text(text).font(.tsp(size, 800)).lineLimit(1)
+            Text(text).font(.tsp(size, 800)).lineLimit(1).truncationMode(.tail)
         }
         .foregroundStyle(textColor)
         .padding(.horizontal, 10).padding(.vertical, 3)
         .background(Capsule().fill(fill))
         .overlay(Capsule().strokeBorder(border, lineWidth: 2))
-        .fixedSize()
+        .fixedSize(horizontal: !shortens, vertical: true)
     }
 }
 

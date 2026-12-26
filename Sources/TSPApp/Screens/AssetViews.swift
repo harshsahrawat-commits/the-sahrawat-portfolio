@@ -114,11 +114,21 @@ struct TransactionList: View {
                     if t.notSure { NotSureBadge() }
                     // A family transfer's label takes two lines, so its description may too: about half as much again
                     // shows on a narrow window, though at its narrowest, with the Ask panel open, a long bank code can
-                    // still fill both lines before the name. Harsh's note, if any, goes under it.
+                    // still fill both lines before the name. Harsh's label and note, if any, go under it.
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.description).font(.tsp(13, 600))
                             .lineLimit(wholeDescription ? nil : showCategoryMenu && t.category == "Transfer" ? 2 : 1)
                             .fixedSize(horizontal: false, vertical: wholeDescription)
+                        // The label and its button sit under the description, so a family transfer's row keeps its
+                        // width for the other person's name, and a long label shortens rather than widening the page
+                        // (screen check of PR 156). Labels are given and changed only in Everyone's view (Harsh,
+                        // 14 December 2026: "when we are viewing them together as a family"); one person's view shows them.
+                        if t.label != nil || (app.person == nil && showCategoryMenu) {
+                            HStack(spacing: 6) {
+                                if let label = t.label { Chip(text: label, fill: .lime, icon: "tag", size: 11, shortens: true).help("Your label: \(label)") }
+                                if app.person == nil && showCategoryMenu { LabelButton(transaction: t) }
+                            }
+                        }
                         if let note = t.note { Text(note).font(.small).foregroundStyle(Color.muted).lineLimit(2) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     OwnerLabel(personId: t.personId)
@@ -184,6 +194,130 @@ struct TransferNoteButton: View {
                 }
             }
             .padding(16).frame(width: 340)
+            // Keeps its full height when the page behind it changes, as when a "saved" message goes (screen check of PR 156).
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Harsh's own label for a row, such as "Meera's salary" (Harsh, 14 December 2026). With "every payment from this payer"
+/// on, it is kept for the payer Harsh picks from the row's bank words, in the same person's accounts, now and when later
+/// statements are read. Saving is one change in History; an empty label takes it off this row and stops its repeat.
+struct LabelButton: View {
+    @EnvironmentObject var app: AppState
+    let transaction: BankTransaction
+    @State private var open = false
+    @State private var text = ""
+    @State private var everyOne = false
+    @State private var payer: String?
+    @State private var info: Engine.LabelPlace?
+    @State private var looked = false
+
+    /// The account holder's first name, as the app shows people (Harsh, 14 December 2026: first names, not "Mom").
+    var whose: String {
+        let name = app.people.first { $0.id == transaction.personId }?.name.split(separator: " ").first.map(String.init)
+        return name.map { "\($0)'s" } ?? "this person's"
+    }
+
+    var fromOrTo: String { transaction.direction == "in" ? "from" : "to" }
+
+    var body: some View {
+        Button {
+            text = transaction.label ?? ""
+            everyOne = false
+            payer = nil
+            info = nil
+            looked = false
+            open = true
+        } label: {
+            Text(transaction.label == nil ? "Add label" : "Edit label").font(.tsp(11.5, 800))
+                .padding(.horizontal, 8).padding(.vertical, 2)
+                .overlay(Capsule().strokeBorder(Color.ink, lineWidth: 2))
+                .foregroundStyle(Color.ink)
+        }
+        .buttonStyle(.plain)
+        .hoverable(.item)
+        .fixedSize()
+        .help("Give this money a short name of your own, such as whose salary it is")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            let label = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let long = !Engine.labelFits(label)
+            let kept = info?.kept
+            let needsPayer = !label.isEmpty && everyOne && info != nil && payer == nil
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your label for this money").font(.bodyStrong)
+                Text("A short name you choose, such as whose salary it is. The money still counts once, in the same kind as before. Leave it empty to take the label off.")
+                    .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                FocusedField(placeholder: "For example: whose salary this is", text: $text)
+                Text("\(label.count) of \(Engine.labelLimit) letters").font(.small).foregroundStyle(Color.muted)
+                if long { Text("Keep it to \(Engine.labelLimit) letters or fewer.").font(.small).padding(8).outlined(10, fill: .coral) }
+                // Harsh picks which of the bank's words name the payer, so the label repeats for the payer and never for a
+                // note that changes each month or bank words every payer's rows share (review of PR 156, round 2). Each
+                // line says what Save will do with a label kept for the payer.
+                if !label.isEmpty, let info {
+                    Toggle("Also label every payment \(fromOrTo) this payer in \(whose) accounts, now and in later statements", isOn: $everyOne)
+                        .toggleStyle(.switch).font(.small).fixedSize(horizontal: false, vertical: true)
+                    if everyOne {
+                        if info.places.count == 1 {
+                            Text("The payer: “\(info.places[0])”").font(.small).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("Which of the bank's words name who this payment is \(fromOrTo)?").font(.small)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Picker("", selection: $payer) {
+                                ForEach(info.places, id: \.self) { Text($0).font(.small).tag(Optional($0)) }
+                            }
+                            .pickerStyle(.radioGroup).labelsHidden()
+                        }
+                        if let kept, kept.place == payer, kept.label != label, kept.label != transaction.label {
+                            Text("Payments \(fromOrTo) “\(kept.place)” labelled “\(kept.label)” get this label instead.")
+                                .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if let kept, kept.label == transaction.label, label == transaction.label {
+                        Text("Later payments \(fromOrTo) “\(kept.place)” stop getting this label. Those already labelled keep it.")
+                            .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if !label.isEmpty, looked {
+                    Text("TSP can't tell from the bank's words who this payment is \(fromOrTo), so the label goes on this payment only.")
+                        .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                } else if label.isEmpty, let kept, kept.label == transaction.label {
+                    Text("This takes the label off this payment only. Other payments \(fromOrTo) “\(kept.place)” keep theirs, and later statements won't add it.")
+                        .font(.small).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 10) {
+                    Spacer()
+                    Button("Cancel") { open = false }.buttonStyle(.smallPlain)
+                    Button("Save") {
+                        // Read when pressed, not when the box was drawn: Return saved stale text otherwise (screen check
+                        // of PR 156).
+                        let t = transaction, now = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let repeatFor = everyOne && info != nil && !now.isEmpty ? payer : nil
+                        guard Engine.labelFits(now), !(now.isEmpty && t.label == nil),
+                              !(everyOne && info != nil && !now.isEmpty && payer == nil) else { return }
+                        open = false
+                        app.perform(now.isEmpty ? "Label taken off." : "Label saved.") {
+                            _ = try await app.engine.setLabel(transaction: t, label: now, repeatFor: repeatFor)
+                        }
+                    }
+                    .buttonStyle(.smallPrimary)
+                    .disabled(long || (label.isEmpty && transaction.label == nil) || needsPayer)
+                    .keyboardShortcut(.defaultAction)
+                }
+                if needsPayer {
+                    Text("Pick the words that name who it's \(fromOrTo), or turn the switch off.").font(.small).foregroundStyle(Color.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(16).frame(width: 380)
+            // Keeps its full height when the page behind it changes, as when a "saved" message goes (screen check of PR 156).
+            .fixedSize(horizontal: false, vertical: true)
+            .task {
+                let found = try? await app.engine.labelPlace(of: transaction)
+                info = found ?? nil
+                let opening = Engine.LabelPlace.opening(label: transaction.label, place: found ?? nil)
+                everyOne = opening.everyOne
+                payer = opening.payer
+                looked = true
+            }
         }
     }
 }

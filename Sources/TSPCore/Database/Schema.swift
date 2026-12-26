@@ -44,7 +44,7 @@ public enum Schema {
       where table_name = 'transactions' and after is not null and not (after ? 'note');
     create table if not exists label_rules (
       id serial primary key,
-      pattern text not null,              -- the place, as Categorizer.merchantKey gives it
+      pattern text not null,              -- the payer's place Harsh picked, one of Categorizer.labelParts
       direction text not null,            -- in or out
       person_id int not null references people(id) deferrable initially deferred,   -- the account's owner
       label text not null,

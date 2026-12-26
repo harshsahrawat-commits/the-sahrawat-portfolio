@@ -116,7 +116,7 @@ public enum ReadTools {
 
     static let findTransactions = AgentTool(
         name: "find_transactions",
-        description: "Spends and money coming in from bank statements, by date range, person, direction, category or words in the description. The totals are worked out by the app over every match and leave out the family's own money moving: transfers between the family's own accounts, and fixed deposits opened or matured (category \"Fixed deposit\"), which are marked transfer too.",
+        description: "Spends and money coming in from bank statements, by date range, person, direction, category, Harsh's own label (such as a salary he labelled) or words in the description. The totals are worked out by the app over every match and leave out the family's own money moving: transfers between the family's own accounts, and fixed deposits opened or matured (category \"Fixed deposit\"), which are marked transfer too.",
         inputSchema: ToolSchema.object([
             "person": ToolSchema.person,
             "from": ToolSchema.text("First date, like 2026-10-01."),
@@ -124,6 +124,7 @@ public enum ReadTools {
             "direction": ToolSchema.choice(["in", "out"], "Money in or money out. Leave out for both."),
             "category": ToolSchema.text("Only this category, for example \"Groceries\"."),
             "words": ToolSchema.text("Words in the description, for example \"Swiggy\"."),
+            "label": ToolSchema.text("Only rows with this label of Harsh's, as he wrote it."),
             "limit": ToolSchema.integer("Most transactions to list, newest first (1 to 200, default 50). Totals always cover every match."),
         ])
     ) { input, ctx in
@@ -131,7 +132,7 @@ public enum ReadTools {
         let from = try input.date("from"), to = try input.date("to")
         if let from, let to, from > to { throw ToolError.badInput("from must be on or before to") }
         let direction = try input.choice("direction", ["in", "out"])
-        let category = try input.string("category"), words = try input.string("words")
+        let category = try input.string("category"), words = try input.string("words"), label = try input.string("label")
         let limit = try input.int("limit", default: 50, range: 1...200)
         let filter = """
         from transactions t join accounts a on a.id = t.account_id
@@ -140,12 +141,13 @@ public enum ReadTools {
           and ($4::text is null or t.direction = $4)
           and ($5::text is null or lower(coalesce(t.category, 'Other')) = lower($5))
           and ($6::text is null or strpos(lower(t.description), lower($6)) > 0)
+          and ($7::text is null or lower(t.label) = lower(btrim($7)))
         """
-        let args: [SQLValue] = [.opt(who?.id), .opt(from), .opt(to), .opt(direction), .opt(category), .opt(words)]
+        let args: [SQLValue] = [.opt(who?.id), .opt(from), .opt(to), .opt(direction), .opt(category), .opt(words), .opt(label)]
         let rows = try await ctx.store.db.rows(BankTransaction.self, """
         select t.id, t.account_id, t.date::text as date, t.description, t.amount::float8 as amount, t.direction,
                t.balance_after::float8 as balance_after, t.ref, t.category, t.category_by, t.is_transfer, t.not_sure,
-               a.institution, a.person_id
+               a.institution, a.person_id, t.label
         \(filter)
         order by t.date desc, t.id desc limit \(limit)
         """, args)
@@ -171,6 +173,7 @@ public enum ReadTools {
                     "id": .int(t.id), "date": .string(String(t.date.prefix(10))), "description": .string(t.description), "amount": .money(t.amount),
                     "direction": .string(t.direction), "category": .text(t.category), "account": .text(t.institution),
                     "owner": owner(t.personId, names), "transfer": .bool(t.isTransfer), "not_sure": .bool(t.notSure),
+                    "label": .text(t.label),
                 ]
             }),
         ]
@@ -180,7 +183,7 @@ public enum ReadTools {
 
     static let spendingByCategory = AgentTool(
         name: "spending_by_category",
-        description: "Monthly totals by category from bank statements (the Spending and Income pages' own sums, transfers between the family's own accounts and fixed deposits opened or matured left out), plus the total for each of the last few months.",
+        description: "Monthly totals by category from bank statements (the Spending and Income pages' own sums, transfers between the family's own accounts and fixed deposits opened or matured left out), with Harsh's labels under each category (a label's total is part of its category's, not added to it), plus the total for each of the last few months.",
         inputSchema: ToolSchema.object([
             "person": ToolSchema.person,
             "month": ToolSchema.text("The month to split by category, like 2026-10. Default: this month."),
@@ -194,12 +197,20 @@ public enum ReadTools {
         let months = try input.int("months", default: 6, range: 1...24)
         let cats = try await ctx.store.categoryTotals(direction: direction, month: month, person: who?.id)
         let trend = try await ctx.store.monthlyTotals(direction: direction, months: months, person: who?.id)
+        let labels = try await ctx.store.labelTotals(direction: direction, month: month, person: who?.id)
         return [
             "for": .string(who?.label ?? "Everyone"),
             "direction": .string(direction),
             "month": .string(month),
             "month_total": .money(cats.map(\.total).reduce(0, +)),
-            "categories": .array(cats.map { ["category": .string($0.category), "total": .money($0.total), "transactions": .int($0.count)] }),
+            "categories": .array(cats.map { c -> JSONValue in
+                var line: [String: JSONValue] = ["category": .string(c.category), "total": .money(c.total), "transactions": .int(c.count)]
+                let mine = labels.filter { $0.category == c.category }
+                if !mine.isEmpty {
+                    line["labels"] = .array(mine.map { ["label": .string($0.label), "total": .money($0.total), "transactions": .int($0.count)] })
+                }
+                return .object(line)
+            }),
             "recent_months": .array(trend.map { ["month": .string($0.month), "total": .money($0.total)] }),
             "currency": "INR",
         ]

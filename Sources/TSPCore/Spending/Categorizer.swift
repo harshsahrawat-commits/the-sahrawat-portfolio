@@ -76,6 +76,19 @@ public struct Categorizer: Sendable {
     /// "STATE BANK OF INDIA"): banks print those on rows from anyone, so filing one such row would reach every payer's
     /// (review of pull request 142; "DIRECT" for a direct debit and "CAS PRES" for a cheque the family's statements print).
     public static func merchantKey(_ description: String) -> String {
+        keyParts(description).first ?? ""
+    }
+
+    /// The places a label can repeat for: the row's places that aren't only the account holder's own name, in the order
+    /// printed. Many banks print the holder's name first on money coming in ("NEFT CR/MEERA TESTKU/MADE UP TENANT" in
+    /// Meera's account), and a label kept for that name would land on every payer's rows in her account. Harsh picks the
+    /// one that names the payer in the label box (Engine.setLabel). Empty when the row names no place of its own.
+    public static func labelParts(_ description: String, holder: [String]) -> [String] {
+        keyParts(description).filter { !FamilyTransfers.holderOnly($0, holder) }
+    }
+
+    /// The row's parts that can name a place, in the order printed: `merchantKey` takes the first.
+    static func keyParts(_ description: String) -> [String] {
         let skip: Set<String> = ["UPI", "NEFT", "IMPS", "RTGS", "POS", "ECOM", "PAYMENT", "TRANSFER", "TO", "FROM", "BY", "DR", "CR", "INB",
                                  "MB", "BIL", "INF", "ACH", "NACH", "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
                                  "PAID", "SENT", "RECEIVED", "MMT", "REF", "TXN", "DIRECT", "CAS", "PRES"]
@@ -85,7 +98,7 @@ public struct Categorizer: Sendable {
             .filter { $0.count >= 3 && !$0.split(separator: " ").allSatisfy { w in
                 w.count < 3 || skip.contains(String(w)) || FamilyTransfers.filler.contains(String(w))
             } }
-        return parts.first ?? ""
+        return parts
     }
 
     /// A row that only mentions a deposit is not the deposit moving: the words that say what the money was win over the
