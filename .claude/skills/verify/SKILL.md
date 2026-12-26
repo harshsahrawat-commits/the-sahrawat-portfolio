@@ -31,8 +31,9 @@ name. GitHub's machines cannot stand in for it.
    ```bash
    FAMILY="$HOME/Desktop/Financial Management/Finance_docs/family-for-app-checks.json"
    shots() {  # name, then any extra settings
-     local out; out="$(mktemp -d "/tmp/tsp-shots-$1-XXXX")"; shift
-     env TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 TSP_FAMILY_FILE="$FAMILY" \
+     local out data
+     out="$(mktemp -d "/tmp/tsp-shots-$1-XXXX")" && data="$(mktemp -d /tmp/tsp-check-XXXX)" || return 1; shift
+     env TSP_DATA_DIR="$data" TSP_DEMO=1 TSP_FAMILY_FILE="$FAMILY" \
        TSP_SNAPSHOT_DIR="$out" "$@" "$(swift build --show-bin-path)/TSPApp"
      echo "$out: $(ls "$out" | wc -l) photographs"
    }
@@ -50,11 +51,13 @@ name. GitHub's machines cannot stand in for it.
    further down a scroll, a tile with nothing to show. When the family file has no example of the changed part, add one
    to it, marked made up (below).
 3. Start the app once more without `TSP_SNAPSHOT_DIR`, so it stays open. Press the buttons and fill in the forms the
-   change touches, then check what was saved. Never leave out `TSP_DATA_DIR`: without it the app opens the real data.
-   A debug run can click and type inside the app's own window, which needs no screen-recording or accessibility
-   permission.
+   change touches, then check what was saved. Never leave out `TSP_DATA_DIR`: without it, or with it empty,
+   the app opens the real data, so make the folder first and stop if that fails, as `shots` does. A debug run can
+   click and type inside the app's own window, which needs no screen-recording or accessibility permission.
 4. In the pull request, say in words what you did and saw: no amounts, no account numbers, no screenshots. The
    family's figures and the photographs stay on the Mac.
+5. Quit the app and remove what the check made, because it shows the family's figures without the app's lock:
+   `rm -rf /tmp/tsp-shots-* /tmp/tsp-check-*`.
 
 Harsh is asked to look only for matters of taste, never to find bugs.
 
@@ -66,8 +69,8 @@ and funds, some balances) is made up in it and says so. When a check needs more,
 ### When to use the made-up sample family instead
 
 ```bash
-swift build &&
-  TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"
+swift build && data="$(mktemp -d /tmp/tsp-check-XXXX)" &&
+  TSP_DATA_DIR="$data" TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"
 ```
 
 `TSP_DATA_DIR` is needed here too: without it `TSP_DEMO` is ignored and the app opens the real data. Use it only for:
@@ -77,7 +80,8 @@ swift build &&
 - an uploaded file waiting for Sunday's reading, because the family file cannot hold uploaded files: the ordinary
   photograph set on the sample family shows it in `upload-waiting.png`;
 - the photograph scenes written for it: `TSP_SNAPSHOT_MEMORY`, `TSP_SNAPSHOT_WHY`, `TSP_SNAPSHOT_ASK` and
-  `TSP_SNAPSHOT_SWITCH`, one at a time, set to 1 together with a `TSP_SNAPSHOT_DIR`.
+  `TSP_SNAPSHOT_SWITCH`, one at a time, set to 1 together with a `TSP_SNAPSHOT_DIR`. `TSP_SNAPSHOT_SWITCH` runs with
+  `TSP_DEMO=0`: it turns the sample family on and off, and with `TSP_DEMO=1` the family is on from the start.
 
 ## What passing looks like
 

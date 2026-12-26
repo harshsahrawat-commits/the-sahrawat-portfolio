@@ -30,7 +30,7 @@ base="$1"; head="$2"
 # elsewhere). Any link or linked repository the pull request adds or changes, wherever it
 # is, stops it too: a link can point anywhere on the machine. Names travel
 # NUL-separated (git's -z), so none is quoted.
-protected='(^|/)\.claude(/|$)|(^|/)CLAUDE(\.local)?\.md$|(^|/)\.mcp\.json$|^\.githooks(/|$)|^\.github(/|$)|^\.swiftpm(/|$)|^scripts(/|$)|^Package\.swift$|^Package\.resolved$|^Package@|^docs/working-rules\.md$|^docs/code-review\.md$|^\.gitignore$|^\.gitattributes$|^\.gitmodules$'
+protected='(^|/)\.claude(/|$)|(^|/)CLAUDE(\.local)?\.md$|(^|/)\.mcp\.json$|^\.githooks(/|$)|^\.github(/|$)|^\.swiftpm(/|$)|^scripts(/|$)|^Package\.swift$|^Package\.resolved$|^Package@|^docs/working-rules\.md$|^docs/code-review\.md$|^docs/SECURITY\.md$|^\.gitignore$|^\.gitattributes$|^\.gitmodules$'
 
 from="$(git merge-base "$base" "$head")"
 hits="$(git diff --raw --no-abbrev --no-renames -z "$from" "$head" \
