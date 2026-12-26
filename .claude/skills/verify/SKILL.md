@@ -56,8 +56,16 @@ name. GitHub's machines cannot stand in for it.
    click and type inside the app's own window, which needs no screen-recording or accessibility permission.
 4. In the pull request, say in words what you did and saw: no amounts, no account numbers, no screenshots. The
    family's figures and the photographs stay on the Mac.
-5. Quit the app and remove what the check made, because it shows the family's figures without the app's lock:
-   `rm -rf /tmp/tsp-shots-* /tmp/tsp-check-*`.
+5. Quit the app, or kill it by its process id if it won't quit. Then remove what the check made, because it shows the
+   family's figures without the app's lock. A killed app leaves its database running, so this stops that first and
+   removes nothing while one still runs. It clears every earlier check's folders too, so run it only when no other
+   check is running:
+
+   ```bash
+   db='[p]ostgres .*-D .*/tsp-check-'
+   pkill -INT -f "$db"; for i in $(seq 30); do pgrep -f "$db" >/dev/null || break; sleep 1; done
+   pgrep -f "$db" || find /tmp/ -maxdepth 1 \( -name 'tsp-shots-*' -o -name 'tsp-check-*' \) -exec rm -rf {} +
+   ```
 
 Harsh is asked to look only for matters of taste, never to find bugs.
 
@@ -82,6 +90,8 @@ swift build && data="$(mktemp -d /tmp/tsp-check-XXXX)" &&
 - the photograph scenes written for it: `TSP_SNAPSHOT_MEMORY`, `TSP_SNAPSHOT_WHY`, `TSP_SNAPSHOT_ASK` and
   `TSP_SNAPSHOT_SWITCH`, one at a time, set to 1 together with a `TSP_SNAPSHOT_DIR`. `TSP_SNAPSHOT_SWITCH` runs with
   `TSP_DEMO=0`: it turns the sample family on and off, and with `TSP_DEMO=1` the family is on from the start.
+  It passes when `switch-1-sample.png` shows the sample family and `switch-2-real.png` an empty app. The app then stays
+  open and won't quit (issue #172): kill that one process by its id, then clean up as step 5 above says.
 
 ## What passing looks like
 
