@@ -45,8 +45,10 @@ name. GitHub's machines cannot stand in for it.
    The assistant, its note check and the news are stand-ins there and no file is read, so a check never calls Claude or
    spends anything.
 2. Look at every changed screen in all four sets: full and narrow width, for Everyone and for one person.
-   The sets hold the menu pages, Settings, History, one property, the waiting list and the lock screen. Open any other
-   changed screen, window or box (Your Chats, for example) by hand in step 3, and look at it the same four ways.
+   Look for the changed part itself, not only for its page. Anything you cannot see in the photographs is opened by
+   hand in step 3 and looked at the same four ways: a window they never open (Your Chats), another tab, the part
+   further down a scroll, a tile with nothing to show. What the family file has no example of, such as a file waiting
+   for Sunday's reading, is photographed on the sample family instead (below).
 3. Start the app once more without `TSP_SNAPSHOT_DIR`, so it stays open. Press the buttons and fill in the forms the
    change touches, then check what was saved. Never leave out `TSP_DATA_DIR`: without it the app opens the real data.
    A debug run can click and type inside the app's own window, which needs no screen-recording or accessibility
@@ -72,6 +74,8 @@ swift build &&
 
 - the sample family itself;
 - reading files and mail, because its stand-in reader and mailboxes know only its own made-up papers and emails;
+- anything the family file has no example of and its throwaway run cannot make, such as a waiting file: the ordinary
+  photograph set on the sample family shows it in `upload-waiting.png`;
 - the photograph scenes written for it: `TSP_SNAPSHOT_MEMORY`, `TSP_SNAPSHOT_WHY`, `TSP_SNAPSHOT_ASK` and
   `TSP_SNAPSHOT_SWITCH`, one at a time, set to 1 together with a `TSP_SNAPSHOT_DIR`.
 
