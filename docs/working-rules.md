@@ -2,7 +2,7 @@
 purpose: The owner's working rules for every project, copied word for word from the master
 read_when: Always; CLAUDE.md imports it
 kind: living
-verified: 2026-12-26 at 82faea6
+verified: 2026-12-26 at 86728c7
 ---
 
 <!-- COPY: never edit here. Change it in the master repository claude-working-rules;
@@ -105,7 +105,7 @@ The owner is a product manager, an electrical engineer fluent with AI, not a cod
 - **Never edit shell profiles** (`~/.zshrc`, `~/.zprofile`, `~/.bashrc`). The owner adds keys and exports themselves.
 - **A command that touches a secret prints only facts about it:** its length, its host or whether it parses, also when it fails. Try it on a fake value first.
 - **Never ask for a secret in the conversation** and never write one into a file, a command's output or a commit.
-- **Never run a permanent delete, a force-push to a shared branch or a production write** without the approval the project's CLAUDE.md asks for. Each project also denies these commands, and reading `.env` files, in `.claude/settings.json` (`project-setup.md` lists the rules), because auto mode would let them through.
+- **Never run a permanent delete, a force-push to a shared branch or a production write** without the approval the project's CLAUDE.md asks for. Each project also denies these commands, and reading `.env` files, in `.claude/settings.json` (`project-setup.md` lists the rules), because auto mode would let them through. Start Claude Code at the top of the repository: started in a subfolder, it does not load these denials.
 - **A change to a hosted production database passes on a copy first, and an automatic job takes it to production.** The copy is the project's own database run locally in Docker (in a cloud thread, one inside its own container) with made-up data; the change, its reverse, the tests and the screens that use it all pass there. A second hosted copy is used only for what a local one cannot show, and the pull request says what that was. Production then gets the change from a GitHub job, which checks for itself the clean review, the green checks and the exact commit, and stops if anything but that change, or the reviewed changes its group names, would be applied (`project-setup.md`, step 4). The pull request merges once the change is live and the check after it has passed (the job reports success, or the other route's own check does), not before. The owner is not asked about each change, with three exceptions: a change that would erase or overwrite real people's data stays a draft until the owner says yes to it, for one exact commit; a project's stricter rule stays (in Rahat the owner's approval returns the day real school data is in production); and a project without the job uses the route its CLAUDE.md describes, or asks. No session writes to a production database except through the job, through a route the project's CLAUDE.md describes with the approval it asks for there, or, where neither can take the change, with the project's own migration tool from that exact commit, after the same clean review and green checks and then the owner's yes in the chat to it; a connector is not such a route unless that file says so. An app whose database lives on the person's own computer has no such job: its changes pass on a throwaway copy, in the way its CLAUDE.md describes. The reason: mistakes show on the copy, and nothing waits on the owner to approve by hand (the owner, 26 December 2026).
 
 ## Artifacts and pages
