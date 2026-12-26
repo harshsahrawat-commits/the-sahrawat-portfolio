@@ -564,7 +564,7 @@ final class FamilyTransfersTests: XCTestCase {
 
     /// "Filing one row as a family transfer never reaches every row the bank prints the same way": Harsh files Mom's rows
     /// that give only her first name, one after his own name; his salary, his tenant's rent printed after his own name, a
-    /// shop's cheque and a row an older version filed keep counting. In Mom's account, his name is who paid her.
+    /// shop's cheque and a row an older version filed keep counting.
     func testFilingOneRowNeverReachesEveryRowTheBankPrintsTheSameWay() async throws {
         try await store.add("category_rules", ["pattern": "NEFT CR", "category": "Transfer", "direction": "in", "from_you": true],
                             label: "made up")
@@ -591,9 +591,13 @@ final class FamilyTransfersTests: XCTestCase {
         let marked = try await store.transactions(person: nil).filter(\.isTransfer).map(\.date).sorted()
         XCTAssertEqual(marked, ["2026-12-02", "2026-12-03", "2026-12-04", "2027-01-02"])
         XCTAssertEqual(["TO TRANSFER-UPI/DR/4123/TARA/SBIN", "NEFT/STATE BANK OF INDIA/MADE UP TRADERS", "DIRECT DR/MADE UP FINANCE/EMI",
-                        "CAS PRES CHQ/MADE UP TRADERS"].map(Categorizer.merchantKey), ["TARA", "MADE UP TRADERS", "MADE UP FINANCE", "MADE UP TRADERS"])
-        let filed = Categorizer(rules: try await engine.db.rows(CategoryRule.self, "select * from category_rules"))
-        XCTAssertEqual(filed.categorize(description: "NEFT CR/ROHAN TESTKU/MADE UP TENANT", direction: "in", holder: ["MEERA", "TESTKUMAR"]).category, "Transfer")
+                        "CAS PRES CHQ/MADE UP TRADERS"].map { Categorizer.merchantKey($0) }, ["TARA", "MADE UP TRADERS", "MADE UP FINANCE", "MADE UP TRADERS"])
+        // Issue #147: Rohan's own name, which the bank prints on rows from anyone in his account, is never remembered.
+        // (Before the fix the pick on "NEFT CR/ROHAN TESTKU/MEERA" remembered "ROHAN TESTKU".) Meera is remembered from
+        // the rows that print her first; that pick, family money on a row that prints Rohan's name first, remembers
+        // nothing (review of pull request 158, finding 1).
+        let filed = try await engine.db.rows(CategoryRule.self, "select * from category_rules")
+        XCTAssertEqual(filed.map(\.pattern).sorted(), ["MEERA", "NEFT CR"])
         // The holder's own name, not the family's surname: "M TESTKUMAR" may be anyone in the family (check 6).
         XCTAssertEqual(["ROHAN TESTKU", "TESTKUMAR ROHAN", "M TESTKUMAR", "ROHAN TESTKUMAR TARA"].map { FamilyTransfers.holderOnly($0, ["ROHAN", "TESTKUMAR"]) },
                        [true, true, false, false])

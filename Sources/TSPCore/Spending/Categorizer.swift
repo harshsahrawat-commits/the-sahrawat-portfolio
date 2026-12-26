@@ -71,21 +71,121 @@ public struct Categorizer: Sendable {
         (["INCOME TAX", "TDS", "ADVANCE TAX", "PROPERTY TAX", "MUNICIPAL", "CBDT", "GST PAYMENT"], "Taxes", "out"),
     ]
 
-    /// A stable key for "transactions like this one": letters only, no numbers or reference codes, and never a part made
-    /// only of words that say how the money moved or through which bank ("NEFT CR", "CHQ DEP", "TO TRANSFER", "DIRECT DR",
-    /// "STATE BANK OF INDIA"): banks print those on rows from anyone, so filing one such row would reach every payer's
-    /// (review of pull request 142; "DIRECT" for a direct debit and "CAS PRES" for a cheque the family's statements print).
-    public static func merchantKey(_ description: String) -> String {
+    /// A stable key for "transactions like this one", the place a row comes from: letters only, no numbers or reference
+    /// codes, and never a part made only of words that say how the money moved or through which bank ("NEFT CR", "CHQ DEP",
+    /// "TO TRANSFER", "DIRECT DR", "STATE BANK OF INDIA"): banks print those on rows from anyone, so filing one such row
+    /// would reach every payer's (review of pull request 142; "DIRECT" for a direct debit and "CAS PRES" for a cheque the
+    /// family's statements print). Two more parts are passed over for the same reason (issue #147): the account holder's
+    /// own name, which many banks print first on money coming in ("NEFT CR/MEERA TESTKU/MADE UP TENANT" in Meera's account
+    /// is from the tenant), and a payment gateway's name printed before the shop's ("UPI/DR/RAZORPAY/MADE UP CAFE" is from
+    /// the cafe). Empty when the row names no place of its own: a pick on it then changes that row alone.
+    public static func merchantKey(_ description: String, holder: [String] = []) -> String {
+        let tails = handleTails(description)
+        return keyParts(description).first { !holdersOwn($0, holder, tails: tails) && !gateway($0) } ?? ""
+    }
+
+    /// The holder's own name: whole or cut short, as `FamilyTransfers.holderOnly` reads it, or run together into one word
+    /// as a UPI handle prints it ("meeratestkumar@okaxis" gives "MEERATESTKUMAR", "meera.t@oksbi" gives "MEERAT"). Banks
+    /// print it on rows from anyone, so it never names the place (review of pull request 158, finding 2). `tails`: the
+    /// row's handles, as `handleTails` reads them.
+    static func holdersOwn(_ part: String, _ holder: [String], tails: [String: String]) -> Bool {
+        FamilyTransfers.holderOnly(part, holder) || holdersHandle(part, holder, tails: tails)
+    }
+
+    /// One word made only of the holder's name parts run together, two or more of them, the first name whole among them
+    /// and the last part perhaps cut short. Cut to four letters or more it is hers, as `FamilyTransfers.cutShort` reads a
+    /// name ("MEERATEST"). Cut to fewer, only when the row prints it as a UPI handle with a dot, an underscore or a hyphen
+    /// before those letters ("meera.t@oksbi"): run straight on, it is often a payer's own name, as "ANUSHA" (made up) would
+    /// be in the account of a holder named Anu Sharma (review of pull request 158, round 2). An initial with the surname
+    /// ("MTESTKUMAR") may be anyone in the family, as "M TESTKUMAR" may, so it is not the holder's.
+    static func holdersHandle(_ part: String, _ holder: [String], tails: [String: String]) -> Bool {
+        guard !part.contains(" "), let first = holder.first, holder.count >= 2, part.contains(first) else { return false }
+        func covered(_ rest: Substring, by left: [String], pieces: Int) -> Bool {
+            if rest.isEmpty { return pieces >= 2 }
+            for (i, name) in left.enumerated() {
+                var others = left
+                others.remove(at: i)
+                if rest.hasPrefix(name), covered(rest.dropFirst(name.count), by: others, pieces: pieces + 1) { return true }
+                if pieces >= 1, name.hasPrefix(rest), rest.count >= 4 || tails[part] == String(rest) { return true }
+            }
+            return false
+        }
+        return covered(Substring(part), by: holder, pieces: 0)
+    }
+
+    /// The UPI handles a row prints, by the letters of the name before "@", each with the letters after the name's last
+    /// dot, underscore or hyphen: "meera.t@oksbi" gives "MEERAT" with "T". A handle with none of these is left out.
+    static func handleTails(_ description: String) -> [String: String] {
+        var tails: [String: String] = [:]
+        for before in description.uppercased().components(separatedBy: "@").dropLast() {
+            let name = String(before.reversed().prefix { $0.isLetter || $0.isNumber || ".-_".contains($0) }.reversed())
+            guard let cut = name.lastIndex(where: { ".-_".contains($0) }) else { continue }
+            tails[name.filter(\.isLetter)] = String(name[name.index(after: cut)...].filter(\.isLetter))
+        }
+        return tails
+    }
+
+    /// Whether the row's place comes only after the holder's own name, as many banks print money coming in ("NEFT
+    /// CR/MEERA TESTKU/RENT" in Meera's account). The part after the name may be the payer, or only a note the payer
+    /// typed: "RENT" there may be any tenant's rent, or Meera's own money moved from another account. So a pick of family
+    /// money or a deposit on such a row changes that row alone: it is never remembered, and it never reaches, or is taken
+    /// by, another row (review of pull request 158, finding 1, keeping the guard of pull request 142).
+    public static func foundPastTheHolder(_ description: String, holder: [String]) -> Bool {
+        let tails = handleTails(description)
+        for part in keyParts(description) {
+            if holdersOwn(part, holder, tails: tails) { return true }
+            if !gateway(part) { return false }
+        }
+        return false
+    }
+
+    /// The place a pick of this category remembers for a row, and spreads by: none for family money or a deposit on a
+    /// row whose place comes only after the holder's own name (`foundPastTheHolder`).
+    public static func pickKey(_ description: String, holder: [String], category: String) -> String {
+        ownMoneyMoving(category) && foundPastTheHolder(description, holder: holder) ? "" : merchantKey(description, holder: holder)
+    }
+
+    /// The row's parts that can name a place, in the order printed (issue #147):
+    /// - A part that ends with the way the money moved (NEFT, IMPS, RTGS or UPI) is the bank's own opening line, whatever
+    ///   is printed before it: some statements print the branch's name over "DEP TFR", so the letters come out jumbled
+    ///   ("Q DUEMPZ TVFKR NEFT", made up), and such a part would otherwise stand for every payer's money in (the family's
+    ///   statements, read on the Mac, 14 December 2026). A part with a name after the way the money moved ("NEFT TO MADE
+    ///   UP TENANT") still names its place.
+    /// - A UPI handle's bank ("@axisbank", "@ybl") is how the money moved, not who was paid, and a bank's name run into
+    ///   one word ("YESBANK") is a bank like the others, so neither is a place.
+    static func keyParts(_ description: String) -> [String] {
         let skip: Set<String> = ["UPI", "NEFT", "IMPS", "RTGS", "POS", "ECOM", "PAYMENT", "TRANSFER", "TO", "FROM", "BY", "DR", "CR", "INB",
                                  "MB", "BIL", "INF", "ACH", "NACH", "OKAXIS", "OKHDFCBANK", "OKICICI", "OKSBI", "YBL", "PAYTM", "IBL", "AXL",
                                  "PAID", "SENT", "RECEIVED", "MMT", "REF", "TXN", "DIRECT", "CAS", "PRES"]
-        let parts = description.uppercased().components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
+        let handlesBankless = description.uppercased().replacingOccurrences(of: "@[A-Z0-9.]+", with: "", options: .regularExpression)
+        return handlesBankless.components(separatedBy: CharacterSet(charactersIn: "/|:-*@#"))
             .filter { $0.filter(\.isNumber).count < 3 }  // reference numbers and bank codes are not the merchant
             .map { $0.filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces) }
             .filter { $0.count >= 3 && !$0.split(separator: " ").allSatisfy { w in
-                w.count < 3 || skip.contains(String(w)) || FamilyTransfers.filler.contains(String(w))
+                w.count < 3 || skip.contains(String(w)) || FamilyTransfers.filler.contains(String(w)) || w.hasSuffix("BANK")
             } }
-        return parts.first ?? ""
+            .filter { part in (part.split(separator: " ").last { $0.count >= 3 }).map { !moneyMoved.contains(String($0)) } ?? true }
+    }
+
+    /// The ways the money moved, as a bank's opening line ends with them.
+    static let moneyMoved: Set<String> = ["NEFT", "IMPS", "RTGS", "UPI"]
+
+    /// Whether a remembered place is one by the rules above, for a row of this holder's that prints these handles.
+    static func stillAPlace(_ pattern: String, holder: [String], tails: [String: String]) -> Bool {
+        keyParts(pattern) == [pattern] && !holdersOwn(pattern, holder, tails: tails) && !gateway(pattern)
+    }
+
+    /// Payment gateways and apps that collect for many shops, schools and companies, and print their own name before the
+    /// one paid. A part made only of such a name and the words of a company's name ("RAZORPAY SOFTWARE PVT LTD") is not
+    /// the place (issue #147).
+    static let gateways: Set<String> = ["RAZORPAY", "RAZORPAYX", "PAYU", "PAYUMONEY", "CASHFREE", "BILLDESK", "CCAVENUE", "PHONEPE",
+                                        "GPAY", "GOOGLEPAY", "BHARATPE", "JUSPAY", "EASEBUZZ", "INSTAMOJO", "PINELABS"]
+    static let companyWords: Set<String> = ["PVT", "PRIVATE", "LTD", "LIMITED", "SOFTWARE", "PAYMENTS", "PAYMENT", "SERVICES",
+                                            "SOLUTIONS", "TECHNOLOGIES", "INDIA", "GATEWAY"]
+    static func gateway(_ part: String) -> Bool {
+        let words = part.split(separator: " ").map(String.init)
+        return words.contains(where: gateways.contains)
+            && words.allSatisfy { gateways.contains($0) || companyWords.contains($0) || $0.count < 3 }
     }
 
     /// A row that only mentions a deposit is not the deposit moving: the words that say what the money was win over the
@@ -157,19 +257,23 @@ public struct Categorizer: Sendable {
 
     /// `holder`: the account holder's name. Banks print it on rows from anyone ("NEFT CR/ROHAN TESTKU/MADE UP TENANT"), so
     /// Harsh's remembered "Transfer" or "Fixed deposit", which take a row out of Spending and Income, is never taken from a
-    /// key made only of it (review of pull request 142; the self-check of the fixed-deposit pull request).
+    /// key made only of it (review of pull request 142; the self-check of the fixed-deposit pull request), nor from a key
+    /// found only after it (`foundPastTheHolder`, review of pull request 158).
     public func categorize(description: String, direction: String, holder: [String] = []) -> (category: String, by: String) {
-        let key = Self.merchantKey(description)
+        let key = Self.merchantKey(description, holder: holder)
         let upper = description.uppercased()
         if !key.isEmpty, let rule = rules.first(where: { $0.pattern == key && ($0.direction == nil || $0.direction == direction) }),
-           !Self.ownMoneyMoving(rule.category) || !FamilyTransfers.holderOnly(key, holder) {
+           !Self.ownMoneyMoving(rule.category) || !Self.foundPastTheHolder(description, holder: holder) {
             return (rule.category, "you")
         }
         // A remembered "Transfer" or "Fixed deposit" counts only for rows from the same place, above. Found inside other
         // words, a first name Harsh filed as family money ("MEERA") would take "MEERAJ TRADERS" out of income too (review of
         // pull request 142).
+        // A choice an older version remembered from the holder's own name, a gateway's name or the bank's opening line is
+        // not a place either, so it no longer reaches every row that prints those words (issue #147).
+        let tails = Self.handleTails(description)
         for rule in rules where !Self.ownMoneyMoving(rule.category) && rule.pattern.count >= 4 && upper.contains(rule.pattern)
-            && (rule.direction == nil || rule.direction == direction) {
+            && (rule.direction == nil || rule.direction == direction) && Self.stillAPlace(rule.pattern, holder: holder, tails: tails) {
             return (rule.category, "you")
         }
         // "=WORD" must be a whole word, so "RENT" is not found inside "CURRENT" or "PARENTS".
