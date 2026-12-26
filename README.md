@@ -120,6 +120,9 @@ data="$(mktemp -d /tmp/tsp-check-XXXX)" &&
   TSP_DATA_DIR="$data" TSP_DEMO=1 TSP_FAMILY_FILE=/path/to/family-for-app-checks.json "$(swift build --show-bin-path)/TSPApp"
 ```
 
+Afterwards, quit the app and remove the throwaway folder, as the last step of the skill `verify`
+(`.claude/skills/verify/SKILL.md`) says: it holds the family's figures without the app's lock.
+
 ## Layout
 
 - `Sources/TSPCore` — database, reading, privacy, mail, prices, backup, totals (no UI).

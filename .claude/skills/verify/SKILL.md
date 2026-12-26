@@ -57,7 +57,8 @@ name. GitHub's machines cannot stand in for it.
 4. In the pull request, say in words what you did and saw: no amounts, no account numbers, no screenshots. The
    family's figures and the photographs stay on the Mac.
 5. Quit the app and remove what the check made, because it shows the family's figures without the app's lock:
-   `rm -rf /tmp/tsp-shots-* /tmp/tsp-check-*`.
+   `find /tmp/ -maxdepth 1 \( -name 'tsp-shots-*' -o -name 'tsp-check-*' \) -exec rm -rf {} +`. It clears every earlier
+   check's folders too, so run it only when no other check is running.
 
 Harsh is asked to look only for matters of taste, never to find bugs.
 
