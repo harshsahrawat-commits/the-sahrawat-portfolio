@@ -47,8 +47,8 @@ name. GitHub's machines cannot stand in for it.
 2. Look at every changed screen in all four sets: full and narrow width, for Everyone and for one person.
    Look for the changed part itself, not only for its page. Anything you cannot see in the photographs is opened by
    hand in step 3 and looked at the same four ways: a window they never open (Your Chats), another tab, the part
-   further down a scroll, a tile with nothing to show. What the family file has no example of, such as a file waiting
-   for Sunday's reading, is photographed on the sample family instead (below).
+   further down a scroll, a tile with nothing to show. When the family file has no example of the changed part, add one
+   to it, marked made up (below).
 3. Start the app once more without `TSP_SNAPSHOT_DIR`, so it stays open. Press the buttons and fill in the forms the
    change touches, then check what was saved. Never leave out `TSP_DATA_DIR`: without it the app opens the real data.
    A debug run can click and type inside the app's own window, which needs no screen-recording or accessibility
@@ -74,7 +74,7 @@ swift build &&
 
 - the sample family itself;
 - reading files and mail, because its stand-in reader and mailboxes know only its own made-up papers and emails;
-- anything the family file has no example of and its throwaway run cannot make, such as a waiting file: the ordinary
+- an uploaded file waiting for Sunday's reading, because the family file cannot hold uploaded files: the ordinary
   photograph set on the sample family shows it in `upload-waiting.png`;
 - the photograph scenes written for it: `TSP_SNAPSHOT_MEMORY`, `TSP_SNAPSHOT_WHY`, `TSP_SNAPSHOT_ASK` and
   `TSP_SNAPSHOT_SWITCH`, one at a time, set to 1 together with a `TSP_SNAPSHOT_DIR`.
