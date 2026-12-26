@@ -25,21 +25,32 @@ A change to documents alone needs only step 1.
 A cloud thread opens a Remote Control session for this; its brief starts "Finance platform, Thread " and the thread's
 name. GitHub's machines cannot stand in for it.
 
-1. Start the app on the family's own figures, in a fresh throwaway folder, never the real data folder:
+1. Photograph the screens on the family's own figures. Each run gets a fresh throwaway data folder, never the real one,
+   and a photograph folder of its own, because every run uses the same file names:
 
    ```bash
-   swift build && TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 \
-     TSP_FAMILY_FILE="$HOME/Desktop/Financial Management/Finance_docs/family-for-app-checks.json" \
-     TSP_SNAPSHOT_DIR=/tmp/tsp-shots "$(swift build --show-bin-path)/TSPApp"
+   swift build
+   FAMILY="$HOME/Desktop/Financial Management/Finance_docs/family-for-app-checks.json"
+   shots() {  # name, then any extra settings
+     local out; out="$(mktemp -d "/tmp/tsp-shots-$1-XXXX")"; shift
+     env TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 TSP_FAMILY_FILE="$FAMILY" \
+       TSP_SNAPSHOT_DIR="$out" "$@" "$(swift build --show-bin-path)/TSPApp"
+     echo "$out: $(ls "$out" | wc -l) photographs"
+   }
+   shots full
+   shots narrow TSP_SNAPSHOT_WIDTH=1100
+   shots person2 TSP_SNAPSHOT_PERSON=2
+   shots person2-narrow TSP_SNAPSHOT_PERSON=2 TSP_SNAPSHOT_WIDTH=1100
    ```
 
-   With `TSP_SNAPSHOT_DIR` the app photographs its screens and quits. Leave it out to press buttons and fill in forms.
-   `TSP_DEMO=1` skips Touch ID in the throwaway folder. The assistant, its note check and the news are stand-ins there
-   and no file is read, so a check never calls Claude or spends anything.
-2. Look at every changed screen at full and narrow width, for Everyone and for one person: run the photographs again
-   with `TSP_SNAPSHOT_WIDTH=1100`, and with `TSP_SNAPSHOT_PERSON=2` for the second person.
-3. Press the buttons and fill in the forms the change touches, then check what was saved. A debug run can click and
-   type inside the app's own window, which needs no screen-recording or accessibility permission.
+   Zero photographs means that run failed, never that it passed. `TSP_DEMO=1` skips Touch ID in the throwaway folder.
+   The assistant, its note check and the news are stand-ins there and no file is read, so a check never calls Claude or
+   spends anything.
+2. Look at every changed screen in all four sets: full and narrow width, for Everyone and for one person.
+3. Start the app once more without `TSP_SNAPSHOT_DIR`, so it stays open. Press the buttons and fill in the forms the
+   change touches, then check what was saved. Never leave out `TSP_DATA_DIR`: without it the app opens the real data.
+   A debug run can click and type inside the app's own window, which needs no screen-recording or accessibility
+   permission.
 4. In the pull request, say in words what you did and saw: no amounts, no account numbers, no screenshots. The
    family's figures and the photographs stay on the Mac.
 
@@ -52,9 +63,19 @@ and funds, some balances) is made up in it and says so. When a check needs more,
 
 ### When to use the made-up sample family instead
 
-`TSP_DEMO=1` without `TSP_FAMILY_FILE` opens the sample family. Use it only for:
+```bash
+TSP_DATA_DIR="$(mktemp -d /tmp/tsp-check-XXXX)" TSP_DEMO=1 "$(swift build --show-bin-path)/TSPApp"
+```
+
+`TSP_DATA_DIR` is needed here too: without it `TSP_DEMO` is ignored and the app opens the real data. Use it only for:
 
 - the sample family itself;
 - reading files and mail, because its stand-in reader and mailboxes know only its own made-up papers and emails;
 - the photograph scenes written for it: `TSP_SNAPSHOT_MEMORY`, `TSP_SNAPSHOT_WHY`, `TSP_SNAPSHOT_ASK` and
-  `TSP_SNAPSHOT_SWITCH`, each set to 1.
+  `TSP_SNAPSHOT_SWITCH`, one at a time, set to 1 together with a `TSP_SNAPSHOT_DIR`.
+
+## What passing looks like
+
+- Light: the guard says "No personal files or personal numbers found.", and the tests that were run pass.
+- Full: every changed screen reads right in all four sets, and what was saved is what was typed.
+- A check that could not run (no Mac, for example) is reported as not run, never as passed.
